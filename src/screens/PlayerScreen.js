@@ -1531,13 +1531,24 @@ export default function PlayerScreen() {
             // `pct` can be up to 500ms old at the instant of a pause (lock
             // screen, Control Center, headphones). Read the exact position
             // so the frozen bar sits where playback really stopped.
+            // The answer must describe THIS song: right after a skip (paused, or woken from the background) the engine
+            // can still answer for the previous one, which parked the bar at the old song's spot. Asked again a few
+            // times until the answer names the shown song.
             const trackAtPause = slotKey;
-            AudioEngine.getProgress().then(p => {
-                if (lastSyncedTrackIdRef.current !== trackAtPause || !(p?.duration > 0)) return;
-                const exact = Math.max(0, Math.min(1, p.position / p.duration));
-                animPct.setValue(exact);
-                animPctValueRef.current = exact;
-            }).catch(() => { });
+            const idAtPause = currentTrack?.id;
+            let askedTimes = 0;
+            const askExact = () => {
+                if (lastSyncedTrackIdRef.current !== trackAtPause) return;
+                const again = () => { if (++askedTimes < 10) setTimeout(askExact, 150); };
+                AudioEngine.getProgress().then(p => {
+                    if (lastSyncedTrackIdRef.current !== trackAtPause || !(p?.duration > 0)) { again(); return; }
+                    if (idAtPause && p.id && p.id !== idAtPause) { again(); return; }
+                    const exact = Math.max(0, Math.min(1, p.position / p.duration));
+                    animPct.setValue(exact);
+                    animPctValueRef.current = exact;
+                }).catch(again);
+            };
+            askExact();
             return;
         }
         if (trackChanged) {

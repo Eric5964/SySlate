@@ -3,7 +3,7 @@ import { View, Text, TouchableOpacity, Pressable, StyleSheet, Animated, Easing, 
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { listArtUri } from '../utils/embeddedArt';
 import StableArt from './StableArt';
-import AudioEngine, { usePlaybackState, State, useProgress, matchProgress } from '../native/AudioEngine';
+import AudioEngine, { usePlaybackState, State, useProgress, matchProgress, peekLastProgress, peekDisplayFlip } from '../native/AudioEngine';
 import { useNavigation } from '@react-navigation/native';
 import { usePlayback } from '../context/PlaybackContext';
 import { useTheme } from '../context/ThemeContext';
@@ -26,7 +26,7 @@ export default function MiniPlayer({ withTabBar = true }) {
     const navigation = useNavigation();
     const { currentTrack, playbackRate } = usePlayback();
     const { theme, base } = useTheme();
-    const { coverShape, showSongCovers, artistSeparator, artistDisplayJoin, miniPlayerShadow, vizMode, performanceMode } = usePreferences();
+    const { coverShape, showSongCovers, artistSeparator, artistDisplayJoin, miniPlayerShadow, vizMode, performanceMode, crossfadeEnabled, crossfadeDuration, crossfadeDurationEndOfTrack } = usePreferences();
     const showViz = vizMode !== 'off' && !performanceMode;   // same setting and rules as the song lists
     const playbackState = usePlaybackState();
     const isPlaying = playbackState.state === State.Playing;
@@ -92,36 +92,32 @@ export default function MiniPlayer({ withTabBar = true }) {
         if (progress.stale && !progress.estimated && !progress.held && !trackChanged) return;   // a reading for the other song: ignore it (an estimate still counts)
         lastTrackIdRef.current = slotKey;
         if (trackChanged) {
-            // Same fix as PlayerScreen's own progress bar for this — see
-            // its trackChanged comment. Right after a track change,
-            // `progress` can still be one poll behind (or, during a
-            // crossfade specifically, native pairs the OUTGOING track's
-            // position with the INCOMING track's duration for a moment —
-            // see AudioEngine.swift's getProgress), so don't trust it yet.
-            // Force 0 and let the very next real poll (this same effect,
-            // trackChanged now false) bring in the correct pair.
-            // Same as the Player's bar: ask for the real spot now (a crossfade
-            // flips the display halfway, so the new song is already a few
-            // seconds in) and start there. Falls back to 0 if no usable answer
-            // arrives quickly.
+            // Mirrors PlayerScreen's song-change handling step for step, so the two bars always agree: restored seed,
+            // then the engine's newest pushed reading (used synchronously, no round trip), then an estimate, then a
+            // repeated ask for the real spot. Every answer must describe THIS song (id check), paused or playing.
             const trackAtChange = slotKey;
             const idAtChange = currentTrack?.id;
-            // The old song's position must not stay on screen while the real one is asked for:
-            // the bar goes to the start at once, then moves to the real spot when it is known.
-            basisRef.current = { position: 0, duration: 0, at: Date.now() };
-            // Right after a session restore the position is already known: draw the bar from it at once.
             const seed = getProgressSeed();
-            const seeded = !!(seed && seed.id === currentTrack?.id && seed.duration > 0 && (!seed.qid || !currentTrack?._qid || seed.qid === currentTrack._qid));
-            if (seeded) {
+            if (seed && seed.id === idAtChange && seed.duration > 0 && (!seed.qid || !currentTrack?._qid || seed.qid === currentTrack._qid)) {
                 basisRef.current = { position: seed.position, duration: seed.duration, at: Date.now() };
+                forceTick(t => t + 1);
+                return;
             }
-            let settled = seeded;
-            let zeroed = false;
-            // Waits at 0 only briefly; the real spot is asked for again every 120 ms (up to ~1.5 s),
-            // so an answer that was not ready yet still lands soon instead of popping in seconds later.
-            // A normal poll may already have given the bar a real reading since the change (basis duration > 0): then leave it.
-            const toZero = () => { if (settled || zeroed || lastTrackIdRef.current !== trackAtChange || basisRef.current.duration > 0) return; zeroed = true; basisRef.current = { position: 0, duration: 0, at: Date.now() }; forceTick(t => t + 1); };
-            setTimeout(toZero, 250);
+            const lp = peekLastProgress();
+            if (lp && lp.duration > 0 && idAtChange && lp.id === idAtChange && Date.now() - lp.at < 1200 && lp.position <= 40) {
+                const adv = isPlaying ? ((Date.now() - lp.at) / 1000) * (playbackRate || 1) : 0;
+                basisRef.current = { position: Math.min(lp.duration, lp.position + adv), duration: lp.duration, at: Date.now() };
+                forceTick(t => t + 1);
+                return;
+            }
+            const wasNearEnd = basisRef.current.duration > 0 && basisRef.current.position / basisRef.current.duration > 0.9;
+            const flip = peekDisplayFlip(idAtChange);
+            const estSec = flip ? (isPlaying ? Math.min(3, Math.max(0, (Date.now() - flip.at) / 1000)) : 0)
+                : (crossfadeEnabled && isPlaying) ? ((wasNearEnd ? crossfadeDurationEndOfTrack : crossfadeDuration) || 0) / 2 : 0;
+            const estDur = currentTrack?.duration || 0;
+            // The old song's position never stays on screen: the bar shows the estimate (or the start) at once.
+            basisRef.current = { position: estDur > 0 ? Math.min(estSec, estDur) : 0, duration: estDur, at: Date.now() };
+            let settled = false;
             let attempts = 0;
             const trySeed = () => {
                 if (settled || lastTrackIdRef.current !== trackAtChange) return;
@@ -135,7 +131,7 @@ export default function MiniPlayer({ withTabBar = true }) {
                     forceTick(t => t + 1);
                 }).catch(retry);
             };
-            if (!seeded) trySeed();
+            trySeed();
         } else {
             basisRef.current = { position: progress.position, duration: progress.duration, at: Date.now() };
         }
@@ -275,7 +271,7 @@ function MiniProgressFill({ basis, isPlaying, playbackRate, trackKey, color }) {
             // left alone (a backward jump is the visible glitch).
             const aheadSec = (expected - pct) * duration;
             const settling = Date.now() - (r.startedAt || 0) < 2500;
-            const tol = settling ? 1.5 : (aheadSec > 0 ? 1.2 : 0.5);
+            const tol = settling ? 1.5 : (aheadSec > 0 ? 1.2 : 0.4);   // same limits as the main player's bar
             if (Math.abs(aheadSec) < tol) return;   // still on track, leave it running
         }
         const fresh = !(r && r.playing && r.trackKey === trackKey);

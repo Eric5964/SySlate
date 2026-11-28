@@ -152,9 +152,8 @@ function PlaylistsStackScreen() {
                     // Keep the Playlists screen mounted and visible underneath, so the custom swipe-out (which moves the screen itself,
                     // not the stack) shows it instead of an empty background.
                     detachPreviousScreen: false,
-                    // Lower than React Navigation's 0.3 default: an ambiguous swipe (stopped around a fifth of the
-                    // way out) must spring back and keep the playlist open. A deliberate long drag or fast flick
-                    // still closes it (see BackSwipeZone for the same bias on swipes started off the edge).
+                    // Higher than React Navigation's 0.3 default so a quick flick closes it from a short drag
+                    // (BackSwipeZone uses the same easy rules for swipes started off the edge).
                     gestureVelocityImpact: BACK_GESTURE_VELOCITY_IMPACT,
                     // Narrow on purpose — SwipeableRow's swipe-to-queue gesture
                     // on song rows uses the rest of the row's width, so this
@@ -637,9 +636,8 @@ function AppInner() {
                                     ...TransitionPresets.ModalSlideFromBottomIOS,
                                     gestureEnabled: true,
                                     gestureResponseDistance: Dimensions.get('window').height,
-                                    // Vertical dismiss keeps React Navigation's default flick weight: a quick downward flick should
-                                    // still close the Player. (The playlist/Stats/Debug back swipes use the lower, open-biased value.)
-                                    gestureVelocityImpact: 0.3,
+                                    // A quick downward flick closes the Player from a short drag.
+                                    gestureVelocityImpact: BACK_GESTURE_VELOCITY_IMPACT,
                                     // Round 47 added a custom `timing`-based
                                     // transitionSpec here to try to make the
                                     // down-arrow's close match the open
