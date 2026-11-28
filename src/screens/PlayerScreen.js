@@ -1532,14 +1532,14 @@ export default function PlayerScreen() {
             // screen, Control Center, headphones). Read the exact position
             // so the frozen bar sits where playback really stopped.
             // The answer must describe THIS song: right after a skip (paused, or woken from the background) the engine
-            // can still answer for the previous one, which parked the bar at the old song's spot. Asked again a few
-            // times until the answer names the shown song.
+            // can still answer for the previous one, which parked the bar at the old song's spot. Asked again
+            // (12 times, 120 ms apart, like the mini player) until the answer names the shown song.
             const trackAtPause = slotKey;
             const idAtPause = currentTrack?.id;
             let askedTimes = 0;
             const askExact = () => {
                 if (lastSyncedTrackIdRef.current !== trackAtPause) return;
-                const again = () => { if (++askedTimes < 10) setTimeout(askExact, 150); };
+                const again = () => { if (++askedTimes < 12) setTimeout(askExact, 120); };   // same schedule as the song-change seeding below
                 AudioEngine.getProgress().then(p => {
                     if (lastSyncedTrackIdRef.current !== trackAtPause || !(p?.duration > 0)) { again(); return; }
                     if (idAtPause && p.id && p.id !== idAtPause) { again(); return; }
@@ -1613,26 +1613,31 @@ export default function PlayerScreen() {
             // that is a move back of a fraction of a percent at most.
             const wasNearEnd = animPctValueRef.current > 0.9;
             // A song shown at the START of its transition (a tap, Play, Shuffle, the back-skip) is only as far in as the time
-            // since then, however long the crossfade is; the half-a-crossfade guess is for a song a crossfade announces
-            // halfway through. It put the bar 1.5 s ahead of every first play with crossfade on.
+            // since then, however long the crossfade is. The audio itself starts a moment after the tap, so a hair less.
             const flip = peekDisplayFlip(idAtChange);
-            const estSec = flip ? (isPlaying ? Math.min(3, Math.max(0, (Date.now() - flip.at) / 1000)) : 0)
-                : (crossfadeEnabled && isPlaying) ? ((wasNearEnd ? crossfadeDurationEndOfTrack : crossfadeDuration) || 0) / 2 : 0;
             const estDur = currentTrack?.duration || progress.duration || 0;
+            const estSec = flip ? (isPlaying ? Math.min(3, Math.max(0, (Date.now() - flip.at) / 1000 - 0.08)) : 0) : 0;
             const estPct = estDur > 0 ? Math.max(0, Math.min(1, estSec / estDur)) : 0;
-            console.log(`[BAR] no matching reading yet (last: ${lp ? `${lp.id === idAtChange ? 'same song' : 'other song'}, ${Date.now() - lp.at}ms old` : 'none'}); starting at the estimated ${estSec.toFixed(2)}s`);
+            console.log(`[BAR] no matching reading yet (last: ${lp ? `${lp.id === idAtChange ? 'same song' : 'other song'}, ${Date.now() - lp.at}ms old` : 'none'}); starting at ${estSec.toFixed(2)}s${flip ? ' (time since it was shown)' : ''}`);
             stopAnim();
             animPct.setValue(estPct);
             animPctValueRef.current = estPct;
-            // Show the SAME estimate in the time text, and keep showing it (LiveTime
-            // keeps it moving) until a reading for this song arrives. Before, the
-            // clock said 0:00 while the bar was already at this spot, which is a
-            // different fraction of the bar on a short song and on a long one.
             setSwitchProg({ position: estSec, duration: estDur });
             setSwitchEstimated(estDur > 0);
-            // The bar waits at 0 only briefly; the real spot is asked for again every 120 ms
-            // (up to ~1.5 s) so an answer that was not ready yet, or still described the other song,
-            // still lands soon, instead of the bar sitting at 0 and then popping in later.
+            // The bar runs from the very first frame (it used to wait a quarter second at 0 before moving, which read as
+            // sticking at 0:00 after every skip). The real spot is asked for at once and replaces this.
+            if (isPlaying && estDur > 0) { zeroed = true; startRealTimeAnim(estPct, true, estDur); }
+            // A song a crossfade announces by itself (halfway) is already about half a crossfade in. That is only a guess, and a
+            // wrong one flashed 0:01 before the real 0:00, so it is used only if the engine has not answered within 90 ms
+            // (it normally answers in about 30).
+            if (!flip && crossfadeEnabled && isPlaying && estDur > 0) {
+                const guessSec = Math.min(estDur, ((wasNearEnd ? crossfadeDurationEndOfTrack : crossfadeDuration) || 0) / 2);
+                setTimeout(() => {
+                    if (settled || barFedRef.current || lastSyncedTrackIdRef.current !== trackAtChange) return;
+                    setSwitchProg({ position: guessSec, duration: estDur });
+                    startRealTimeAnim(Math.max(0, Math.min(1, guessSec / estDur)), true, estDur);
+                }, 90);
+            }
             const toZero = () => { if (settled || zeroed || barFedRef.current || lastSyncedTrackIdRef.current !== trackAtChange) return; zeroed = true; startRealTimeAnim(estPct, true, estDur); };
             setTimeout(toZero, 250);
             let attempts = 0;

@@ -110,23 +110,31 @@ export default function MiniPlayer({ withTabBar = true }) {
                 forceTick(t => t + 1);
                 return;
             }
+            const settledRef = { current: false };
             const wasNearEnd = basisRef.current.duration > 0 && basisRef.current.position / basisRef.current.duration > 0.9;
             const flip = peekDisplayFlip(idAtChange);
-            const estSec = flip ? (isPlaying ? Math.min(3, Math.max(0, (Date.now() - flip.at) / 1000)) : 0)
-                : (crossfadeEnabled && isPlaying) ? ((wasNearEnd ? crossfadeDurationEndOfTrack : crossfadeDuration) || 0) / 2 : 0;
             const estDur = currentTrack?.duration || 0;
-            // The old song's position never stays on screen: the bar shows the estimate (or the start) at once.
+            // Same rule as the main bar: a song shown at the start of its transition counts from then; a crossfade's own
+            // halfway guess is only used if the engine has not answered within 90 ms (a wrong guess flashed 0:01).
+            const estSec = flip ? (isPlaying ? Math.min(3, Math.max(0, (Date.now() - flip.at) / 1000 - 0.08)) : 0) : 0;
             basisRef.current = { position: estDur > 0 ? Math.min(estSec, estDur) : 0, duration: estDur, at: Date.now() };
-            let settled = false;
+            if (!flip && crossfadeEnabled && isPlaying && estDur > 0) {
+                const guessSec = Math.min(estDur, ((wasNearEnd ? crossfadeDurationEndOfTrack : crossfadeDuration) || 0) / 2);
+                setTimeout(() => {
+                    if (settledRef.current || lastTrackIdRef.current !== trackAtChange) return;
+                    basisRef.current = { position: guessSec, duration: estDur, at: Date.now() };
+                    forceTick(t => t + 1);
+                }, 90);
+            }
             let attempts = 0;
             const trySeed = () => {
-                if (settled || lastTrackIdRef.current !== trackAtChange) return;
+                if (settledRef.current || lastTrackIdRef.current !== trackAtChange) return;
                 const retry = () => { if (++attempts < 12) setTimeout(trySeed, 120); };
                 AudioEngine.getProgress().then(p => {
-                    if (settled || lastTrackIdRef.current !== trackAtChange) return;
+                    if (settledRef.current || lastTrackIdRef.current !== trackAtChange) return;
                     const usable = p?.duration > 0 && !(idAtChange && p.id && p.id !== idAtChange) && p.position <= p.duration && p.position <= 40;
                     if (!usable) { retry(); return; }
-                    settled = true;
+                    settledRef.current = true;
                     basisRef.current = { position: p.position, duration: p.duration, at: Date.now() };
                     forceTick(t => t + 1);
                 }).catch(retry);

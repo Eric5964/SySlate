@@ -1,22 +1,14 @@
 import { useState, useCallback } from 'react';
 import { Dimensions } from 'react-native';
 
-// Shared between App.js (the PlaylistDetail back-gesture's
-// gestureResponseDistance) and SwipeableRow's edgeExclude prop, so the two
-// always agree on exactly where the boundary is instead of two separate
-// magic numbers drifting apart. ~18% of screen width, per request. Also used by the Stats and Debug Log back-swipes.
+// The strip at the left edge (20% of the screen width) that belongs to the back swipe on song rows: SwipeableRow's
+// edgeExclude uses it so a swipe that starts there goes back instead of queuing the song. (The back swipe itself
+// answers on the whole screen width, see App.js.)
 export const EDGE_SWIPE_WIDTH = Math.round(Dimensions.get('window').width * 0.2);
 
-// Easy to close: a drag past a third of the screen closes, and so does a flick (a real speed with a small drag behind
-// it) or any release whose projected end (drag + a short stretch of the finger's speed) passes 45% of the screen.
-export const BACK_COMMIT_FRACTION = 0.33;
-export const BACK_FLICK_VELOCITY = 450;
-export const BACK_FLICK_MIN_DRAG = 28;
-export const BACK_PROJECTION_SEC = 0.15;
-export const BACK_PROJECTION_FRACTION = 0.45;
-// React Navigation's own edge/back and modal-dismiss gestures close when (distance + velocity * impact) passes half
-// the screen. Above its 0.3 default, so a quick flick closes them from a short drag.
-export const BACK_GESTURE_VELOCITY_IMPACT = 0.55;
+// React Navigation's own back and dismiss gestures close when (distance + velocity * impact) passes half the screen.
+// 0.5 (the Player's original value) lets a quick flick close from a short drag.
+export const BACK_GESTURE_VELOCITY_IMPACT = 0.5;
 
 // Pill-style rows everywhere (Playlists list layouts, All Songs, Playlist
 // songs, Queue) share one height and one cover size, taken from the mini

@@ -56,7 +56,7 @@ import { scanLibrary } from './utils/files';
 import { warmTags, listUnreadSongs } from './utils/warmLibrary';
 import { getPlaylistCovers } from './utils/storage';
 import { fillSongDurations } from './utils/durations';
-import { BACK_GESTURE_VELOCITY_IMPACT, EDGE_SWIPE_WIDTH } from './utils/layout';
+import { BACK_GESTURE_VELOCITY_IMPACT } from './utils/layout';
 
 // Real cause of "background is a mixture of all screens" (torn/overlapping
 // content from two different tabs painting at once, e.g. Playlists' grid
@@ -93,19 +93,13 @@ const Root = createStackNavigator();
 const PlaylistsStack = createStackNavigator();
 // How the playlist slides over (and the Playlists screen under it is shifted, roughly iOS's 30 percent
 // parallax for the screen below) while a playlist is on top. Copied from @react-navigation/stack's own
-// SlideFromRightIOS (forHorizontalIOS), with one change: the shift of the screen below is ALSO eased by a
-// custom back-swipe's own progress (playlistBackX).
-//
-// An edge swipe moves the stack's own gesture value, so `next.progress` carries the parallax for both screens
-// at once. A swipe that starts off the edge strip instead moves the screen itself (BackSwipeZone writes into
-// playlistBackX) — it never moves `next.progress` at all, which left the Playlists screen pinned at -30% through
-// the whole custom swipe and snapping back when the pop took effect. `rest` goes 1 -> 0 as the swipe goes, so
-// multiplying the shift by it makes the under-screen glide back into place, matching the edge swipe.
+// SlideFromRightIOS (forHorizontalIOS). The shift of the screen below is also multiplied by `playlistBackX`'s
+// "rest" factor; that value is always 0 now that every back swipe is the stack's own gesture (BackSwipeZone no
+// longer moves the screen itself), so the factor stays 1 and this behaves exactly like the stock transition.
 //
 // This interpolator MUST be used by the screen on top (PlaylistDetail), not just the screen below: a screen that
 // has another screen stacked above it doesn't use its own cardStyleInterpolator at all — the navigator takes the
-// transition config (including the interpolator) from the next screen's options. Setting it only on the Playlists
-// screen (which is what an earlier attempt did) has no effect while a playlist is open.
+// transition config (including the interpolator) from the next screen's options.
 const playlistBackSlide = ({ current, next, inverted, layouts: { screen } }) => {
     const translateFocused = Animated.multiply(
         current.progress.interpolate({ inputRange: [0, 1], outputRange: [screen.width, 0], extrapolate: 'clamp' }),
@@ -163,7 +157,7 @@ function PlaylistsStackScreen() {
                     // (see PlaylistDetailScreen) carves out this same width
                     // from ITS side too, so the edge zone belongs to this
                     // back-gesture outright instead of the two arbitrating.
-                    gestureResponseDistance: EDGE_SWIPE_WIDTH,
+                    gestureResponseDistance: Dimensions.get('window').width,
                 }}
             />
         </PlaylistsStack.Navigator>
@@ -627,8 +621,8 @@ function AppInner() {
                                 utility screen, not part of the app's designed
                                 navigation feel, so it deliberately doesn't get
                                 any of the custom transition tuning below. */}
-                            <Root.Screen name="DebugLog" component={DebugLogScreen} options={{ gestureEnabled: true, gestureResponseDistance: EDGE_SWIPE_WIDTH, gestureVelocityImpact: BACK_GESTURE_VELOCITY_IMPACT }} />
-                            <Root.Screen name="Stats" component={StatsScreen} options={{ gestureEnabled: true, gestureResponseDistance: EDGE_SWIPE_WIDTH, gestureVelocityImpact: BACK_GESTURE_VELOCITY_IMPACT }} />
+                            <Root.Screen name="DebugLog" component={DebugLogScreen} options={{ gestureEnabled: true, gestureResponseDistance: Dimensions.get('window').width, gestureVelocityImpact: BACK_GESTURE_VELOCITY_IMPACT }} />
+                            <Root.Screen name="Stats" component={StatsScreen} options={{ gestureEnabled: true, gestureResponseDistance: Dimensions.get('window').width, gestureVelocityImpact: BACK_GESTURE_VELOCITY_IMPACT }} />
                             <Root.Screen
                                 name="Player"
                                 component={PlayerScreen}

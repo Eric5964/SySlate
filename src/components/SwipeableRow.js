@@ -211,7 +211,7 @@ export default function SwipeableRow({
                 enabled={!disabled && (!!onSwipeRight || !!onSwipeLeft)}
                 onGestureEvent={onGestureEvent}
                 onHandlerStateChange={onHandlerStateChange}
-                activeOffsetX={[-10, 10]}
+                activeOffsetX={[-10, onSwipeRight ? 4 : 9999]}
                 failOffsetY={[-15, 15]}
                 hitSlop={edgeExclude ? { left: -edgeExclude } : undefined}
             >
