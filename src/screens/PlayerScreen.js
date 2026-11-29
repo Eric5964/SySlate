@@ -1725,24 +1725,34 @@ export default function PlayerScreen() {
     const startAnimRef = useRef(null);
     startAnimRef.current = startRealTimeAnim;
     useEffect(() => {
-        let t = null;
-        let t2 = null;
-        const seed = () => {
+        let timers = [];
+        // While the screen is off the bar's NATIVE animation stops moving, but the clock the bar is worked out from keeps
+        // going. So on waking (1) the bar is restarted at once from where the clock says it is, (not from the last poll,
+        // which can be a second old, and without stopping it first), then (2) corrected from the engine's own answer a few
+        // times while native settles, restarting only when the bar is more than 0.25 s off. No "grace": a fresh engine reading
+        // is exact, and the wide grace tolerance (1.5 s) used to keep a bar that was behind where it was.
+        const check = (log) => {
             AudioEngine.getProgress().then(p => {
                 if (!p || !(p.duration > 0) || p.position > p.duration) return;
                 if (p.id && nowIdRef.current && p.id !== nowIdRef.current) return;
-                startAnimRef.current?.(Math.max(0, Math.min(1, p.position / p.duration)), true, p.duration);
+                const nativePct = Math.max(0, Math.min(1, p.position / p.duration));
+                const offSec = (barPctNow() - nativePct) * p.duration;
+                if (log) console.log(`[BAR] wake: engine says ${p.position.toFixed(2)}s, bar was ${offSec >= 0 ? '+' : ''}${offSec.toFixed(2)}s off`);
+                if (Math.abs(offSec) < 0.25 && animRunRef.current) return;
+                barGraceUntil.current = 0;
+                startAnimRef.current?.(nativePct, false, p.duration);
             }).catch(() => { });
         };
         const sub = AppState.addEventListener('change', (st) => {
             if (st !== 'active') return;
-            stopAnim();
-            seed();
-            clearTimeout(t); clearTimeout(t2);
-            t = setTimeout(() => { stopAnim(); }, 450);
-            t2 = setTimeout(seed, 520);
+            timers.forEach(clearTimeout);
+            barGraceUntil.current = 0;
+            const clockPct = barPctNow();
+            if (barRun.current) startAnimRef.current?.(clockPct, false);
+            check(true);
+            timers = [150, 450, 1200].map(ms => setTimeout(() => check(false), ms));
         });
-        return () => { sub.remove(); clearTimeout(t); clearTimeout(t2); };
+        return () => { sub.remove(); timers.forEach(clearTimeout); };
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, []);
 

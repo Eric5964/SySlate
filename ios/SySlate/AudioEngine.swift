@@ -1811,6 +1811,7 @@ class AudioEngine: RCTEventEmitter {
         }
 
         var head = headFrames, tail = tailFrames
+        debugLog(String(format: "[TRIM] edge ramps: in %.3fs, out %.3fs", Double(headFrames) / format.sampleRate, Double(tailFrames) / format.sampleRate))
         let headBuf = head > 0 ? eased(from: startFrame, count: head, fadeIn: true) : nil
         if headBuf == nil { head = 0 }
         let tailBuf = tail > 0 ? eased(from: startFrame + AVAudioFramePosition(frameCount - tail), count: tail, fadeIn: false) : nil
@@ -2848,9 +2849,12 @@ class AudioEngine: RCTEventEmitter {
                     // before any real audio started. Now passed through so
                     // runCrossfade can actually apply the trim, same as a
                     // plain load already does.
-                    let leadIn = self.silenceTrimEnabled ? (analysis?.playLeadIn ?? 0) : 0
+                    // The incoming song of a crossfade is cut and timed exactly as before the edge ramps existed (full lead-in cut,
+                    // no head ramp): the crossfade itself fades it in from silence, so a second ramp on top would only blur its first
+                    // notes. The edge ramps only ever touch the ends of a song that nothing else is fading.
+                    let leadIn = self.silenceTrimEnabled ? (analysis?.leadInSeconds ?? 0) : 0
                     let trailingCut = self.silenceTrimEnabled ? (analysis?.playTrailingCut ?? 0) : 0
-                    let headRamp = self.silenceTrimEnabled ? (analysis?.headRampSeconds ?? 0) : 0
+                    let headRamp = 0.0
                     let tailRamp = self.silenceTrimEnabled ? (analysis?.tailRampSeconds ?? 0) : 0
                     self.runCrossfade(file: file, track: track, idx: idx, outgoingNode: outgoingNode, incomingNode: incomingNode, outgoingVolumeStart: outgoingVolumeStart, gainCorrection: (self.betweenTrackNormEnabled ? self.tagGain(for: track) : nil) ?? analysis?.gainCorrection ?? 1.0, leadInSeconds: leadIn, trailingCutSeconds: trailingCut, headRampSeconds: headRamp, tailRampSeconds: tailRamp, duration: duration, token: token)
                 }
@@ -2877,9 +2881,15 @@ class AudioEngine: RCTEventEmitter {
         var fadeLength = requestedDuration
         do {
             let left = (currentDurationSeconds() - currentPositionSeconds()) / Double(max(0.25, playbackRate))
-            if currentDurationSeconds() > 1, left.isFinite, left < requestedDuration + 0.15 {
-                fadeLength = min(requestedDuration, max(0.12, left - 0.12))
-                debugLog(String(format: "[XFADE] late start: %.2fs of the old song left, fade shortened from %.2fs to %.2fs", left, requestedDuration, fadeLength))
+            // The fade clock starts ~50 ms from now (when the incoming song begins), so the fade needs `requested + 0.05 s` of
+            // the old song's audio; 0.02 s margin. A normal lead-in start has exactly that (the timer fires one fade length
+            // before the end), so only a really late start (more than a few hundredths short) is shortened.
+            let available = left - 0.07
+            if currentDurationSeconds() > 1, left.isFinite, available < requestedDuration {
+                fadeLength = min(requestedDuration, max(0.12, available))
+                if requestedDuration - fadeLength > 0.25 {
+                    debugLog(String(format: "[XFADE] late start: %.2fs of the old song left, fade shortened from %.2fs to %.2fs", left, requestedDuration, fadeLength))
+                }
             }
         }
         let duration = fadeLength

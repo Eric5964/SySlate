@@ -788,7 +788,7 @@ export function PlaybackProvider({ children, engineReady = true, onRestored }) {
                 queueFrozenRef.current = 0;
                 setCurrentTrack(track);
                 // A fresh start (tap / Play / Shuffle) that crossfaded: its playlist name switches together with the song.
-                { const pend = pendingShowRef.current; if (pend && track._qid && track._qid === pend.qid) { pendingShowRef.current = null; if (pend.pl) { playlistRef.current = pend.pl; setCurrentPlaylist(pend.pl); } } }
+                { const pend = pendingShowRef.current; if (pend && track._qid && track._qid === pend.qid) { pendingShowRef.current = null; if (pend.pl) { playlistRef.current = pend.pl; setCurrentPlaylist(pend.pl); } clearVizPending(); } }
                 // The first song of a queued playlist just started: that
                 // playlist is now the current one.
                 {
@@ -1534,21 +1534,16 @@ export function PlaybackProvider({ children, engineReady = true, onRestored }) {
     // through the crossfade, and only then do the cover, title, playlist name, bar and row visualizer switch (the listener
     // below applies `pendingShowRef` when that announcement arrives). A timer applies it anyway if the announcement never
     // came, but only if nothing else has changed the shown song in the meantime.
-    // The row visualizer follows the tapped song right away only when no crossfade will run (it then follows the song when
-    // native announces it, halfway, like a skip).
-    const setVizPendingUnlessCrossfade = async (song) => {
-        try {
-            if ((await AudioEngine.getState()) === State.Playing && (await getCrossfadeEnabled()) && (await getCrossfadeDurationSkip()) > 0.05) return;
-        } catch { }
-        setVizPending(song);
-    };
     const pendingShowRef = useRef(null);
     const showStartedSong = (crossfaded, song, pl, finishFn) => {
         const apply = () => {
             if (pl) { playlistRef.current = pl; setCurrentPlaylist(pl); }
             setCurrentTrack(prev => (prev?.id === song?.id && prev?.artwork ? { ...primedTrack(song), artwork: prev.artwork } : primedTrack(song)));
         };
-        if (!crossfaded) { apply(); }
+        // The row visualizer follows the tapped song from the moment of the tap (setVizPending at the start of the action):
+        // during a crossfade it is on the new song's row at once while the old song is still fading out. It is released when
+        // the shown song changes (here, or in the track listener at the halfway point).
+        if (!crossfaded) { apply(); clearVizPending(); }
         else {
             const pend = { qid: primedQidRef.current, pl, from: currentTrackRef.current?._qid ?? null };
             pendingShowRef.current = pend;
@@ -1557,9 +1552,9 @@ export function PlaybackProvider({ children, engineReady = true, onRestored }) {
                 pendingShowRef.current = null;
                 if ((currentTrackRef.current?._qid ?? null) !== pend.from) return;   // something else changed the shown song already
                 apply();
+                clearVizPending();
             }, 10000);
         }
-        clearVizPending();
         if (finishFn) finishFn();
     };
 
@@ -1953,7 +1948,7 @@ export function PlaybackProvider({ children, engineReady = true, onRestored }) {
         // persisted sort so "Play" never quietly means the playlist's raw scan order.
         const ordered = orderedSongs?.length ? orderedSongs : await getSortedOrder(playlist.path, playlist.songs);
         // See loadPlaylist above for why this retries instead of dropping.
-        if (ordered[0]) await setVizPendingUnlessCrossfade(ordered[0]);
+        if (ordered[0]) setVizPending(ordered[0]);
         if (isTransitionLocked()) {
             handedOff = true;
             queueAction(() => {
@@ -2047,7 +2042,7 @@ export function PlaybackProvider({ children, engineReady = true, onRestored }) {
         // (natural end-of-track, or any other transition) used to just
         // silently do nothing.
         // The tapped song's row takes the visualizer right now, not when the fade-out is over.
-        { const tapped = playlist.songs.find(s => s.id === songId); if (tapped) await setVizPendingUnlessCrossfade(tapped); }
+        { const tapped = playlist.songs.find(s => s.id === songId); if (tapped) setVizPending(tapped); }
         if (isTransitionLocked()) {
             handedOff = true;
             queueAction(() => {

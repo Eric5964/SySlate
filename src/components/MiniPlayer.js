@@ -153,6 +153,27 @@ export default function MiniPlayer({ withTabBar = true }) {
         // on every play/pause toggle.
     }, [progress, isPlaying, slotKey, playbackRate]);
 
+    // On wake the bar restarts from the engine's own answer (asked a few times while native settles), not from the last
+    // poll, which can be a second old: that age was the lag the bar showed after opening the app.
+    const curIdRef = useRef(null);
+    curIdRef.current = currentTrack?.id;
+    useEffect(() => {
+        let timers = [];
+        const fix = () => AudioEngine.getProgress().then(p => {
+            if (!(p?.duration > 0) || p.position > p.duration) return;
+            if (curIdRef.current && p.id && p.id !== curIdRef.current) return;
+            basisRef.current = { position: p.position, duration: p.duration, at: Date.now() };
+            forceTick(t => t + 1);
+        }).catch(() => { });
+        const sub = AppState.addEventListener('change', (st) => {
+            if (st !== 'active') return;
+            timers.forEach(clearTimeout);
+            fix();
+            timers = [150, 450, 1200].map(ms => setTimeout(fix, ms));
+        });
+        return () => { sub.remove(); timers.forEach(clearTimeout); };
+    }, []);
+
     // On every play/pause change, read the true position right now instead
     // of trusting a poll that can be up to 500ms old (a pause from the lock
     // screen or Control Center otherwise left the bar a beat behind/ahead).
@@ -256,13 +277,18 @@ function MiniProgressFill({ basis, isPlaying, playbackRate, trackKey, color }) {
     // every wake the running animation is dropped and started again from the real position (once at once,
     // once more a moment later when the fresh reading has arrived).
     const [wake, setWake] = useState(0);
+    const wakeRef = useRef(false);
+    const wakeAtRef = useRef(0);
     useEffect(() => {
         const sub = AppState.addEventListener('change', (st) => {
             if (st !== 'active') return;
+            // Restart from the newest basis (the main component below fetches a fresh engine reading on wake), without
+            // the "just started" grace: that grace tolerated a bar up to 1.5 s behind for 2.5 s after every wake.
             run.current?.anim?.stop();
             run.current = null;
+            wakeRef.current = true;
+            wakeAtRef.current = Date.now();
             setWake(x => x + 1);
-            setTimeout(() => { run.current?.anim?.stop(); run.current = null; setWake(x => x + 1); }, 450);
         });
         return () => sub.remove();
     }, []);
@@ -279,15 +305,17 @@ function MiniProgressFill({ basis, isPlaying, playbackRate, trackKey, color }) {
             // left alone (a backward jump is the visible glitch).
             const aheadSec = (expected - pct) * duration;
             const settling = Date.now() - (r.startedAt || 0) < 2500;
-            const tol = settling ? 1.5 : (aheadSec > 0 ? 1.2 : 0.4);   // same limits as the main player's bar
+            const nearWake = Date.now() - wakeAtRef.current < 2500;   // just after waking, any real gap is corrected
+            const tol = nearWake ? 0.15 : (settling ? 1.5 : (aheadSec > 0 ? 1.2 : 0.4));   // otherwise the main player's limits
             if (Math.abs(aheadSec) < tol) return;   // still on track, leave it running
         }
         const fresh = !(r && r.playing && r.trackKey === trackKey);
+        const afterWake = wakeRef.current; wakeRef.current = false;
         if (r?.anim) r.anim.stop();
         pctVal.setValue(pct);
         if (!isPlaying || duration <= 0 || pct >= 1) { run.current = { anim: null, playing: false, trackKey, rate, duration }; return; }
         const anim = Animated.timing(pctVal, { toValue: 1, duration: ((1 - pct) * duration * 1000) / rate, easing: Easing.linear, useNativeDriver: true });
-        run.current = { anim, playing: true, from: pct, at: Date.now(), rate, duration, trackKey, startedAt: fresh ? Date.now() : (r.startedAt || Date.now()) };
+        run.current = { anim, playing: true, from: pct, at: Date.now(), rate, duration, trackKey, startedAt: afterWake ? 0 : (fresh ? Date.now() : (r.startedAt || Date.now())) };
         anim.start();
     }, [basis.at, basis.position, basis.duration, isPlaying, playbackRate, trackKey, w, pctVal, wake]);
     useEffect(() => () => { run.current?.anim?.stop(); }, []);
