@@ -1598,7 +1598,7 @@ export function PlaybackProvider({ children, engineReady = true, onRestored }) {
             // the crossfade to finish (native used to cut the running crossfade short and start the new one at once).
             {
                 const phase = await AudioEngine.getCrossfadePhase();
-                if (phase === 1) { console.log('[PLAY] ignored: first half of a crossfade'); return; }
+                if (phase === 1) { console.log('[PLAY] ignored: first half of a crossfade'); clearVizPending(); return; }
                 if (phase === 2) {
                     for (let i = 0; i < 80; i++) {
                         await new Promise(r => setTimeout(r, 100));
