@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { View, Image, StyleSheet } from 'react-native';
+import { View, Image, StyleSheet, useWindowDimensions } from 'react-native';
 import * as FileSystem from 'expo-file-system';
 import AudioEngine from '../native/AudioEngine';
 import { usePreferences } from '../context/PreferencesContext';
@@ -81,14 +81,22 @@ function useLowResBackground(uri) {
 }
 
 // The two stacked images (tiny first, full on top) plus the dark scrim.
-function BackgroundLayers({ uri, onError }) {
+// `windowSized`: a screen's own copy (ownImage) is drawn at the WINDOW's size, pinned to the top left, and clipped by its
+// card. The persistent image behind the navigator fills the whole window, but a screen inside the tabs (the playlist
+// screen) is shorter than the window (the tab bar sits below it), so filling the card's own box cropped and scaled the
+// picture differently from the three main screens. Same size and origin everywhere = the same picture in the same place.
+function BackgroundLayers({ uri, onError, windowSized }) {
     const lo = useLowResBackground(uri);
+    const win = useWindowDimensions();
+    const fill = windowSized
+        ? { position: 'absolute', top: 0, left: 0, width: win.width, height: win.height }
+        : StyleSheet.absoluteFillObject;
     return (
-        <>
-            {lo && <Image source={{ uri: lo }} style={StyleSheet.absoluteFillObject} resizeMode="cover" fadeDuration={0} />}
-            <Image source={{ uri }} style={StyleSheet.absoluteFillObject} resizeMode="cover" fadeDuration={0} onError={onError} />
-            <View style={[StyleSheet.absoluteFillObject, styles.scrim]} pointerEvents="none" />
-        </>
+        <View style={[StyleSheet.absoluteFillObject, windowSized && styles.clip]} pointerEvents="none">
+            {lo && <Image source={{ uri: lo }} style={fill} resizeMode="cover" fadeDuration={0} />}
+            <Image source={{ uri }} style={fill} resizeMode="cover" fadeDuration={0} onError={onError} />
+            <View style={[fill, styles.scrim]} pointerEvents="none" />
+        </View>
     );
 }
 
@@ -109,7 +117,7 @@ export default function ScreenBackground({ style, children, ownImage, viewProps 
     if (hasImage && ownImage) {
         return (
             <View style={[styles.flexFill, { backgroundColor: base.bg }]}>
-                <BackgroundLayers uri={backgroundImageUri} />
+                <BackgroundLayers uri={backgroundImageUri} windowSized />
                 <View style={[styles.flexFill, style]} {...viewProps}>{children}</View>
             </View>
         );
@@ -144,5 +152,6 @@ export function PersistentBackgroundImage() {
 
 const styles = StyleSheet.create({
     flexFill: { flex: 1 },
+    clip: { overflow: 'hidden' },
     scrim: { backgroundColor: 'rgba(0,0,0,0.55)' },
 });

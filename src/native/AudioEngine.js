@@ -179,6 +179,8 @@ const AudioEngine = {
     getState: () => NativeAudioEngine.getState(),
     // True only during the first half of a crossfade (see AudioEngine.swift's isCrossfadeFirstHalf).
     getCrossfadeFirstHalf: () => NativeAudioEngine.getCrossfadeFirstHalf(),
+    // 0 none, 1 first half of a crossfade, 2 second half (see AudioEngine.swift's getCrossfadePhase).
+    getCrossfadePhase: async () => { try { return await NativeAudioEngine.getCrossfadePhase(); } catch (e) { return 0; } },
     setRepeatMode: (mode) => NativeAudioEngine.setRepeatMode(mode),
     setEQBands: (bands) => NativeAudioEngine.setEQBands(bands),
     // The end-of-song fade-out is timed natively (on the audio clock). hasNativeEndFade() is false on an older build.
@@ -274,6 +276,19 @@ const smoothReading = (p, nowMs = Date.now()) => {
 
 try {
     emitter.addListener(Event.PlaybackState, ({ state }) => { lastPlaybackState = state; });
+    // Native says exactly where the new song starts (position, duration, id, slot) in the same message that announces it,
+    // so the bars start at the real spot at once: no 0:00 flash, no estimate, no round trip to ask. Kept as the newest
+    // "reading" before any screen reacts to the song change.
+    emitter.addListener(Event.PlaybackTrackChanged, (e) => {
+        if (!e || !e.id || !(e.duration > 0) || typeof e.position !== 'number') return;
+        const now = Date.now();
+        const qid = e.qid || undefined;
+        const r = { position: Math.max(0, e.position), duration: e.duration, buffered: e.duration, id: e.id, qid, at: now };
+        lastProgress = r;
+        lastGoodReading = r;
+        lastGoodByKey.set(songKey(e.id, qid), { position: r.position, duration: r.duration, at: now, id: e.id, qid });
+        zeroHolds.delete(songKey(e.id, qid));
+    });
     emitter.addListener(Event.PlaybackProgressUpdated, (p) => {
         if (!p) return;
         const s = smoothReading(p);

@@ -787,6 +787,8 @@ export function PlaybackProvider({ children, engineReady = true, onRestored }) {
                 }
                 queueFrozenRef.current = 0;
                 setCurrentTrack(track);
+                // A fresh start (tap / Play / Shuffle) that crossfaded: its playlist name switches together with the song.
+                { const pend = pendingShowRef.current; if (pend && track._qid && track._qid === pend.qid) { pendingShowRef.current = null; if (pend.pl) { playlistRef.current = pend.pl; setCurrentPlaylist(pend.pl); } } }
                 // The first song of a queued playlist just started: that
                 // playlist is now the current one.
                 {
@@ -1527,6 +1529,40 @@ export function PlaybackProvider({ children, engineReady = true, onRestored }) {
         return { preClaimedId: null, crossfaded: true };
     };
 
+    // What a fresh start (tap, Play, Shuffle, back-wrap) shows, and WHEN. Without a crossfade the song is shown at once (the
+    // audio starts a moment later). With a crossfade it is shown the way a skip shows it: native announces the new song halfway
+    // through the crossfade, and only then do the cover, title, playlist name, bar and row visualizer switch (the listener
+    // below applies `pendingShowRef` when that announcement arrives). A timer applies it anyway if the announcement never
+    // came, but only if nothing else has changed the shown song in the meantime.
+    // The row visualizer follows the tapped song right away only when no crossfade will run (it then follows the song when
+    // native announces it, halfway, like a skip).
+    const setVizPendingUnlessCrossfade = async (song) => {
+        try {
+            if ((await AudioEngine.getState()) === State.Playing && (await getCrossfadeEnabled()) && (await getCrossfadeDurationSkip()) > 0.05) return;
+        } catch { }
+        setVizPending(song);
+    };
+    const pendingShowRef = useRef(null);
+    const showStartedSong = (crossfaded, song, pl, finishFn) => {
+        const apply = () => {
+            if (pl) { playlistRef.current = pl; setCurrentPlaylist(pl); }
+            setCurrentTrack(prev => (prev?.id === song?.id && prev?.artwork ? { ...primedTrack(song), artwork: prev.artwork } : primedTrack(song)));
+        };
+        if (!crossfaded) { apply(); }
+        else {
+            const pend = { qid: primedQidRef.current, pl, from: currentTrackRef.current?._qid ?? null };
+            pendingShowRef.current = pend;
+            setTimeout(() => {
+                if (pendingShowRef.current !== pend) return;
+                pendingShowRef.current = null;
+                if ((currentTrackRef.current?._qid ?? null) !== pend.from) return;   // something else changed the shown song already
+                apply();
+            }, 10000);
+        }
+        clearVizPending();
+        if (finishFn) finishFn();
+    };
+
     const fillRestOfWindow = () => runWindowLocked(async () => {
         // A queue rebuild is running: it fills the window itself once the new
         // queue is in place, so an add landing now would go into the wrong queue.
@@ -1563,6 +1599,19 @@ export function PlaybackProvider({ children, engineReady = true, onRestored }) {
         const run = async () => {
             if (latestPendingRef.current !== entry) return; // superseded before it got a turn
             latestPendingRef.current = null;
+            // Same rule as a skip: a tap during the FIRST half of a crossfade is ignored, during the SECOND half it waits for
+            // the crossfade to finish (native used to cut the running crossfade short and start the new one at once).
+            {
+                const phase = await AudioEngine.getCrossfadePhase();
+                if (phase === 1) { console.log('[PLAY] ignored: first half of a crossfade'); return; }
+                if (phase === 2) {
+                    for (let i = 0; i < 80; i++) {
+                        await new Promise(r => setTimeout(r, 100));
+                        if ((await AudioEngine.getCrossfadePhase()) === 0) break;
+                    }
+                    if (latestPendingRef.current !== null) return;   // a newer tap took over while this one waited
+                }
+            }
             setPlayBlocked(false);   // starting a song lifts the block after a replaced song
             actionRunningRef.current = true;
             try {
@@ -1848,14 +1897,10 @@ export function PlaybackProvider({ children, engineReady = true, onRestored }) {
         if (!crossfaded) await playWithRamp(preClaimedId);
 
         const pl = { ...playlist, queue };
-        setCurrentPlaylist(pl);
         setQueueEpoch(e => e + 1);
-        // Same reasoning as playSongFromPlaylist — don't wipe already-known
-        // art for a song that turns out to be the one still playing.
-        setCurrentTrack(prev => {
-            const next = primedTrack(queue[startIndex] ?? null);
-            return (prev?.id === next?.id && prev?.artwork) ? { ...next, artwork: prev.artwork } : next;
-        });
+        // Same reasoning as playSongFromPlaylist — don't wipe already-known art for a song that turns out to be the one
+        // still playing. With a crossfade the shown song flips halfway through it (see showStartedSong).
+        showStartedSong(crossfaded, queue[startIndex] ?? null, pl);
         setShuffleModeState(mode);
         setShuffleOn(isOn);
         setEqPresetId(eq);
@@ -1888,9 +1933,8 @@ export function PlaybackProvider({ children, engineReady = true, onRestored }) {
                     if (!crossfaded) await playWithRamp(preClaimedId);
                     const next = { ...pl, queue: newLogical };
                     playlistRef.current = next;
-                    setCurrentPlaylist(next);
                     setQueueEpoch(e => e + 1);
-                    setCurrentTrack(prev => (prev?.id === tail.id && prev.artwork ? { ...primedTrack(tail), artwork: prev.artwork } : primedTrack(tail)));
+                    showStartedSong(crossfaded, tail, next);
                     await setSession(pl.path, { queue: newLogical, index: 0, shuffleOn: shuffleOnRef.current, shuffleMode: shuffleModeRef.current });
                 });
                 return true;
@@ -1909,7 +1953,7 @@ export function PlaybackProvider({ children, engineReady = true, onRestored }) {
         // persisted sort so "Play" never quietly means the playlist's raw scan order.
         const ordered = orderedSongs?.length ? orderedSongs : await getSortedOrder(playlist.path, playlist.songs);
         // See loadPlaylist above for why this retries instead of dropping.
-        if (ordered[0]) setVizPending(ordered[0]);
+        if (ordered[0]) await setVizPendingUnlessCrossfade(ordered[0]);
         if (isTransitionLocked()) {
             handedOff = true;
             queueAction(() => {
@@ -1933,13 +1977,8 @@ export function PlaybackProvider({ children, engineReady = true, onRestored }) {
         if (!crossfaded) await playWithRamp(preClaimedId);
 
         const pl = { ...playlist, queue };
-        setCurrentPlaylist(pl);
         setQueueEpoch(e => e + 1);
-        setCurrentTrack(prev => {
-            const next = primedTrack(queue[0] ?? null);
-            return (prev?.id === next?.id && prev?.artwork) ? { ...next, artwork: prev.artwork } : next;
-        });
-        clearVizPending();
+        showStartedSong(crossfaded, queue[0] ?? null, pl);
         // (shuffle MODE is left alone: 'off' is not a mode, it is just the
         // order used for this queue. Setting it here made a later shuffle
         // toggle rebuild the queue with no shuffling at all.)
@@ -1982,12 +2021,8 @@ export function PlaybackProvider({ children, engineReady = true, onRestored }) {
         if (!crossfaded) await playWithRamp(preClaimedId);
 
         const pl = { ...playlist, queue };
-        setCurrentPlaylist(pl);
         setQueueEpoch(e => e + 1);
-        setCurrentTrack(prev => {
-            const next = primedTrack(queue[0] ?? null);
-            return (prev?.id === next?.id && prev?.artwork) ? { ...next, artwork: prev.artwork } : next;
-        });
+        showStartedSong(crossfaded, queue[0] ?? null, pl);
         setShuffleModeState(useMode);
         setShuffleOn(true);
         setEqPresetId(eq);
@@ -2012,7 +2047,7 @@ export function PlaybackProvider({ children, engineReady = true, onRestored }) {
         // (natural end-of-track, or any other transition) used to just
         // silently do nothing.
         // The tapped song's row takes the visualizer right now, not when the fade-out is over.
-        { const tapped = playlist.songs.find(s => s.id === songId); if (tapped) setVizPending(tapped); }
+        { const tapped = playlist.songs.find(s => s.id === songId); if (tapped) await setVizPendingUnlessCrossfade(tapped); }
         if (isTransitionLocked()) {
             handedOff = true;
             queueAction(() => {
@@ -2095,7 +2130,6 @@ export function PlaybackProvider({ children, engineReady = true, onRestored }) {
         if (!crossfaded) await playWithRamp(preClaimedId);
 
         const pl = { ...playlist, queue };
-        setCurrentPlaylist(pl);
         setQueueEpoch(e => e + 1);
         console.log(`[QUEUE] tap song ready: logical=${queue.length}, crossfaded=${crossfaded}, epoch bumped`);
         // If this is the same song that was already playing (just reached
@@ -2106,8 +2140,7 @@ export function PlaybackProvider({ children, engineReady = true, onRestored }) {
         // primeNativeQueue), so the art shouldn't visually reset either —
         // previously it did, and nothing re-fetched it afterward since nothing
         // about the track's id had changed to re-trigger that.
-        setCurrentTrack(prev => (prev?.id === song.id && prev.artwork ? { ...primedTrack(song), artwork: prev.artwork } : primedTrack(song)));
-        clearVizPending();
+        showStartedSong(crossfaded, song, pl);
         setShuffleModeState(mode);
         setShuffleOn(isOn);
         setEqPresetId(eq);
