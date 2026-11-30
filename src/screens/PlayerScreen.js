@@ -1732,10 +1732,15 @@ export default function PlayerScreen() {
         // times while native settles, restarting only when the bar is more than 0.25 s off. No "grace": a fresh engine reading
         // is exact, and the wide grace tolerance (1.5 s) used to keep a bar that was behind where it was.
         const check = (log) => {
+            const askedAt = Date.now();
             AudioEngine.getProgress().then(p => {
                 if (!p || !(p.duration > 0) || p.position > p.duration) return;
                 if (p.id && nowIdRef.current && p.id !== nowIdRef.current) return;
-                const nativePct = Math.max(0, Math.min(1, p.position / p.duration));
+                // The reading was taken somewhere between asking and the answer arriving. Counting it as taken at the
+                // arrival made a healthy bar look about 0.13 s ahead (the bridge round trip) after every wake.
+                const run = barRun.current;
+                const lagSec = run ? Math.min(0.5, (Date.now() - askedAt) / 2000) * run.rate * p.duration : 0;
+                const nativePct = Math.max(0, Math.min(1, (p.position + lagSec) / p.duration));
                 const offSec = (barPctNow() - nativePct) * p.duration;
                 if (log) console.log(`[BAR] wake: engine says ${p.position.toFixed(2)}s, bar was ${offSec >= 0 ? '+' : ''}${offSec.toFixed(2)}s off`);
                 if (Math.abs(offSec) < 0.25 && animRunRef.current) return;
@@ -1743,16 +1748,27 @@ export default function PlayerScreen() {
                 startAnimRef.current?.(nativePct, false, p.duration);
             }).catch(() => { });
         };
+        // The native bar animation does not run while the app is in the background (no frames are drawn), and one started
+        // there (a song change while the screen is off) only begins at the first frame after waking. So the bar was drawn
+        // at the spot where it was started (0:00 after a crossfade) until the wake restart arrived. While in the
+        // background the bar is parked at the clock's spot once a second, so the first frame after waking is nearly right.
+        let bgTimer = null;
+        const stopBg = () => { if (bgTimer) { clearInterval(bgTimer); bgTimer = null; } };
+        const park = () => { if (barRun.current) animPct.setValue(barPctNow()); };
+        let prevSt = AppState.currentState;
         const sub = AppState.addEventListener('change', (st) => {
-            if (st !== 'active') return;
+            const was = prevSt; prevSt = st;
+            if (st === 'background') { park(); stopBg(); bgTimer = setInterval(park, 1000); return; }
+            stopBg();
+            if (st === 'inactive' && was !== 'background') return;   // only waking up counts, not going away
             timers.forEach(clearTimeout);
             barGraceUntil.current = 0;
             const clockPct = barPctNow();
             if (barRun.current) startAnimRef.current?.(clockPct, false);
-            check(true);
+            check(st === 'active');
             timers = [150, 450, 1200].map(ms => setTimeout(() => check(false), ms));
         });
-        return () => { sub.remove(); timers.forEach(clearTimeout); };
+        return () => { sub.remove(); stopBg(); timers.forEach(clearTimeout); };
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, []);
 

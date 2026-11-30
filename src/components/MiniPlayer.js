@@ -280,7 +280,17 @@ function MiniProgressFill({ basis, isPlaying, playbackRate, trackKey, color }) {
     const wakeRef = useRef(false);
     const wakeAtRef = useRef(0);
     useEffect(() => {
+        // Same as the main bar: an animation started while the app is in the background only begins at the first frame
+        // after waking, so the fill is parked at the clock's spot once a second while in the background.
+        let bgTimer = null;
+        const stopBg = () => { if (bgTimer) { clearInterval(bgTimer); bgTimer = null; } };
+        const park = () => {
+            const r = run.current;
+            if (r && r.playing && r.duration > 0) pctVal.setValue(Math.min(1, r.from + ((Date.now() - r.at) / 1000) * r.rate / r.duration));
+        };
         const sub = AppState.addEventListener('change', (st) => {
+            if (st === 'background') { park(); stopBg(); bgTimer = setInterval(park, 1000); return; }
+            stopBg();
             if (st !== 'active') return;
             // Restart from the newest basis (the main component below fetches a fresh engine reading on wake), without
             // the "just started" grace: that grace tolerated a bar up to 1.5 s behind for 2.5 s after every wake.
@@ -290,7 +300,7 @@ function MiniProgressFill({ basis, isPlaying, playbackRate, trackKey, color }) {
             wakeAtRef.current = Date.now();
             setWake(x => x + 1);
         });
-        return () => sub.remove();
+        return () => { sub.remove(); stopBg(); };
     }, []);
     useEffect(() => {
         if (w <= 0) return;
