@@ -633,11 +633,6 @@ export default function PlaylistsScreen() {
 
     latest.current = { coverReady, liftUp, endDrag, resetHold, applyDrag, changeCover };
 
-    // (A playlist swiped away from somewhere other than the edge moves itself and shares its progress in playlistBackX.
-    // The matching shift of this screen is applied by the stack's card style in App.js — the interpolator lives on the
-    // playlist screen's own options (playlistBackSlide), because whatever is on top of this screen decides this screen's
-    // card style, not this screen. It eases the stack's 30 percent shift back to rest with the swipe's progress instead
-    // of next.progress, which a custom swipe never moves.)
     return (
         <Animated.View style={{ flex: 1 }}>
         <ScreenBackground style={s.container}>

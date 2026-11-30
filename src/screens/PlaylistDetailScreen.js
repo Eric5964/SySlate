@@ -17,8 +17,6 @@ import { PlayIcon, ShuffleIcon, MenuBarsIcon } from '../components/Icons';
 import SwipeableRow from '../components/SwipeableRow';
 import DimPressable from '../components/DimPressable';
 import SongVisualizer from '../components/SongVisualizer';
-import BackSwipeZone from '../components/BackSwipeZone';
-import { playlistBackX } from '../utils/backSwipe';
 import SwipeQueueButton from '../components/SwipeQueueButton';
 import EQModal from '../components/EQModal';
 import { getPresetById } from '../utils/eq';
@@ -283,20 +281,13 @@ export default function PlaylistDetailScreen() {
 
     const bg = base.surface; // neutral placeholder, see PlaylistsScreen's matching comment
     const sortLabel = SORTS.find(s => s.id === sortId)?.label ?? 'Sort';
-    const backX = playlistBackX;   // the whole screen slides with a back swipe that starts off the edge (shared with the Playlists screen under it)
-    // Cleared when a playlist opens, not when it closes: the detail screen's card style on both screens (playlistBackSlide in App.js)
-    // multiplies this by the stack's own progress, so it has no effect while no playlist is open, and clearing it earlier
-    // let go of the screen's shift a few frames before the stack did. The unmount reset stops a value left from a finished
-    // custom swipe (the pop removes this screen instantly, so nothing clears it then) from leaking into the next push.
-    useLayoutEffect(() => { backX.setValue(0); return () => backX.setValue(0); }, [backX]);
-
     return (
-        <Animated.View style={{ flex: 1, transform: [{ translateX: backX.interpolate({ inputRange: [0, 10000], outputRange: [0, 10000], extrapolate: 'clamp' }) }] }}>
+        <View style={{ flex: 1 }}>
         <ScreenBackground ownImage style={s.container}>
             <StatusBar barStyle="light-content" />
 
             {/* Top bar: back, centered search, EQ + queue */}
-            <BackSwipeZone navigation={navigation} dragX={backX} onBack={() => navigation.goBack()} style={[s.topBar, OVERLAY_HEADER, { zIndex: 5 }]} pointerEvents={topBarColor ? 'auto' : 'box-none'} onLayout={onHdrLayout}>
+            <View collapsable={false} style={[s.topBar, OVERLAY_HEADER, { zIndex: 5 }]} pointerEvents={topBarColor ? 'auto' : 'box-none'} onLayout={onHdrLayout}>
                 {topBarColor && <TopBarBack color={base.surface} />}
                 {ui.pd_back !== false ? (
                     <TouchableOpacity onPress={() => navigation.goBack()} hitSlop={HIT} style={s.topBtn}>
@@ -336,7 +327,7 @@ export default function PlaylistDetailScreen() {
                     </TouchableOpacity>
                     ) : <View style={s.topBtn} />}
                 </View>
-            </BackSwipeZone>
+            </View>
 
             <FlatList
                 data={filtered}
@@ -360,14 +351,14 @@ export default function PlaylistDetailScreen() {
                 maxToRenderPerBatch={performanceMode ? 3 : 10}
                 updateCellsBatchingPeriod={performanceMode ? 90 : 50}
                 removeClippedSubviews={performanceMode}
-                ListFooterComponent={<BackSwipeZone navigation={navigation} dragX={backX} onBack={() => navigation.goBack()} style={{ flexGrow: 1, minHeight: 160, marginTop: 8 }} />}
+                ListFooterComponent={<View collapsable={false} style={{ flexGrow: 1, minHeight: 160, marginTop: 8 }} />}
                 ListHeaderComponent={
                     <View>
                         {/* The space under the top bar. It used to be padding on the
                             list; as a real view a right swipe on it can go back. */}
-                        <BackSwipeZone navigation={navigation} dragX={backX} onBack={() => navigation.goBack()} style={{ height: topBarColor ? Math.max(0, hdrH - TOP_FADE) : hdrH }} />
+                        <View collapsable={false} style={{ height: topBarColor ? Math.max(0, hdrH - TOP_FADE) : hdrH }} />
                         {ui.pd_cover !== false && (
-                        <BackSwipeZone navigation={navigation} dragX={backX} onBack={() => navigation.goBack()} style={s.coverWrap}>
+                        <View collapsable={false} style={s.coverWrap}>
                             {/* Card-style outline, same look as the cards on the Playlists screen. */}
                             {detailOutline && (
                                 <View pointerEvents="none" style={[{ position: 'absolute', width: 186, height: 186, top: COVER_TOP_PAD - 3, borderRadius: cardRadius(180, 3, coverShape), backgroundColor: base.surface }, playlistCoverShadow && COVER_SHADOW]} />
@@ -383,10 +374,10 @@ export default function PlaylistDetailScreen() {
                                     : null
                                 }
                             </TouchableOpacity>
-                        </BackSwipeZone>
+                        </View>
                         )}
 
-                        <BackSwipeZone navigation={navigation} dragX={backX} onBack={() => navigation.goBack()} style={s.actionRow}>
+                        <View collapsable={false} style={s.actionRow}>
                             {ui.pd_play !== false && (
                             <SwipeQueueButton raise onSwipe={() => swipeQueue(false)}>
                             {(added) => (
@@ -418,9 +409,9 @@ export default function PlaylistDetailScreen() {
                             )}
                             </SwipeQueueButton>
                             )}
-                        </BackSwipeZone>
+                        </View>
 
-                        <BackSwipeZone navigation={navigation} dragX={backX} onBack={() => navigation.goBack()} style={s.titleRow}>
+                        <View collapsable={false} style={s.titleRow}>
                             <View style={{ flex: 1 }}>
                                 <Text style={[s.title, { color: showPlaylistTitles !== false ? base.text : 'transparent' }]} numberOfLines={1}>{showPlaylistTitles !== false ? playlist.name : ' '}</Text>
                                 {(showPlaylistTrackCount !== false || (ui.pd_hours !== false && totalLenText)) && <Text style={[s.subtitle, { color: base.textFaint }]}>{[showPlaylistTrackCount !== false ? `${playlist.songs.length} ${playlist.songs.length === 1 ? 'track' : 'tracks'}` : null, ui.pd_hours !== false ? totalLenText : null].filter(Boolean).join(' · ')}</Text>}
@@ -428,10 +419,10 @@ export default function PlaylistDetailScreen() {
                             <TouchableOpacity style={s.sortBtn} onPress={() => setShowSort(v => !v)}>
                                 <Text style={[s.sortBtnText, { color: theme.accent }]}>{sortLabel}</Text>
                             </TouchableOpacity>
-                        </BackSwipeZone>
+                        </View>
 
                         {showSort && (
-                            <BackSwipeZone navigation={navigation} dragX={backX} onBack={() => navigation.goBack()} style={s.sortRow}>
+                            <View collapsable={false} style={s.sortRow}>
                                 {SORTS.map(opt => (
                                     <TouchableOpacity
                                         key={opt.id}
@@ -443,7 +434,7 @@ export default function PlaylistDetailScreen() {
                                         </Text>
                                     </TouchableOpacity>
                                 ))}
-                            </BackSwipeZone>
+                            </View>
                         )}
                     </View>
                 }
@@ -480,7 +471,7 @@ export default function PlaylistDetailScreen() {
             ) : null}
             <QueueModal visible={showQueue} onClose={() => setShowQueue(false)} />
         </ScreenBackground>
-        </Animated.View>
+        </View>
     );
 }
 

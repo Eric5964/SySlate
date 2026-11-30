@@ -52,10 +52,15 @@ export default function DebugLogScreen({ navigation }) {
     const scrollToEnd = useCallback(() => { listRef.current?.scrollToEnd({ animated: false }); }, []);
     const scrollToTop = useCallback(() => { listRef.current?.scrollToOffset({ offset: 0, animated: true }); }, []);
 
-    const share = () => {
-        const head = `SySlate log, ${showPrev ? 'previous' : 'this'} session | ${fmtClock(visible[0]?.t ?? Date.now())} to ${fmtClock(visible[visible.length - 1]?.t ?? Date.now())} | ${visible.length} lines`
-            + `${activeTag !== 'ALL' ? ` | filter ${activeTag}` : ''}${!showRoutine && routineCount ? ` | ${routineCount} routine lines hidden` : ''}`;
-        Share.share({ message: visible.length ? `${head}\n${visible.map(entryText).join('\n')}` : '(empty log)' });
+    // `lastMs` limits the share to the newest stretch (measured back from now, or from the last line when the previous
+    // session is shown), for the quick "reproduce it, send the last two minutes" case.
+    const share = (lastMs) => {
+        const endT = showPrev && prev ? (lines[lines.length - 1]?.t ?? Date.now()) : Date.now();
+        const out = lastMs ? visible.filter(e => e.t >= endT - lastMs) : visible;
+        if (!out.length) { Alert.alert('Nothing to share', lastMs ? 'No lines in the last 2 minutes with this filter.' : 'The log is empty.'); return; }
+        const head = `SySlate log, ${showPrev ? 'previous' : 'this'} session${lastMs ? ', last 2 min' : ''} | ${fmtClock(out[0].t)} to ${fmtClock(out[out.length - 1].t)} | ${out.length} lines`
+            + `${activeTag !== 'ALL' ? ` | filter ${activeTag}` : ''}${!showRoutine && routineCount ? ` | routine lines hidden` : ''}`;
+        Share.share({ message: `${head}\n${out.map(entryText).join('\n')}` });
     };
     const confirmClear = () => {
         if (!curLines.length) return;
@@ -144,9 +149,14 @@ export default function DebugLogScreen({ navigation }) {
                 </View>
             </View>
 
-            <TouchableOpacity style={[s.shareBtn, { backgroundColor: theme.accent, marginBottom: insets.bottom + 12 }]} onPress={share} activeOpacity={0.8}>
-                <Text style={s.shareBtnText}>Share Log</Text>
-            </TouchableOpacity>
+            <View style={[s.shareRow, { marginBottom: insets.bottom + 12 }]}>
+                <TouchableOpacity style={[s.shareBtn, s.shareBtnOutline, { borderColor: theme.accent }]} onPress={() => share(120000)} activeOpacity={0.8}>
+                    <Text style={[s.shareBtnText, { color: theme.accent }]}>Last 2 min</Text>
+                </TouchableOpacity>
+                <TouchableOpacity style={[s.shareBtn, { backgroundColor: theme.accent, flex: 1.2 }]} onPress={() => share(0)} activeOpacity={0.8}>
+                    <Text style={s.shareBtnText}>Share Log</Text>
+                </TouchableOpacity>
+            </View>
         </ScreenBackground>
     );
 }
@@ -176,6 +186,8 @@ const styles = (base, theme) => StyleSheet.create({
     floatCol: { position: 'absolute', right: 12, bottom: 12, gap: 10 },
     floatBtn: { width: 44, height: 44, borderRadius: 22, backgroundColor: 'rgba(60,60,60,0.85)', alignItems: 'center', justifyContent: 'center' },
     floatText: { color: '#fff', fontSize: 20, fontWeight: '700', marginTop: -2 },
-    shareBtn: { marginHorizontal: 16, marginTop: 8, borderRadius: 14, paddingVertical: 15, alignItems: 'center' },
+    shareRow: { flexDirection: 'row', gap: 10, marginHorizontal: 16, marginTop: 8 },
+    shareBtn: { flex: 1, borderRadius: 14, paddingVertical: 15, alignItems: 'center' },
+    shareBtnOutline: { borderWidth: 1.5 },
     shareBtnText: { color: '#000', fontSize: 16, fontWeight: '700' },
 });

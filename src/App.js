@@ -6,7 +6,6 @@ import { autoBackupIfDue, listAutoBackups, restoreAutoBackup } from './utils/sto
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { NavigationContainer, DarkTheme } from '@react-navigation/native';
 import { createStackNavigator, TransitionPresets } from '@react-navigation/stack';
-import { playlistBackX } from './utils/backSwipe';
 import { createBottomTabNavigator } from '@react-navigation/bottom-tabs';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { enableScreens } from 'react-native-screens';
@@ -93,9 +92,7 @@ const Root = createStackNavigator();
 const PlaylistsStack = createStackNavigator();
 // How the playlist slides over (and the Playlists screen under it is shifted, roughly iOS's 30 percent
 // parallax for the screen below) while a playlist is on top. Copied from @react-navigation/stack's own
-// SlideFromRightIOS (forHorizontalIOS). The shift of the screen below is also multiplied by `playlistBackX`'s
-// "rest" factor; that value is always 0 now that every back swipe is the stack's own gesture (BackSwipeZone no
-// longer moves the screen itself), so the factor stays 1 and this behaves exactly like the stock transition.
+// SlideFromRightIOS (forHorizontalIOS); every back swipe is the stack's own gesture.
 //
 // This interpolator MUST be used by the screen on top (PlaylistDetail), not just the screen below: a screen that
 // has another screen stacked above it doesn't use its own cardStyleInterpolator at all — the navigator takes the
@@ -108,8 +105,7 @@ const playlistBackSlide = ({ current, next, inverted, layouts: { screen } }) => 
     let translateUnfocused = 0;
     if (next) {
         const shift = next.progress.interpolate({ inputRange: [0, 1], outputRange: [0, screen.width * -0.3], extrapolate: 'clamp' });
-        const rest = playlistBackX.interpolate({ inputRange: [0, screen.width], outputRange: [1, 0], extrapolate: 'clamp' });
-        translateUnfocused = Animated.multiply(Animated.multiply(shift, rest), inverted);
+        translateUnfocused = Animated.multiply(shift, inverted);
     }
     const overlayOpacity = current.progress.interpolate({ inputRange: [0, 1], outputRange: [0, 0.07], extrapolate: 'clamp' });
     const shadowOpacity = current.progress.interpolate({ inputRange: [0, 1], outputRange: [0, 0.3], extrapolate: 'clamp' });
@@ -147,7 +143,7 @@ function PlaylistsStackScreen() {
                     // not the stack) shows it instead of an empty background.
                     detachPreviousScreen: false,
                     // Higher than React Navigation's 0.3 default so a quick flick closes it from a short drag
-                    // (BackSwipeZone uses the same easy rules for swipes started off the edge).
+                    // (the whole screen is swipeable, not just the edge).
                     gestureVelocityImpact: BACK_GESTURE_VELOCITY_IMPACT,
                     // Narrow on purpose — SwipeableRow's swipe-to-queue gesture
                     // on song rows uses the rest of the row's width, so this
