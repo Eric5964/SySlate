@@ -1090,6 +1090,7 @@ class AudioEngine: RCTEventEmitter {
         if newOutputAppearedSinceLastLook(), reason != .newDeviceAvailable {
             lastDeviceConnectAt = Date()
             lastIgnoredRemotePlayAt = nil
+            scheduleNowPlayingClaimForNewOutput()
         }
         rememberCurrentDevice()
         markOutputCold()
@@ -1100,10 +1101,11 @@ class AudioEngine: RCTEventEmitter {
         // The next play claims it afresh.
         needsNowPlayingReclaim = true
         savePlaybackSnapshot(force: true)
-        debugLog("[POP] route change: reason=\(reasonValue) state=\(state) engineRunning=\(engine.isRunning) mixerVol=\(engine.mainMixerNode.outputVolume)")
+        debugLog("[POP] route change: reason=\(reasonValue) state=\(state) engineRunning=\(engine.isRunning) mixerVol=\(engine.mainMixerNode.outputVolume) route=\(currentOutputsDescription())")
         if reason == .newDeviceAvailable {
             lastDeviceConnectAt = Date()
             lastIgnoredRemotePlayAt = nil
+            scheduleNowPlayingClaimForNewOutput()
             // The output hardware is switching while sound is playing: keep the
             // mixer quiet through the switch and the engine reconfiguring.
             DispatchQueue.main.async { [weak self] in
@@ -1414,6 +1416,28 @@ class AudioEngine: RCTEventEmitter {
         }
     }
 
+    private func currentOutputsDescription() -> String {
+        let outs = AVAudioSession.sharedInstance().currentRoute.outputs
+        return outs.isEmpty ? "none" : outs.map { "\($0.portType.rawValue):\($0.portName)" }.joined(separator: ",")
+    }
+
+    private func outputIsBluetoothOrCar() -> Bool {
+        return AVAudioSession.sharedInstance().currentRoute.outputs.contains {
+            $0.portType == .bluetoothA2DP || $0.portType == .bluetoothLE || $0.portType == .bluetoothHFP || $0.portType == .carAudio
+        }
+    }
+
+    // A new output (the car) connecting while a song is already playing: nothing used to claim Now Playing again until
+    // the next play (a skip or the next song), so the car showed nothing for the rest of the song. Claim it again once
+    // the route has settled.
+    private func scheduleNowPlayingClaimForNewOutput() {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
+            guard let self = self, self.state == .playing, self.displayedAsPaused != true else { return }
+            self.debugLog("[NP] output changed while playing, claiming Now Playing for it")
+            self.reclaimNowPlaying()
+        }
+    }
+
     // Takes the Now Playing spot back: the session is activated, the entry is cleared and
     // written again (iOS treats that as a new claim, which is what brings the lock screen
     // player and Control Center back), and "playing" is repeated a few times because one
@@ -1430,11 +1454,16 @@ class AudioEngine: RCTEventEmitter {
         activateSession()
         UIApplication.shared.beginReceivingRemoteControlEvents()
         let other = AVAudioSession.sharedInstance().isOtherAudioPlaying
-        debugLog("[NP] reclaiming Now Playing (other audio playing=\(other), engine running=\(engine.isRunning))")
+        debugLog("[NP] reclaiming Now Playing (other audio playing=\(other), engine running=\(engine.isRunning), route=\(currentOutputsDescription()))")
         MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
         updateNowPlayingInfo()
         MPNowPlayingInfoCenter.default().playbackState = .playing
-        for delay in [0.25, 0.8, 2.0, 4.0] {
+        // A car or other Bluetooth output often subscribes to the song info several seconds after the song starts, and
+        // misses writes made before that: on those routes the info is sent again later too (it is only a rewrite, no
+        // clearing).
+        var resendDelays = [0.25, 0.8, 2.0, 4.0]
+        if outputIsBluetoothOrCar() { resendDelays += [8.0, 15.0] }
+        for delay in resendDelays {
             DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
                 guard let self = self, token == self.reclaimToken else { return }
                 guard self.state == .playing, self.displayedAsPaused != true else { return }

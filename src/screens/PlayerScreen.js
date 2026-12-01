@@ -1841,23 +1841,23 @@ export default function PlayerScreen() {
                 {playerBtns.label
                     ? <Text style={[s.topLabel, { color: theme.accent }]} numberOfLines={1}>{(queueSource && currentTrack?.id === queueSource.id ? queueSource.name : null) ?? (currentPlaylist?.name && (!currentPlaylist.songs || currentPlaylist.songs.some(x => x.id === currentTrack?.id)) ? currentPlaylist.name : null) ?? homePlaylistName ?? 'Now Playing'}</Text>
                     : <View style={{ flex: 1 }} />}
-                <View style={{ flexDirection: 'row', gap: 6 }}>
+                <View style={{ flexDirection: 'row', marginRight: -3 }}>
                     {/* EQ used to be hidden here with a comment saying
                         react-native-track-player didn't support real audio
                         EQ — true when that comment was written, but the
                         engine was replaced with the custom AudioEngine
                         (which DOES support EQ) several rounds ago and this
                         was never un-hidden. */}
-                    {playerBtns.sleep && <TouchableOpacity {...HOLD} onPress={() => setShowSleepTimer(true)} hitSlop={HIT} style={s.topBtn}>
+                    {playerBtns.sleep && <TouchableOpacity {...HOLD} onPress={() => setShowSleepTimer(true)} hitSlop={CELL_HIT} style={s.topCell}>
                         <MoonIcon size={19} color={(sleepTimerEndAt || sleepAtTrackEnd) ? theme.accent : offColor} />
                     </TouchableOpacity>}
-                    {playerBtns.speed && <TouchableOpacity {...HOLD} onPress={() => setShowSpeed(true)} hitSlop={HIT} style={s.topBtn}>
+                    {playerBtns.speed && <TouchableOpacity {...HOLD} onPress={() => setShowSpeed(true)} hitSlop={CELL_HIT} style={s.topCell}>
                         <Text style={[s.eqTag, { color: Math.abs(playbackRate - 1) > 0.001 ? theme.accent : offColor }]}>{formatSpeed(playbackRate)}</Text>
                     </TouchableOpacity>}
-                    {playerBtns.eq && <TouchableOpacity {...HOLD} onPress={() => setShowEQ(true)} hitSlop={HIT} style={s.topBtn}>
+                    {playerBtns.eq && <TouchableOpacity {...HOLD} onPress={() => setShowEQ(true)} hitSlop={CELL_HIT} style={s.topCell}>
                         <Text style={[s.eqTag, { color: theme.accent }]}>EQ</Text>
                     </TouchableOpacity>}
-                    {playerBtns.queue && <TouchableOpacity {...HOLD} onPress={() => setShowQueue(true)} hitSlop={HIT} style={s.topBtn}>
+                    {playerBtns.queue && <TouchableOpacity {...HOLD} onPress={() => setShowQueue(true)} hitSlop={CELL_HIT} style={s.topCell}>
                         <MenuBarsIcon size={20} color={theme.accent} />
                     </TouchableOpacity>}
                 </View>
@@ -2223,6 +2223,7 @@ export default function PlayerScreen() {
 }
 
 const HIT = { top: 20, bottom: 20, left: 20, right: 20 };
+const CELL_HIT = { top: 12, bottom: 12, left: 0, right: 0 };   // sideways touch zones may not overlap the neighbour (see topCell)
 
 const s = StyleSheet.create({
     container: { flex: 1 },
@@ -2239,6 +2240,11 @@ const s = StyleSheet.create({
     // misaligned crossing between screens even after the paddingHorizontal
     // fix below (see topBar comment).
     topBtn: { width: 40, height: 40, justifyContent: 'center', alignItems: 'center' },
+    // The right-hand buttons used to be 40 wide with a 6 gap and a 12-20 px hitSlop on every side, so the touch zones of
+    // neighbours overlapped by 20-30 px and the later button stole the near half of the earlier one. Now the cells touch
+    // edge to edge (46 = 40 + the old gap), so every point belongs to exactly one button. The group's marginRight -3
+    // keeps every icon exactly where it was.
+    topCell: { width: 46, height: 40, justifyContent: 'center', alignItems: 'center' },
     eqTag: { fontSize: 16, fontWeight: "700" },
     topIcon: { fontSize: 26 },
     topLabel: { fontSize: 15, fontWeight: '500', flex: 1, textAlign: 'center' },

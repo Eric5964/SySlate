@@ -244,14 +244,14 @@ export default function AllSongsScreen() {
             <View style={s.topRow}>
                 {topBarColor && <TopBarBack color={base.surface} />}
                 <Text style={[s.title, { color: base.text, flex: 1, marginLeft: 16 }]}>All Songs</Text>
-                <View style={{ flexDirection: 'row', gap: 6 }}>
+                <View style={{ flexDirection: 'row', marginRight: -3 }}>
                     {ui.as_eq !== false && (
-                        <TouchableOpacity onPress={() => setShowEQ(true)} hitSlop={HIT} style={s.topBtn}>
+                        <TouchableOpacity onPress={() => setShowEQ(true)} hitSlop={CELL_HIT} style={s.topCell}>
                             <Text style={[s.eqTag, { color: theme.accent }]}>EQ</Text>
                         </TouchableOpacity>
                     )}
                     {ui.as_queue !== false && (
-                        <TouchableOpacity onPress={() => setShowQueue(true)} hitSlop={HIT} style={s.topBtn}>
+                        <TouchableOpacity onPress={() => setShowQueue(true)} hitSlop={CELL_HIT} style={s.topCell}>
                             <MenuBarsIcon size={20} color={theme.accent} />
                         </TouchableOpacity>
                     )}
@@ -364,6 +364,7 @@ export default function AllSongsScreen() {
 }
 
 const HIT = { top: 12, bottom: 12, left: 12, right: 12 };
+const CELL_HIT = { top: 12, bottom: 12, left: 0, right: 0 };   // sideways touch zones may not overlap the neighbour (see topCell)
 
 // One song row. Memoized so that unrelated state changes on this screen
 // (opening the queue or EQ sheet, a cover finishing loading for another
@@ -419,6 +420,11 @@ const s = StyleSheet.create({
     clearBtn: { position: 'absolute', right: 8, top: 0, bottom: 0, width: 24, justifyContent: 'center', alignItems: 'center' },
     clearBtnText: { color: '#555', fontSize: 14, fontWeight: '700' },
     topBtn: { width: 40, height: 40, justifyContent: 'center', alignItems: 'center' },
+    // The right-hand buttons used to be 40 wide with a 6 gap and a 12-20 px hitSlop on every side, so the touch zones of
+    // neighbours overlapped by 20-30 px and the later button stole the near half of the earlier one. Now the cells touch
+    // edge to edge (46 = 40 + the old gap), so every point belongs to exactly one button. The group's marginRight -3
+    // keeps every icon exactly where it was.
+    topCell: { width: 46, height: 40, justifyContent: 'center', alignItems: 'center' },
     assignBar: { position: 'absolute', left: 12, right: 12 },
     eqName: { position: 'absolute', top: 11, right: 11, maxWidth: 110, fontSize: 10, opacity: 0.85 },
     assignCard: { borderWidth: 1, borderRadius: 16, padding: 12 },
