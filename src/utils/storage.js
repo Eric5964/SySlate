@@ -90,7 +90,9 @@ export const getDeviceEQ = () => safe(async () => {
     if (v) { try { m = JSON.parse(v); } catch { } }
     if (!m) { const b = await readBackup(); if (b?.device_eq && typeof b.device_eq === 'object') m = b.device_eq; }
     const out = {};
-    if (m && typeof m === 'object') for (const [k, r] of Object.entries(m)) if (r && typeof r.id === 'string' && r.id.length < 80) out[k] = { id: r.id, name: String(r.name || '').slice(0, 80) };
+    // 'none' is what the engine reports when nothing is connected; it is never a real output, so a
+    // map entry left behind by an old build that could save it is dropped instead of showing as a device.
+    if (m && typeof m === 'object') for (const [k, r] of Object.entries(m)) if (k !== 'none' && r && typeof r.id === 'string' && r.id.length < 80) out[k] = { id: r.id, name: String(r.name || '').slice(0, 80) };
     return out;
 }, {});
 export const setDeviceEQ = (map) => safe(async () => {
@@ -1016,13 +1018,16 @@ export const subscribePlayCount = (fn) => { playCountListeners.add(fn); return (
 // reset can be undone from Settings (Restore Play Counts); an exported settings file made earlier also still
 // holds the counts and brings them back through Import Settings.
 const PLAYCOUNT_UNDO_PATH = FileSystem.documentDirectory + '.syslate_playcounts_undo.json';
-const PLAY_COUNT_KEY_RE = /^(pc|pci|pcn|pcx|plis|plisb):/;
+const PLAY_COUNT_KEY_RE = /^(pc|pci|pcn|pcx|plis|plisb|phist):/;
 // PlaybackContext registers these: the reset hook drops listening time and half-way plays still waiting in memory
 // (they would be written straight back after the reset), the flusher files what is waiting before Listening Stats reads.
 let listenResetHook = null, listenFlusher = null;
 export const setListenHooks = (reset, flush) => { listenResetHook = reset; listenFlusher = flush; };
 export const resetPlayCounts = () => safe(async () => {
-    try { if (listenResetHook) listenResetHook(); await listenQueue; } catch { }
+    // The in-memory listening time is dropped, then both queues are drained: a history write still running
+    // would land after the keys below are removed and leave part of the day behind.
+    try { if (listenResetHook) listenResetHook(); } catch { }
+    try { await listenQueue; await histQueue; } catch { }
     const keys = (await AsyncStorage.getAllKeys()).filter(k => PLAY_COUNT_KEY_RE.test(k));
     if (!keys.length) return 0;
     const entries = {};
@@ -1061,9 +1066,11 @@ export const restorePlayCounts = () => safe(async () => {
     const o = JSON.parse(await FileSystem.readAsStringAsync(PLAYCOUNT_UNDO_PATH));
     const entries = Object.entries(o?.entries || {}).filter(([k, v]) => PLAY_COUNT_KEY_RE.test(k) && typeof v === 'string');
     if (!entries.length) return 0;
+    try { await listenQueue; await histQueue; } catch { }
     // Counts played since the reset are kept: the higher number wins per key.
     const have = Object.fromEntries(await AsyncStorage.multiGet(entries.map(([k]) => k)));
-    const toWrite = entries.filter(([k, v]) => (parseFloat(v) || 0) > (parseFloat(have[k]) || 0));
+    // A day of listening history (phist:) holds JSON, not a number: it is only put back when that day is empty now.
+    const toWrite = entries.filter(([k, v]) => k.startsWith('phist:') ? have[k] == null : (parseFloat(v) || 0) > (parseFloat(have[k]) || 0));
     if (toWrite.length) await AsyncStorage.multiSet(toWrite);
     playCountCache.clear();
     looseIndex = null;
@@ -1124,6 +1131,7 @@ export const incrementPlayCount = async (song, durationSec, libSong) => {
         // The screens match on the spelling THEY hold, so tell them under all of them.
         const notify = (key) => playCountListeners.forEach(fn => { try { fn({ key, n }); } catch { } });
         [...new Set([...mine, ...others])].forEach(notify);
+        recordHistory(main, 1, 0);
     } catch { }
 };
 
@@ -1354,14 +1362,123 @@ export const addListenedSeconds = (song, libSong, sec) => {
             const writes = [['plis:' + k, String(Math.round(((parseFloat(cur) || 0) + sec) * 10) / 10)]];
             if (base === null) writes.push(['plisb:' + k, String(parseInt(plays) || 0)]);
             await AsyncStorage.multiSet(writes);
+            recordHistory(main, 0, sec);
         } catch { }
     });
     return listenQueue;
 };
 
+// ---- Listening history by day (the Listening Stats time frames) ----
+// One entry per day, `phist:YYYY-MM-DD` (the device's own date), holding what was played that day per song:
+// { "<title::artist::album>": { n: plays, s: seconds listened, t: title, a: artist, id: song id } }.
+// Kept for about two years. History only exists from the day this started: "All time" keeps using the totals that
+// were already there, the other time frames cover what was filed day by day since.
+const HIST_PREFIX = 'phist:';
+const HIST_KEEP_DAYS = 800;
+let histQueue = Promise.resolve();
+let histPruned = false;
+const p2d = (n) => String(n).padStart(2, '0');
+const histDayKey = (d) => `${d.getFullYear()}-${p2d(d.getMonth() + 1)}-${p2d(d.getDate())}`;
+const recordHistory = (main, plays, sec) => {
+    if (!main) return histQueue;
+    histQueue = histQueue.then(async () => {
+        try {
+            const dayKey = HIST_PREFIX + histDayKey(new Date());
+            const raw = await AsyncStorage.getItem(dayKey);
+            let m = {};
+            if (raw) { try { m = JSON.parse(raw) || {}; } catch { m = {}; } }
+            if (typeof m !== 'object' || Array.isArray(m)) m = {};
+            const k = playCountKey(main).slice(4);
+            const e = m[k] || { n: 0, s: 0, t: String(main.ourTitle ?? main.title ?? ''), a: String(main.ourArtist ?? main.artist ?? ''), id: main.id ?? null };
+            // Number() so a corrupt/imported day can never turn the counters into strings or NaN.
+            e.n = (Number(e.n) || 0) + plays;
+            e.s = Math.round(((Number(e.s) || 0) + sec) * 10) / 10;
+            if (main.id != null) e.id = main.id;
+            m[k] = e;
+            await AsyncStorage.setItem(dayKey, JSON.stringify(m));
+            if (!histPruned) {
+                histPruned = true;
+                const cutoff = HIST_PREFIX + histDayKey(new Date(Date.now() - HIST_KEEP_DAYS * 86400000));
+                const old = (await AsyncStorage.getAllKeys()).filter(x => x.startsWith(HIST_PREFIX) && x < cutoff);
+                if (old.length) await AsyncStorage.multiRemove(old);
+            }
+        } catch { }
+    });
+    return histQueue;
+};
+
+export const STATS_RANGES = [
+    { id: 'all', label: 'All time' },
+    { id: 'day', label: 'Today' },
+    { id: 'week', label: '7 days' },
+    { id: 'month', label: '30 days' },
+    { id: 'year', label: 'Year' },
+];
+const STATS_RANGE_DAYS = { day: 1, week: 7, month: 30, year: 365 };
+export const getStatsRange = () => safe(async () => {
+    const v = await AsyncStorage.getItem('stats_range');
+    return STATS_RANGES.some(r => r.id === v) ? v : 'all';
+}, 'all');
+export const setStatsRange = (v) => safe(() => AsyncStorage.setItem('stats_range', STATS_RANGES.some(r => r.id === v) ? v : 'all'), null);
+
+// Listening Stats for one time frame. 'all' is getListeningStats (everything ever filed); the others read the daily
+// history. `since` is the first day that has history (null when none): a time frame that reaches back past it only
+// covers that day onward, which the screen says.
+export const getListeningStatsRange = async (range, songs, separators, joinId) => {
+    if (!range || range === 'all') return { ...(await getListeningStats(songs, separators, joinId)), range: 'all', since: null };
+    try { if (listenFlusher) await listenFlusher(); } catch { }
+    try { await listenQueue; await histQueue; } catch { }
+    const days = STATS_RANGE_DAYS[range] || 1;
+    const now = new Date();
+    const keys = [];
+    for (let i = 0; i < days; i++) keys.push(HIST_PREFIX + histDayKey(new Date(now.getFullYear(), now.getMonth(), now.getDate() - i)));
+    const rowsRaw = await AsyncStorage.multiGet(keys);
+    const agg = {};
+    for (const [, v] of rowsRaw) {
+        if (!v) continue;
+        let m = null; try { m = JSON.parse(v); } catch { }
+        if (!m || typeof m !== 'object' || Array.isArray(m)) continue;
+        for (const [k, e] of Object.entries(m)) {
+            if (!e || typeof e !== 'object') continue;
+            // An imported day file is possible (Settings import), so never trust the numbers or let a
+            // non-string title/artist reach formatArtists: skip a corrupt entry instead of breaking the screen.
+            const n = Number(e.n), s = Number(e.s);
+            if (!Number.isFinite(n) || n < 0 || !Number.isFinite(s) || s < 0) continue;
+            const a = agg[k] || (agg[k] = { n: 0, s: 0, t: typeof e.t === 'string' ? e.t : '', a: typeof e.a === 'string' ? e.a : '', id: null });
+            a.n += n; a.s += s;
+            if (typeof e.id === 'string' || typeof e.id === 'number') a.id = e.id;
+        }
+    }
+    const byId = new Map((songs || []).map(x => [x.id, x]));
+    let totalPlays = 0, seconds = 0, played = 0;
+    const rows = [];
+    const artists = {};
+    for (const e of Object.values(agg)) {
+        seconds += e.s;
+        if (!(e.n > 0)) continue;
+        const song = e.id != null ? byId.get(e.id) : null;
+        const title = song ? (song.ourTitle ?? song.title) : e.t;
+        const artist = song ? (song.ourArtist ?? song.artist) : e.a;
+        totalPlays += e.n; played++;
+        rows.push({ title, artist: formatArtists(artist, separators, joinId), n: e.n, songId: song ? song.id : null, s: e.s });
+        const parts = splitArtists(artist, separators);
+        for (const part of (parts.length ? parts : ['Unknown'])) {
+            const id = part.toLowerCase();
+            if (!artists[id]) artists[id] = { name: part, n: 0 };
+            artists[id].n += e.n;
+        }
+    }
+    rows.sort((x, y) => (y.n - x.n) || (y.s - x.s));
+    const topArtists = Object.values(artists).sort((x, y) => y.n - x.n).slice(0, 5);
+    let since = null;
+    try { const all = (await AsyncStorage.getAllKeys()).filter(k => /^phist:\d{4}-\d{2}-\d{2}$/.test(k)).sort(); if (all.length) since = all[0].slice(HIST_PREFIX.length); } catch { }
+    return { totalPlays, hours: seconds / 3600, played, librarySize: (songs || []).length, topSongs: rows.slice(0, 10), topArtists, range, since, windowStart: keys[keys.length - 1].slice(HIST_PREFIX.length) };
+};
+
 export const getListeningStats = async (songs, separators, joinId) => {
     // What the player is still holding in memory (up to ~10 s of listening) is filed first, so the hours are current.
-    try { if (listenFlusher) await listenFlusher(); await listenQueue; } catch { }
+    try { if (listenFlusher) await listenFlusher(); } catch { }
+    try { await listenQueue; } catch { }
     const allKeys = await AsyncStorage.getAllKeys();
     const keys = allKeys.filter(k => k.startsWith('pcn:'));
     const counts = {};
@@ -1485,7 +1602,7 @@ export const exportAllSettings = async () => {
     // settings that were in the validation lists but missing from this list,
     // so Export Settings (and the auto-backup, which is built from this) threw
     // them away, and import could never restore them.
-    const keys = ['theme_id', 'base_color_id', 'base_color_id_pre_light', 'shuffle_mode', 'shuffle_on', 'crossfade', 'crossfade_enabled', 'crossfade_duration', 'crossfade_duration_eot', 'crossfade_duration_skip', 'skip_crossfade', 'vol_norm', 'between_track_norm', 'silence_trim', 'audio_ramp', 'ramp_on_pause', 'custom_eq_presets', 'hidden_eq_presets', 'eq_preset_overrides', 'eq_builtin_preamps', 'eq_preset_order', 'custom_eq', 'song_eq', 'playlist_eq', 'eq_layering', 'preamp_db', 'eq:global', 'spatial_width', 'spatial_balance', 'mono_audio', 'show_premade_settings', 'show_play_count', 'show_song_covers', 'keep_priority_on_switch', 'artist_separator', 'lyrics_mode', 'lyrics_resync_sec', 'lyrics_offset_sec', 'lyrics_gap_sec', 'lyrics_arrows', 'prev_button_mode', 'restart_threshold_sec', 'album_from_folder', 'keep_screen_awake', 'cover_shape', 'cover_shadow', 'show_player_cover', 'last_session', 'show_playlist_track_count', 'show_playlist_titles', 'lyrics_scroll_locked', 'artist_display_join', 'dj_disc', 'dj_disc_auto', 'playback_rate', 'player_btn_sleep', 'player_btn_speed', 'player_btn_eq', 'player_btn_queue', 'player_btn_label', 'player_btn_back', 'top_bar_color', 'bottom_bar_color', 'bg_image_enabled', 'playlist_cover_shape', 'playlist_cover_shadow', 'playlist_cards', 'playlist_arrow', 'dj_disc_rpm', 'dj_disc_type', 'dj_disc_assist', 'dj_disc_spin', 'dj_disc_touch', 'auto_show', 'viz_mode', 'player_viz_cover', 'player_viz_behind', 'performance_mode', 'use_volume_tags', 'settings_hidden_groups', 'player_outline', 'detail_outline', 'song_pill_shadow', 'mini_player_shadow', 'restart_threshold_unit', 'restart_threshold_pct', 'settings_mode', 'my_look', ...UI_TOGGLE_NAMES.map(n => `ui_${n}`)];
+    const keys = ['theme_id', 'base_color_id', 'base_color_id_pre_light', 'shuffle_mode', 'shuffle_on', 'crossfade', 'crossfade_enabled', 'crossfade_duration', 'crossfade_duration_eot', 'crossfade_duration_skip', 'skip_crossfade', 'vol_norm', 'between_track_norm', 'stats_range', 'device_eq_enabled', 'device_eq', 'silence_trim', 'audio_ramp', 'ramp_on_pause', 'custom_eq_presets', 'hidden_eq_presets', 'eq_preset_overrides', 'eq_builtin_preamps', 'eq_preset_order', 'custom_eq', 'song_eq', 'playlist_eq', 'eq_layering', 'preamp_db', 'eq:global', 'spatial_width', 'spatial_balance', 'mono_audio', 'show_premade_settings', 'show_play_count', 'show_song_covers', 'keep_priority_on_switch', 'artist_separator', 'lyrics_mode', 'lyrics_resync_sec', 'lyrics_offset_sec', 'lyrics_gap_sec', 'lyrics_arrows', 'prev_button_mode', 'restart_threshold_sec', 'album_from_folder', 'keep_screen_awake', 'cover_shape', 'cover_shadow', 'show_player_cover', 'last_session', 'show_playlist_track_count', 'show_playlist_titles', 'lyrics_scroll_locked', 'artist_display_join', 'dj_disc', 'dj_disc_auto', 'playback_rate', 'player_btn_sleep', 'player_btn_speed', 'player_btn_eq', 'player_btn_queue', 'player_btn_label', 'player_btn_back', 'top_bar_color', 'bottom_bar_color', 'bg_image_enabled', 'playlist_cover_shape', 'playlist_cover_shadow', 'playlist_cards', 'playlist_arrow', 'dj_disc_rpm', 'dj_disc_type', 'dj_disc_assist', 'dj_disc_spin', 'dj_disc_touch', 'auto_show', 'viz_mode', 'player_viz_cover', 'player_viz_behind', 'performance_mode', 'use_volume_tags', 'settings_hidden_groups', 'player_outline', 'detail_outline', 'song_pill_shadow', 'mini_player_shadow', 'restart_threshold_unit', 'restart_threshold_pct', 'settings_mode', 'my_look', ...UI_TOGGLE_NAMES.map(n => `ui_${n}`)];
     const pairs = await AsyncStorage.multiGet(keys);
     const obj = {};
     pairs.forEach(([k, v]) => { if (v !== null) obj[k] = v; });
@@ -1510,6 +1627,17 @@ export const exportAllSettings = async () => {
             const counts = {};
             (await AsyncStorage.multiGet(allKeys)).forEach(([k, v]) => { const n = parseInt(v); if (n > 0) counts[k] = n; });
             if (Object.keys(counts).length) obj.play_counts = JSON.stringify(counts);
+        }
+    } catch { }
+    // Listening history by day (the Listening Stats time frames). Like the play counts above, it is what makes
+    // "Today" / "7 days" mean the same thing after a restore. Written as one object so the file stays one entry.
+    try {
+        await histQueue;
+        const histKeys = (await AsyncStorage.getAllKeys()).filter(k => /^phist:\d{4}-\d{2}-\d{2}$/.test(k));
+        if (histKeys.length) {
+            const hist = {};
+            (await AsyncStorage.multiGet(histKeys)).forEach(([k, v]) => { if (v) hist[k] = v; });
+            if (Object.keys(hist).length) obj.listening_history = JSON.stringify(hist);
         }
     } catch { }
     return JSON.stringify(obj, null, 2);
@@ -1544,10 +1672,10 @@ export const importAllSettings = async (jsonString) => {
 
     const ONE_ZERO_KEYS = new Set(['dj_disc', 'dj_disc_auto', 'lyrics_arrows', 'player_btn_sleep', 'player_btn_speed', 'player_btn_eq', 'player_btn_queue', 'player_btn_label', 'player_btn_back', ...UI_TOGGLE_NAMES.map(n => `ui_${n}`)]);
     const BOOL_KEYS = new Set([
-        'crossfade_enabled', 'vol_norm', 'between_track_norm', 'silence_trim',
+        'crossfade_enabled', 'vol_norm', 'between_track_norm', 'silence_trim', 'device_eq_enabled',
         'ramp_on_pause', 'show_play_count', 'show_song_covers',
         'keep_priority_on_switch', 'album_from_folder', 'keep_screen_awake', 'eq_layering',
-        'show_player_cover', 'bg_image_enabled',
+        'show_player_cover', 'bg_image_enabled', 'player_viz_cover', 'player_viz_behind',
         'show_premade_settings', 'cover_shadow',
         'show_playlist_track_count', 'show_playlist_titles', 'lyrics_scroll_locked',
         'top_bar_color', 'bottom_bar_color', 'playlist_cover_shadow', 'playlist_cards', 'playlist_arrow',
@@ -1626,6 +1754,21 @@ export const importAllSettings = async (jsonString) => {
                 const m = JSON.parse(value); const clean = {};
                 if (m && typeof m === 'object') for (const [k, id] of Object.entries(m)) if (typeof k === 'string' && typeof id === 'string' && id.length < 80) clean[k] = id;
                 toWrite.push([key, JSON.stringify(clean)]);
+            } catch { }
+        } else if (key === 'device_eq') {
+            // { "portType|uid": { id: presetId, name: "AirPods" } } — same shape getDeviceEQ accepts,
+            // so an imported map can never put a non-string preset id (or an unbounded name) into it.
+            try {
+                const m = JSON.parse(value); const clean = {};
+                if (m && typeof m === 'object' && !Array.isArray(m)) {
+                    for (const [k, r] of Object.entries(m)) {
+                        if (typeof k === 'string' && k.length <= 200 && k !== 'none' && r && typeof r === 'object'
+                            && typeof r.id === 'string' && r.id.length < 80) {
+                            clean[k] = { id: r.id, name: String(r.name || '').slice(0, 80) };
+                        }
+                    }
+                }
+                if (Object.keys(clean).length) toWrite.push([key, JSON.stringify({ ...(await getDeviceEQ()), ...clean })]);
             } catch { }
         } else if (key === 'custom_eq') {
             try { const c = sanitizeCustomEQ(JSON.parse(value)); if (c) toWrite.push([key, JSON.stringify(c)]); } catch { }
@@ -1720,6 +1863,30 @@ export const importAllSettings = async (jsonString) => {
                     entries.forEach(([k, n]) => { if (n > (parseInt(have[k]) || 0)) toWrite.push([k, String(n)]); });
                 }
             } catch { }
+        } else if (key === 'listening_history') {
+            // { "phist:YYYY-MM-DD": "<day JSON>" } — restored only for days that hold no history here yet, so an
+            // import can never double-count a day that this device already played. The day key shape and the size
+            // cap keep a hand-edited file from planting arbitrary keys or a huge value.
+            try {
+                const parsed = JSON.parse(value);
+                if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+                    // Each day must be a plain object of entries, not an array or junk that would later be
+                    // dropped on the next play. The total cap keeps a hand-made file from writing hundreds of
+                    // megabytes into storage at once.
+                    const entries = [];
+                    let total = 0;
+                    for (const [k, v] of Object.entries(parsed)) {
+                        if (!/^phist:\d{4}-\d{2}-\d{2}$/.test(k) || typeof v !== 'string' || v.length > 2 * 1024 * 1024) continue;
+                        total += v.length;
+                        if (total > 64 * 1024 * 1024) break;
+                        try { const day = JSON.parse(v); if (day && typeof day === 'object' && !Array.isArray(day)) entries.push([k, v]); } catch { }
+                    }
+                    if (entries.length) {
+                        const have = Object.fromEntries(await AsyncStorage.multiGet(entries.map(([k]) => k)));
+                        for (const [k, v] of entries) if (have[k] == null) toWrite.push([k, v]);
+                    }
+                }
+            } catch { }
         } else if (key === 'last_session') {
             // Most safety-critical one to get wrong — restoreSession reads
             // this on every cold launch. Requires the fields it actually
@@ -1742,6 +1909,8 @@ export const importAllSettings = async (jsonString) => {
                     toWrite.push([key, value]);
                 }
             } catch { }
+        } else if (key === 'stats_range') {
+            if (STATS_RANGES.some(r => r.id === value)) toWrite.push([key, value]);
         } else if (STRING_KEYS.has(key)) {
             if (value.length <= 500) toWrite.push([key, value]);
         }
@@ -1761,7 +1930,7 @@ export const importAllSettings = async (jsonString) => {
     // actually accepted, in the same shape writeBackup stores.
     const BACKUP_MIRRORED = {
         custom_eq_presets: JSON.parse, hidden_eq_presets: JSON.parse, eq_preset_order: JSON.parse,
-        eq_preset_overrides: JSON.parse, custom_eq: JSON.parse, song_eq: JSON.parse, playlist_eq: JSON.parse, playlist_sort_orders: JSON.parse,
+        eq_preset_overrides: JSON.parse, custom_eq: JSON.parse, song_eq: JSON.parse, playlist_eq: JSON.parse, device_eq: JSON.parse, playlist_sort_orders: JSON.parse,
         playlist_order: JSON.parse, settings_hidden_groups: JSON.parse,
         my_look: JSON.parse,
         playlist_view_format: (v) => v,

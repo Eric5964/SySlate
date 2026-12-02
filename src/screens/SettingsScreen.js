@@ -1179,13 +1179,13 @@ export default function SettingsScreen() {
                             trackColor={{ false: '#222', true: theme.accent }} thumbColor="#fff" />
                     </View>
                     {deviceEQOn ? (
-                        <View style={{ paddingHorizontal: 4, paddingTop: 6 }}>
+                        <View style={{ paddingHorizontal: 24, paddingBottom: 10 }}>
                             {Object.keys(deviceEQMap || {}).length === 0
-                                ? <Text style={s.toggleSub}>No devices yet. Each output is added the first time it plays.</Text>
+                                ? <Text style={[s.toggleSub, { paddingVertical: 8 }]}>No devices yet. Each output is added the first time it plays.</Text>
                                 : Object.entries(deviceEQMap).map(([key, r]) => {
                                     const pname = [...BUILT_IN_PRESETS, ...customPresets].find(p => p.id === r.id)?.name || 'a deleted preset';
                                     return (
-                                        <View key={key} style={{ flexDirection: 'row', alignItems: 'center', minHeight: 44, gap: 10 }}>
+                                        <View key={key} style={{ flexDirection: 'row', alignItems: 'center', minHeight: 52, paddingVertical: 6, gap: 12, borderTopWidth: 1, borderTopColor: base.border }}>
                                             <View style={{ flex: 1 }}>
                                                 <Text style={s.toggleLabel} numberOfLines={1}>{r.name || 'Device'}{outputRoute?.key === key ? '  (connected)' : ''}</Text>
                                                 <Text style={s.toggleSub} numberOfLines={1}>{pname}</Text>
@@ -1742,12 +1742,11 @@ export default function SettingsScreen() {
                          tag; this controls how the split artists get
                          re-joined for display. Applies in-app everywhere
                          formatArtists is used (Player, queue, playlist and
-                         All Songs rows). Does not yet reach the lock-screen/
-                         Bluetooth/CarPlay "Now Playing" artist field — that
-                         goes through native metadata sent at queue-add time
-                         from many call sites, and doing that safely needs
-                         its own centralized pass rather than being bolted
-                         on here; noted as a followup, not silently skipped. */}
+                         All Songs rows) and to the lock-screen/Bluetooth/
+                         CarPlay "Now Playing" artist (pushed from
+                         PlaybackContext). Only the first two artists are
+                         shown, then "...", so a long credit list never gets
+                         cut off halfway through a name. */}
                     <View style={[s.settingHeader, { marginTop: 14 }]}>
                         <Text style={s.toggleLabel}>Artist Display Format</Text>
                         <Text style={s.toggleSub}>How multiple artists are shown after separating them</Text>

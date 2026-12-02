@@ -4,7 +4,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useTheme } from '../context/ThemeContext';
 import { LibraryContext } from '../context/LibraryContext';
 import ScreenBackground from '../components/ScreenBackground';
-import { getListeningStats } from '../utils/storage';
+import { getListeningStatsRange, getStatsRange, setStatsRange, STATS_RANGES } from '../utils/storage';
 import { usePreferences } from '../context/PreferencesContext';
 import { useListArt } from '../hooks/useListArt';
 import { squircle } from '../utils/squircle';
@@ -30,13 +30,29 @@ const Row = ({ s, i, left, sub, right, cover, coverRadius }) => (
     </View>
 );
 
+// The chosen time frame, kept for the session so the screen opens on it at once (the saved value is read once).
+let rangeMemo = null;
+
 export default function StatsScreen({ navigation }) {
     const { base, theme } = useTheme();
     const insets = useSafeAreaInsets();
     const { allSongs } = useContext(LibraryContext);
     const { artistSeparator, artistDisplayJoin, showSongCovers, coverShape } = usePreferences();
     const [stats, setStats] = useState(null);
-    useEffect(() => { getListeningStats(allSongs || [], artistSeparator, artistDisplayJoin).then(setStats).catch(() => setStats({ totalPlays: 0, hours: 0, played: 0, librarySize: 0, topSongs: [], topArtists: [] })); }, [allSongs, artistSeparator, artistDisplayJoin]);
+    const [range, setRange] = useState(rangeMemo);
+    const [showRange, setShowRange] = useState(false);
+    useEffect(() => { if (rangeMemo === null) getStatsRange().then(r => { rangeMemo = r; setRange(r); }).catch(() => setRange('all')); }, []);
+    // The old numbers stay on screen while a new time frame loads (no blank flash); a stale answer is dropped.
+    useEffect(() => {
+        if (range === null) return;
+        let alive = true;
+        getListeningStatsRange(range, allSongs || [], artistSeparator, artistDisplayJoin)
+            .then(r => { if (alive) setStats(r); })
+            .catch(() => { if (alive) setStats({ totalPlays: 0, hours: 0, played: 0, librarySize: 0, topSongs: [], topArtists: [], range, since: null }); });
+        return () => { alive = false; };
+    }, [range, allSongs, artistSeparator, artistDisplayJoin]);
+    const pickRange = (id) => { rangeMemo = id; setRange(id); setStatsRange(id); setShowRange(false); };
+    const rangeLabel = STATS_RANGES.find(r => r.id === range)?.label ?? 'All time';
     // The library songs behind the top rows, so their covers come from the same place (and the same
     // cache) as every other list.
     const topSongObjs = useMemo(() => {
@@ -50,21 +66,35 @@ export default function StatsScreen({ navigation }) {
         <ScreenBackground ownImage>
             <StatusBar barStyle="light-content" />
             <View style={[s.header, { paddingTop: insets.top + 8 }]}>
-                <TouchableOpacity onPress={() => navigation.goBack()} hitSlop={{ top: 12, bottom: 12, left: 12, right: 12 }}>
+                <TouchableOpacity style={s.side} onPress={() => navigation.goBack()} hitSlop={{ top: 12, bottom: 12, left: 12, right: 12 }}>
                     <Text style={[s.headerBtn, { color: theme.accent }]}>Back</Text>
                 </TouchableOpacity>
                 <Text style={s.title}>Listening Stats</Text>
-                <View style={{ width: 40 }} />
+                <TouchableOpacity style={[s.side, { alignItems: 'flex-end' }]} onPress={() => setShowRange(v => !v)} hitSlop={{ top: 12, bottom: 12, left: 12, right: 12 }}>
+                    <Text style={[s.rangeBtnText, { color: theme.accent }]}>{rangeLabel}</Text>
+                </TouchableOpacity>
             </View>
+            {showRange && (
+                <View collapsable={false} style={s.rangeRow}>
+                    {STATS_RANGES.map(opt => (
+                        <TouchableOpacity key={opt.id} style={[s.rangeChip, { backgroundColor: base.border }, range === opt.id && { backgroundColor: theme.accent }]} onPress={() => pickRange(opt.id)}>
+                            <Text style={[s.rangeChipText, { color: base.textDim }, range === opt.id && { color: theme.onAccent }]}>{opt.label}</Text>
+                        </TouchableOpacity>
+                    ))}
+                </View>
+            )}
             {!stats ? null : (
                 <ScrollView contentContainerStyle={{ padding: 16, paddingBottom: insets.bottom + 40 }}>
                     <View style={s.cards}>
                         <View style={s.card}><Text style={[s.big, { color: theme.accent }]}>{stats.totalPlays}</Text><Text style={s.cardLabel}>plays</Text></View>
-                        <View style={s.card}><Text style={[s.big, { color: theme.accent }]}>{stats.hours < 10 ? stats.hours.toFixed(1) : Math.round(stats.hours)}</Text><Text style={s.cardLabel}>hours (est.)</Text></View>
-                        <View style={s.card}><Text style={[s.big, { color: theme.accent }]}>{stats.played}</Text><Text style={s.cardLabel}>of {stats.librarySize} songs played</Text></View>
+                        <View style={s.card}><Text style={[s.big, { color: theme.accent }]}>{stats.hours < 10 ? stats.hours.toFixed(1) : Math.round(stats.hours)}</Text><Text style={s.cardLabel}>{stats.range === 'all' ? 'hours (est.)' : 'hours'}</Text></View>
+                        <View style={s.card}><Text style={[s.big, { color: theme.accent }]}>{stats.played}</Text><Text style={s.cardLabel}>{stats.range === 'all' ? `of ${stats.librarySize} songs played` : 'songs played'}</Text></View>
                     </View>
+                    {stats.range !== 'all' && stats.since && stats.windowStart < stats.since ? (
+                        <Text style={s.note}>Counted from {new Date(`${stats.since}T00:00:00`).toLocaleDateString()}, when this started</Text>
+                    ) : null}
                     {stats.topSongs.length === 0 ? (
-                        <Text style={s.empty}>Nothing yet. Play some songs and they will show up here.</Text>
+                        <Text style={s.empty}>{stats.range === 'all' ? 'Nothing yet. Play some songs and they will show up here.' : 'Nothing played in this time frame yet.'}</Text>
                     ) : (
                         <>
                             <Text style={s.sectionLabel}>Most Played Songs</Text>
@@ -85,7 +115,13 @@ export default function StatsScreen({ navigation }) {
 
 const styles = (base, theme) => StyleSheet.create({
     header: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 16, paddingBottom: 10 },
-    headerBtn: { fontSize: 16, fontWeight: '600', width: 40 },
+    side: { width: 84, minHeight: 32, justifyContent: 'center' },
+    headerBtn: { fontSize: 16, fontWeight: '600' },
+    rangeBtnText: { fontSize: 13, fontWeight: '600' },
+    rangeRow: { flexDirection: 'row', flexWrap: 'wrap', paddingHorizontal: 16, paddingBottom: 10, gap: 8 },
+    rangeChip: { paddingHorizontal: 14, paddingVertical: 8, borderRadius: 20 },
+    rangeChipText: { fontSize: 13, fontWeight: '600' },
+    note: { color: base.textFaint, fontSize: 12, textAlign: 'center', marginTop: -8, marginBottom: 14 },
     title: { color: base.text, fontSize: 18, fontWeight: '700' },
     cards: { flexDirection: 'row', gap: 10, marginBottom: 18 },
     card: { flex: 1, backgroundColor: base.surface, borderRadius: 14, paddingVertical: 14, paddingHorizontal: 10, alignItems: 'center' },

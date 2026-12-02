@@ -199,10 +199,11 @@ export function PlaybackProvider({ children, engineReady = true, onRestored }) {
     const [outputRoute, setOutputRoute] = useState(null);   // { key, name, type }
     const deviceEQOnRef = useRef(false); deviceEQOnRef.current = deviceEQOn;
     const deviceEQMapRef = useRef({}); deviceEQMapRef.current = deviceEQMap;
+    const deviceEQMapLoadedRef = useRef(false);
     const outputRouteRef = useRef(null); outputRouteRef.current = outputRoute;
     const deviceEQApplied = useRef(null);
     useEffect(() => { getDeviceEQEnabled().then(setDeviceEQOn); return subscribeDeviceEQEnabled(setDeviceEQOn); }, []);
-    useEffect(() => { getDeviceEQ().then(m => { deviceEQMapRef.current = m; setDeviceEQMapState(m); setDeviceEQMapLoaded(true); }); }, []);
+    useEffect(() => { getDeviceEQ().then(m => { deviceEQMapRef.current = m; deviceEQMapLoadedRef.current = true; setDeviceEQMapState(m); setDeviceEQMapLoaded(true); }); }, []);
     useEffect(() => {
         let alive = true; let timer = null;
         const look = () => AudioEngine.getOutputRoute().then(r => {
@@ -211,9 +212,16 @@ export function PlaybackProvider({ children, engineReady = true, onRestored }) {
         look();
         // A route change arrives as a burst while a device connects: look once it has settled.
         const sub = AudioEngine.addEventListener(Event.OutputRouteChanged, () => { clearTimeout(timer); timer = setTimeout(look, 600); });
-        return () => { alive = false; clearTimeout(timer); sub?.remove?.(); };
+        // A route change that happened while the app was backgrounded can lose its event (same bridge/reason as
+        // usePlaybackState's own foreground re-sync), so ask again on waking instead of trusting a stale output.
+        const appSub = AppState.addEventListener('change', (st) => {
+            if (st !== 'active') return;
+            clearTimeout(timer);
+            timer = setTimeout(look, 350);
+        });
+        return () => { alive = false; clearTimeout(timer); sub?.remove?.(); appSub.remove(); };
     }, []);
-    const deviceRule = deviceEQOn && outputRoute ? (deviceEQMap[outputRoute.key] || null) : null;
+    const deviceRule = deviceEQOn && outputRoute && outputRoute.key !== 'none' ? (deviceEQMap[outputRoute.key] || null) : null;
     const eqPresetId = deviceRule?.id || eqBaseId;
     useEffect(() => {
         const next = deviceRule?.id || null;
@@ -241,7 +249,14 @@ export function PlaybackProvider({ children, engineReady = true, onRestored }) {
     }, [outputRoute?.key, deviceEQOn, deviceEQMapLoaded]);
     useEffect(() => { lastEffectiveRef.current = eqPresetId; }, [eqPresetId]);
     const forgetDeviceEQ = useCallback(async (key) => {
-        const next = { ...deviceEQMapRef.current };
+        let map = deviceEQMapRef.current;
+        if (!deviceEQMapLoadedRef.current) {
+            map = await getDeviceEQ();
+            deviceEQMapRef.current = map;
+            deviceEQMapLoadedRef.current = true;
+            setDeviceEQMapState(map);
+        }
+        const next = { ...map };
         delete next[key];
         setDeviceEQMapState(next);
         await setDeviceEQ(next);
@@ -2521,8 +2536,18 @@ export function PlaybackProvider({ children, engineReady = true, onRestored }) {
     // With "Device EQs" on, the pick is remembered for the connected output (and the regular EQ is left alone).
     const changeEQPreset = useCallback(async (id) => {
         const route = outputRouteRef.current;
-        if (deviceEQOnRef.current && route?.key) {
-            const next = { ...deviceEQMapRef.current, [route.key]: { id, name: route.name } };
+        if (deviceEQOnRef.current && route?.key && route.key !== 'none') {
+            // The saved map loads asynchronously. If a preset is picked before it arrives, merge into the
+            // freshly-read map instead of writing this one device over an empty object (which erased every
+            // other device's saved EQ).
+            let map = deviceEQMapRef.current;
+            if (!deviceEQMapLoadedRef.current) {
+                map = await getDeviceEQ();
+                deviceEQMapRef.current = map;
+                deviceEQMapLoadedRef.current = true;
+                setDeviceEQMapState(map);
+            }
+            const next = { ...map, [route.key]: { id, name: route.name } };
             deviceEQMapRef.current = next;
             setDeviceEQMapState(next);
             deviceEQId = id;

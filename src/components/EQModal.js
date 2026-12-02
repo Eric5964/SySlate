@@ -98,7 +98,7 @@ export default function EQModal({ visible, onClose, playlistPath, pickMode = fal
             header={<View style={{ alignSelf: 'stretch' }}>
                 <Text style={[s.sheetTitle, { color: base.text }]}>{pickMode ? 'Assign which EQ?' : 'EQ Preset'}</Text>
                 {!pickMode && deviceEQOn && outputRoute && outputRoute.key !== 'none' ? (
-                    <Text style={[s.overrideText, { color: base.textFaint, paddingHorizontal: 24, marginBottom: 4 }]}>Saved for {outputRoute.name}. Pick another to change it.</Text>
+                    <Text style={[s.overrideText, { color: base.textFaint, paddingHorizontal: 24, marginBottom: 4 }]}>{outputRoute.name}</Text>
                 ) : null}
             </View>}>
             <ScrollView style={{ flex: 1 }} showsVerticalScrollIndicator={false} scrollEventThrottle={16} scrollEnabled={!contentDragging} contentContainerStyle={{ paddingBottom: sheetBottomPad() }}

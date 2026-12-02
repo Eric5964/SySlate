@@ -39,9 +39,15 @@ export function joinArtists(parts, joinId) {
 // optional and defaults to 'comma' (the original hardcoded ", ") so every
 // existing call site that doesn't pass one keeps behaving exactly as
 // before.
-export function formatArtists(artistStr, separators, joinId) {
+// Every artist line is one line, so a long credit list can only ever be cut
+// off by the OS - usually halfway through a name. Show the first two names and
+// " ..." instead, so what is shown is always whole names: "A, B ...".
+export const ARTIST_DISPLAY_MAX = 2;
+export function formatArtists(artistStr, separators, joinId, max = ARTIST_DISPLAY_MAX) {
     const parts = splitArtists(artistStr, separators);
-    return parts.length ? joinArtists(parts, joinId) : (artistStr || '');
+    if (!parts.length) return artistStr || '';
+    if (max > 0 && parts.length > max) return joinArtists(parts.slice(0, max), joinId) + ' ...';
+    return joinArtists(parts, joinId);
 }
 
 // True if `query` matches the whole artist string OR any individual
