@@ -24,6 +24,8 @@ let lastSeekAt = 0;
 export const Event = {
     PlaybackState: 'PlaybackState',
     PlaybackTrackChanged: 'PlaybackTrackChanged',
+    // The output the sound goes to changed (a car or headphones connected, ...). Burst-prone: look again after a moment.
+    OutputRouteChanged: 'OutputRouteChanged',
     PlaybackProgressUpdated: 'PlaybackProgressUpdated',
     EndFadeStarted: 'EndFadeStarted',
     RemotePlay: 'RemotePlay',
@@ -180,6 +182,8 @@ const AudioEngine = {
     // True only during the first half of a crossfade (see AudioEngine.swift's isCrossfadeFirstHalf).
     getCrossfadeFirstHalf: () => NativeAudioEngine.getCrossfadeFirstHalf(),
     // 0 none, 1 first half of a crossfade, 2 second half (see AudioEngine.swift's getCrossfadePhase).
+    // { key, name, type } of the current output; null on a build without it.
+    getOutputRoute: async () => { try { return await NativeAudioEngine.getOutputRoute(); } catch (e) { return null; } },
     getCrossfadePhase: async () => { try { return await NativeAudioEngine.getCrossfadePhase(); } catch (e) { return 0; } },
     setRepeatMode: (mode) => NativeAudioEngine.setRepeatMode(mode),
     setEQBands: (bands) => NativeAudioEngine.setEQBands(bands),

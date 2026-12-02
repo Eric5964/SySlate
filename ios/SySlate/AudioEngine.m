@@ -166,6 +166,9 @@ RCT_EXTERN_METHOD(getCrossfadeFirstHalf:(RCTPromiseResolveBlock)resolve
 RCT_EXTERN_METHOD(getCrossfadePhase:(RCTPromiseResolveBlock)resolve
                   rejecter:(RCTPromiseRejectBlock)reject)
 
+RCT_EXTERN_METHOD(getOutputRoute:(RCTPromiseResolveBlock)resolve
+                  rejecter:(RCTPromiseRejectBlock)reject)
+
 RCT_EXTERN_METHOD(setRepeatMode:(nonnull NSNumber *)mode
                   resolver:(RCTPromiseResolveBlock)resolve
                   rejecter:(RCTPromiseRejectBlock)reject)

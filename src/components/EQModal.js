@@ -13,7 +13,7 @@ import BottomSheet, { useSheetGuard, sheetBottomPad } from './BottomSheet';
 // onAssign: shows the "Assign to songs" button.
 export default function EQModal({ visible, onClose, playlistPath, pickMode = false, onPick, onAssign }) {
     const { theme, base } = useTheme();
-    const { eqPresetId, changeEQPreset, eqLayer, eqOverride, playlistEQMap, assignPlaylistEQ, assignSongEQ, currentTrack, currentPlaylist } = usePlayback();
+    const { eqPresetId, changeEQPreset, deviceEQOn, outputRoute, eqLayer, eqOverride, playlistEQMap, assignPlaylistEQ, assignSongEQ, currentTrack, currentPlaylist } = usePlayback();
     const { guard, contentDragging } = useSheetGuard();
     const [eqPresets, setEqPresets] = useState(BUILT_IN_PRESETS);
     const [allPresets, setAllPresets] = useState(BUILT_IN_PRESETS);
@@ -97,6 +97,9 @@ export default function EQModal({ visible, onClose, playlistPath, pickMode = fal
         <BottomSheet visible={visible} onClose={onClose} expandable selfPadded footer={footer} guard={guard}
             header={<View style={{ alignSelf: 'stretch' }}>
                 <Text style={[s.sheetTitle, { color: base.text }]}>{pickMode ? 'Assign which EQ?' : 'EQ Preset'}</Text>
+                {!pickMode && deviceEQOn && outputRoute && outputRoute.key !== 'none' ? (
+                    <Text style={[s.overrideText, { color: base.textFaint, paddingHorizontal: 24, marginBottom: 4 }]}>Saved for {outputRoute.name}. Pick another to change it.</Text>
+                ) : null}
             </View>}>
             <ScrollView style={{ flex: 1 }} showsVerticalScrollIndicator={false} scrollEventThrottle={16} scrollEnabled={!contentDragging} contentContainerStyle={{ paddingBottom: sheetBottomPad() }}
                 onScroll={(e) => { guard.current.atTop = e.nativeEvent.contentOffset.y <= 2; }}>

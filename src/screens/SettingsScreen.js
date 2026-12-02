@@ -69,7 +69,7 @@ import {
     getEQOverrides, setEQOverrides,
     getBuiltinPreAmps, setBuiltinPreAmps,
     getShuffleMode,
-    getKeepPriorityOnPlaylistSwitch, setKeepPriorityOnPlaylistSwitch, getEQLayering, setEQLayering, subscribeEQLayering, resetPlayCounts, getPlayCountUndoInfo, restorePlayCounts,
+    getKeepPriorityOnPlaylistSwitch, setKeepPriorityOnPlaylistSwitch, getEQLayering, setEQLayering, subscribeEQLayering, setDeviceEQEnabled, resetPlayCounts, getPlayCountUndoInfo, restorePlayCounts,
     getPrevButtonMode, setPrevButtonMode,
     getRestartThresholdUnit, setRestartThresholdUnit, getRestartThresholdPct, setRestartThresholdPct,
     getRestartThresholdSec, setRestartThresholdSec,
@@ -279,7 +279,7 @@ function EQChipGrid({ presets, onReorder, scrollRef, base, renderChip }) {
 
 export default function SettingsScreen() {
     const navigation = useNavigation();
-    const { changeShuffleMode, eqPresetId, changeEQPreset, holdPlaybackForReplace, releasePlaybackHold, replaceSongsInPlayback } = usePlayback();
+    const { changeShuffleMode, eqPresetId, changeEQPreset, deviceEQOn, deviceEQMap, outputRoute, forgetDeviceEQ, holdPlaybackForReplace, releasePlaybackHold, replaceSongsInPlayback } = usePlayback();
     const { reload, scanPath, scanError, withBusy } = useLibrary();
     const { themeId, setTheme, theme, baseId, setBase, base, isLight, toggleLightMode } = useTheme();
     const s = useMemo(() => makeStyles(base), [base]);
@@ -1170,6 +1170,34 @@ export default function SettingsScreen() {
                         <LiveSwitch value={eqLayerOn} onValueChange={v => { setEqLayerOn(v); setEQLayering(v); }}
                             trackColor={{ false: '#222', true: theme.accent }} thumbColor="#fff" />
                     </View>
+                    <View style={s.toggleRow}>
+                        <View style={{ flex: 1 }}>
+                            <Text style={s.toggleLabel}>Device EQs</Text>
+                            <Text style={s.toggleSub}>Remembers the EQ you use on each output (speaker, headphones, car) and brings it back when that output connects. A new output starts with the EQ you were just using. Songs and playlists with their own EQ still win over it.</Text>
+                        </View>
+                        <LiveSwitch value={deviceEQOn} onValueChange={v => setDeviceEQEnabled(v)}
+                            trackColor={{ false: '#222', true: theme.accent }} thumbColor="#fff" />
+                    </View>
+                    {deviceEQOn ? (
+                        <View style={{ paddingHorizontal: 4, paddingTop: 6 }}>
+                            {Object.keys(deviceEQMap || {}).length === 0
+                                ? <Text style={s.toggleSub}>No devices yet. Each output is added the first time it plays.</Text>
+                                : Object.entries(deviceEQMap).map(([key, r]) => {
+                                    const pname = [...BUILT_IN_PRESETS, ...customPresets].find(p => p.id === r.id)?.name || 'a deleted preset';
+                                    return (
+                                        <View key={key} style={{ flexDirection: 'row', alignItems: 'center', minHeight: 44, gap: 10 }}>
+                                            <View style={{ flex: 1 }}>
+                                                <Text style={s.toggleLabel} numberOfLines={1}>{r.name || 'Device'}{outputRoute?.key === key ? '  (connected)' : ''}</Text>
+                                                <Text style={s.toggleSub} numberOfLines={1}>{pname}</Text>
+                                            </View>
+                                            <TouchableOpacity onPress={() => forgetDeviceEQ(key)} hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}>
+                                                <Text style={{ color: theme.accent, fontSize: 14, fontWeight: '700' }}>Forget</Text>
+                                            </TouchableOpacity>
+                                        </View>
+                                    );
+                                })}
+                        </View>
+                    ) : null}
                 </Section>
 
                 </>)}
@@ -1194,7 +1222,7 @@ export default function SettingsScreen() {
                     <View style={[s.toggleRow, { borderTopWidth: 1, borderTopColor: base.border }]}>
                         <View style={{ flex: 1 }}>
                             <Text style={s.toggleLabel}>Match Volume</Text>
-                            <Text style={s.toggleSub}>Keeps different songs at a similar volume</Text>
+                            <Text style={s.toggleSub}>Keeps different songs at a similar volume, judged by what you can hear through your current EQ (very low and very high sounds count less)</Text>
                         </View>
                         <LiveSwitch value={betweenTrackNorm} onValueChange={setBetweenTrackNorm}
                             trackColor={{ false: '#222', true: theme.accent }} thumbColor="#fff" />

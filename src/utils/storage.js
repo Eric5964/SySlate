@@ -70,6 +70,33 @@ export const setEQLayering = (v) => safe(async () => {
     eqLayeringSubs.forEach(f => { try { f(eqLayering); } catch { } });
 }, null);
 export const subscribeEQLayering = (f) => { eqLayeringSubs.add(f); return () => eqLayeringSubs.delete(f); };
+// "Device EQs" (on by default). On: the EQ you use is remembered for each output you listen on (speaker,
+// headphones, a car...) and comes back by itself when that output is connected; an output seen for the first time
+// starts with the EQ you were just using. It is the base layer: a song's or
+// playlist's own EQ (above) still wins over it. Off: the regular EQ plays everywhere; the saved devices are kept.
+let deviceEQEnabled = true;
+const deviceEQSubs = new Set();
+export const getDeviceEQEnabled = () => safe(async () => { deviceEQEnabled = (await AsyncStorage.getItem('device_eq_enabled')) !== 'false'; return deviceEQEnabled; }, true);
+export const setDeviceEQEnabled = (v) => safe(async () => {
+    deviceEQEnabled = !!v;
+    await AsyncStorage.setItem('device_eq_enabled', String(!!v));
+    deviceEQSubs.forEach(f => { try { f(deviceEQEnabled); } catch { } });
+}, null);
+export const subscribeDeviceEQEnabled = (f) => { deviceEQSubs.add(f); return () => deviceEQSubs.delete(f); };
+// { deviceKey: { id: presetId, name: "AirPods" } }
+export const getDeviceEQ = () => safe(async () => {
+    const v = await AsyncStorage.getItem('device_eq');
+    let m = null;
+    if (v) { try { m = JSON.parse(v); } catch { } }
+    if (!m) { const b = await readBackup(); if (b?.device_eq && typeof b.device_eq === 'object') m = b.device_eq; }
+    const out = {};
+    if (m && typeof m === 'object') for (const [k, r] of Object.entries(m)) if (r && typeof r.id === 'string' && r.id.length < 80) out[k] = { id: r.id, name: String(r.name || '').slice(0, 80) };
+    return out;
+}, {});
+export const setDeviceEQ = (map) => safe(async () => {
+    await AsyncStorage.setItem('device_eq', JSON.stringify(map || {}));
+    await writeBackup({ device_eq: map || {} });
+}, null);
 // An EQ chosen on purpose for a whole playlist: { "doc:Folder": presetId } (stable path, like song_eq).
 export const getPlaylistEQ = () => safe(async () => {
     const v = await AsyncStorage.getItem('playlist_eq');

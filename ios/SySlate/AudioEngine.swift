@@ -1,6 +1,7 @@
 import Foundation
 import AVFoundation
 import AudioToolbox
+import Accelerate
 import MediaPlayer
 import UIKit
 import ImageIO
@@ -393,6 +394,7 @@ class AudioEngine: RCTEventEmitter {
         return [
             "PlaybackState",
             "PlaybackTrackChanged",
+            "OutputRouteChanged",
             "PlaybackProgressUpdated",
             "EndFadeStarted",
             "VizLevels",
@@ -1093,6 +1095,7 @@ class AudioEngine: RCTEventEmitter {
             scheduleNowPlayingClaimForNewOutput()
         }
         rememberCurrentDevice()
+        sendEvent(withName: "OutputRouteChanged", body: outputRouteInfo())   // Device EQs (JS) follow the output
         markOutputCold()
         coldWakeExtra = true
         markScheduledAudioStale()
@@ -1414,6 +1417,18 @@ class AudioEngine: RCTEventEmitter {
             debugLog("[NP] app became active while paused: sending paused to iOS again")
             updateNowPlayingInfo()
         }
+    }
+
+    // What the sound goes out of right now (speaker, headphones, a car...). `key` is stable for one device (port type +
+    // its unique id), `name` is what the device calls itself.
+    private func outputRouteInfo() -> [String: Any] {
+        guard let o = AVAudioSession.sharedInstance().currentRoute.outputs.first else { return ["key": "none", "name": "No output", "type": "none"] }
+        return ["key": "\(o.portType.rawValue)|\(o.uid)", "name": o.portName, "type": o.portType.rawValue]
+    }
+
+    @objc(getOutputRoute:rejecter:)
+    func getOutputRoute(_ resolve: RCTPromiseResolveBlock, rejecter reject: RCTPromiseRejectBlock) {
+        resolve(outputRouteInfo())
     }
 
     private func currentOutputsDescription() -> String {
@@ -1780,6 +1795,10 @@ class AudioEngine: RCTEventEmitter {
         let gainCorrection: Float
         let hasTrim: Bool
         let hasNorm: Bool
+        // Match Volume: how the song's loudness is spread over 24 bands (20 Hz to 20 kHz, equal ratio steps), the typical
+        // reading of the song. The gain is worked out from this at play time, so it can take the current EQ and the
+        // hearing curve into account. nil in entries saved before this existed (they are measured again when needed).
+        let bands: [Float]?
         // What is actually played. The cut points are pulled back by the edge ramp so that the ramp sits inside the quiet
         // stretch just before the first sound and just after the last sound: the music itself stays at full level and the
         // audio no longer starts or stops with a hard cut.
@@ -1815,6 +1834,192 @@ class AudioEngine: RCTEventEmitter {
             UserDefaults.standard.set(data, forKey: "SySlateFileAnalysisCacheV4")
         }
     }
+    // MARK: - Match Volume: hearing-weighted loudness
+    //
+    // The loudness of a song is not the plain RMS of its samples. Each reading is split into 24 bands (20 Hz to 20 kHz,
+    // equal frequency ratio steps) and every band counts by how audible that range is (hearingWeights below): very
+    // low and very high ranges barely count (20 kHz almost not at all), the middle and the presence range (about
+    // 3 kHz) count fully. After that the response of the CURRENT EQ (every band's filter and the pre-amp) is applied,
+    // so the volume is matched for what is actually heard, not for the file before the EQ.
+    private static let loudBandCount = 24
+    private static let loudChunkFrames = 16384
+    private static let loudBandCenters: [Double] = (0..<24).map { 20.0 * pow(1000.0, (Double($0) + 0.5) / 24.0) }
+    // Power weight per band. A smooth curve, no steps: 2nd-order rise below about 60 Hz, a steep smooth fall above about
+    // 8 kHz (about -7 dB at 10 kHz, -18 dB at 16 kHz, -24 dB at 20 kHz), and a gentle lift around 3 kHz where hearing
+    // is most sensitive. Scaled so that equal energy in every band (pink-noise like music) reads as its plain RMS: the
+    // overall level of the matching stays where it was.
+    private static let hearingWeights: [Float] = {
+        func raw(_ f: Double) -> Double {
+            let hp = pow(f / 60.0, 2) / (1.0 + pow(f / 60.0, 2))
+            let lp = 1.0 / (1.0 + pow(f / 8000.0, 6))
+            let l = log2(f / 3000.0)
+            let presence = 1.0 + exp(-(l * l) / 2.0)
+            return hp * lp * presence
+        }
+        let r = AudioEngine.loudBandCenters.map(raw)
+        let mean = r.reduce(0, +) / Double(r.count)
+        return r.map { Float($0 / mean) }
+    }()
+    private static let loudFFTSetup: FFTSetup = vDSP_create_fftsetup(14, FFTRadix(kFFTRadix2))!
+    private static let loudWindow: [Float] = {
+        var w = [Float](repeating: 0, count: AudioEngine.loudChunkFrames)
+        vDSP_hann_window(&w, vDSP_Length(AudioEngine.loudChunkFrames), Int32(vDSP_HANN_NORM))
+        return w
+    }()
+
+    // Mean-square level of one reading, spread over the 24 bands (the bands add up to the reading's plain mean square).
+    private func loudnessBandPowers(_ buffer: AVAudioPCMBuffer, sampleRate: Double) -> [Float]? {
+        let n = AudioEngine.loudChunkFrames
+        guard Int(buffer.frameLength) >= n, let data = buffer.floatChannelData else { return nil }
+        let channels = Int(buffer.format.channelCount)
+        guard channels > 0 else { return nil }
+        var mags = [Float](repeating: 0, count: n / 2)
+        var sumSquares: Float = 0
+        for ch in 0..<channels {
+            let ptr = data[ch]
+            var sq: Float = 0
+            vDSP_svesq(ptr, 1, &sq, vDSP_Length(n))
+            sumSquares += sq
+            var windowed = [Float](repeating: 0, count: n)
+            vDSP_vmul(ptr, 1, AudioEngine.loudWindow, 1, &windowed, 1, vDSP_Length(n))
+            var real = [Float](repeating: 0, count: n / 2)
+            var imag = [Float](repeating: 0, count: n / 2)
+            var chMags = [Float](repeating: 0, count: n / 2)
+            real.withUnsafeMutableBufferPointer { rp in
+                imag.withUnsafeMutableBufferPointer { ip in
+                    var split = DSPSplitComplex(realp: rp.baseAddress!, imagp: ip.baseAddress!)
+                    windowed.withUnsafeBufferPointer { wp in
+                        wp.baseAddress!.withMemoryRebound(to: DSPComplex.self, capacity: n / 2) { cp in
+                            vDSP_ctoz(cp, 2, &split, 1, vDSP_Length(n / 2))
+                        }
+                    }
+                    vDSP_fft_zrip(AudioEngine.loudFFTSetup, &split, 1, 14, FFTDirection(FFT_FORWARD))
+                    vDSP_zvmags(&split, 1, &chMags, 1, vDSP_Length(n / 2))
+                }
+            }
+            for k in 0..<(n / 2) { mags[k] += chMags[k] }
+        }
+        mags[0] = 0   // slot 0 holds DC and Nyquist packed together
+        let meanSquare = sumSquares / Float(n * channels)
+        var bandSum = [Float](repeating: 0, count: AudioEngine.loudBandCount)
+        let binHz = sampleRate / Double(n)
+        let logRange = log(1000.0)
+        var total: Float = 0
+        for k in 1..<(n / 2) {
+            let f = Double(k) * binHz
+            let idx = f <= 20 ? 0 : min(AudioEngine.loudBandCount - 1, Int(log(f / 20.0) / logRange * Double(AudioEngine.loudBandCount)))
+            bandSum[idx] += mags[k]
+            total += mags[k]
+        }
+        guard total > 0 else { return nil }
+        let scale = meanSquare / total
+        return bandSum.map { $0 * scale }
+    }
+
+    private func weightedLevel(_ bands: [Float], response: [Float]? = nil) -> Float {
+        var sum: Float = 0
+        for k in 0..<min(bands.count, AudioEngine.loudBandCount) {
+            sum += bands[k] * AudioEngine.hearingWeights[k] * (response?[k] ?? 1)
+        }
+        return sum
+    }
+
+    // Power response of one EQ band's filter (the standard biquad formulas for peak and shelf filters) at angular
+    // frequency w, for a given sample rate.
+    private static func biquadPower(type: AVAudioUnitEQFilterType, f0: Double, gainDb: Double, bandwidthOctaves: Double, sampleRate sr: Double, w: Double) -> Double {
+        let w0 = 2.0 * Double.pi * min(f0, sr * 0.49) / sr
+        let A = pow(10.0, gainDb / 40.0)
+        let sinw = sin(w0), cosw = cos(w0)
+        var b0 = 1.0, b1 = 0.0, b2 = 0.0, a0 = 1.0, a1 = 0.0, a2 = 0.0
+        switch type {
+        case .lowShelf:
+            let alpha = sinw / 2.0 * 2.0.squareRoot()
+            let sq = 2.0 * A.squareRoot() * alpha
+            b0 = A * ((A + 1) - (A - 1) * cosw + sq); b1 = 2 * A * ((A - 1) - (A + 1) * cosw); b2 = A * ((A + 1) - (A - 1) * cosw - sq)
+            a0 = (A + 1) + (A - 1) * cosw + sq; a1 = -2 * ((A - 1) + (A + 1) * cosw); a2 = (A + 1) + (A - 1) * cosw - sq
+        case .highShelf:
+            let alpha = sinw / 2.0 * 2.0.squareRoot()
+            let sq = 2.0 * A.squareRoot() * alpha
+            b0 = A * ((A + 1) + (A - 1) * cosw + sq); b1 = -2 * A * ((A - 1) + (A + 1) * cosw); b2 = A * ((A + 1) + (A - 1) * cosw - sq)
+            a0 = (A + 1) - (A - 1) * cosw + sq; a1 = 2 * ((A - 1) - (A + 1) * cosw); a2 = (A + 1) - (A - 1) * cosw - sq
+        case .parametric:
+            let alpha = sinw * sinh(log(2.0) / 2.0 * max(0.05, bandwidthOctaves) * w0 / max(sinw, 1e-6))
+            b0 = 1 + alpha * A; b1 = -2 * cosw; b2 = 1 - alpha * A
+            a0 = 1 + alpha / A; a1 = -2 * cosw; a2 = 1 - alpha / A
+        default:
+            return 1
+        }
+        let c1 = cos(w), c2 = cos(2 * w)
+        let num = b0 * b0 + b1 * b1 + b2 * b2 + 2 * (b0 * b1 + b1 * b2) * c1 + 2 * b0 * b2 * c2
+        let den = a0 * a0 + a1 * a1 + a2 * a2 + 2 * (a0 * a1 + a1 * a2) * c1 + 2 * a0 * a2 * c2
+        return den > 1e-12 ? max(num / den, 1e-6) : 1
+    }
+
+    // The EQ the sound goes through right now, as a power gain per band: the pre-amp and every band's filter.
+    private func eqResponsePower() -> [Float] {
+        var out = [Float](repeating: 1, count: AudioEngine.loudBandCount)
+        if eqNode.bypass { return out }
+        let sr = currentFileSampleRate > 8000 ? currentFileSampleRate : 44100.0
+        let pre = pow(10.0, Double(eqNode.globalGain) / 10.0)
+        for k in 0..<AudioEngine.loudBandCount {
+            let w = 2.0 * Double.pi * AudioEngine.loudBandCenters[k] / sr
+            var p = pre
+            for b in eqNode.bands where !b.bypass && abs(b.gain) > 0.01 {
+                p *= AudioEngine.biquadPower(type: b.filterType, f0: Double(b.frequency), gainDb: Double(b.gain), bandwidthOctaves: Double(b.bandwidth), sampleRate: sr, w: w)
+            }
+            out[k] = Float(p)
+        }
+        return out
+    }
+
+    private func gainFromBands(_ bands: [Float]) -> Float {
+        let level = weightedLevel(bands, response: eqResponsePower())
+        return min(max(targetSampleRms / max(level.squareRoot(), 0.0005), 0.12), 2.5)
+    }
+
+    // Gain for a song under the current EQ; `bands` is returned when the gain came from them (so it can follow a later
+    // EQ change). Entries from before the bands existed fall back to their saved flat gain.
+    private func matchedGain(for analysis: FileAnalysis?) -> (gain: Float, bands: [Float]?) {
+        guard let a = analysis else { return (1.0, nil) }
+        guard let b = a.bands, b.count == AudioEngine.loudBandCount else { return (a.gainCorrection, nil) }
+        return (gainFromBands(b), b)
+    }
+
+    // The bands of the song that is playing, kept so a change of EQ can change its gain too (nil: tag gain or no match).
+    private var currentLoudnessBands: [Float]? = nil
+    private var crossfadeIncomingLoudnessBands: [Float]? = nil
+    private var loudnessRefreshWork: DispatchWorkItem? = nil
+    private var loudGlideGen = 0
+
+    // The EQ changed (preset, band, pre-amp): once it has settled, the playing song's gain follows it, with a short glide.
+    private func scheduleLoudnessRefresh() {
+        guard betweenTrackNormEnabled else { return }
+        loudnessRefreshWork?.cancel()
+        let work = DispatchWorkItem { [weak self] in self?.refreshLoudnessForEQ() }
+        loudnessRefreshWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15, execute: work)
+    }
+
+    private func refreshLoudnessForEQ() {
+        guard betweenTrackNormEnabled, let bands = currentLoudnessBands else { return }
+        let target = gainFromBands(bands)
+        let old = currentGainCorrection
+        if abs(target - old) < 0.005 { return }
+        currentGainCorrection = target
+        debugLog(String(format: "[LOUD] EQ changed: song gain %.3f -> %.3f", old, target))
+        guard state == .playing, !isCrossfading, rampTimer == nil, !scratchActive else { return }
+        loudGlideGen += 1
+        let gen = loudGlideGen
+        let steps = 10
+        for i in 1...steps {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.02 * Double(i)) { [weak self] in
+                guard let self = self, gen == self.loudGlideGen, self.state == .playing, !self.isCrossfading, self.rampTimer == nil, !self.scratchActive else { return }
+                let g = old + (target - old) * Float(i) / Float(steps)
+                self.activeNode.volume = self.volume * g
+            }
+        }
+    }
+
     // Rough reference level the gain-correction estimate below aims for —
     // not a real loudness standard (LUFS etc.), just an internally
     // consistent target across files given how it's measured.
@@ -1894,7 +2099,7 @@ class AudioEngine: RCTEventEmitter {
         let cached = (cachedEntry?.fileSize == sizeKey) ? cachedEntry : nil
         let wantTrim = silenceTrimEnabled
         let wantNorm = betweenTrackNormEnabled
-        if let c = cached, (!wantTrim || c.hasTrim), (!wantNorm || c.hasNorm) {
+        if let c = cached, (!wantTrim || c.hasTrim), (!wantNorm || (c.hasNorm && c.bands != nil)) {
             return c
         }
         let format = file.processingFormat
@@ -1989,6 +2194,7 @@ class AudioEngine: RCTEventEmitter {
             trailingCutFrames = AVAudioFramePosition(c.trailingCutSeconds * sampleRate)
         }
         var gain: Float = (!wantNorm ? cached?.gainCorrection : nil) ?? 1.0
+        var normBands: [Float]? = !wantNorm ? cached?.bands : nil
         if betweenTrackNormEnabled, totalFrames > 0 {
             // Was 12 samples of a 4096-frame chunk each — ~93ms per sample,
             // ~1.1s of actual audio measured out of a whole song. That's
@@ -2010,27 +2216,44 @@ class AudioEngine: RCTEventEmitter {
             // Before, 30 readings were averaged and the correction was kept between 0.4 and 2.5: a loud
             // master that needed 0.2 got 0.4, so loud songs stayed louder than the rest. The correction may
             // now go down to 0.12 (the limiter at the end of the signal path takes care of boosted peaks).
+            // Now each reading is split into hearing-weighted bands (see loudnessBandPowers); the median and the
+            // "far below the middle" rule work on the weighted level, and the song keeps the typical reading per band
+            // so the gain can follow the EQ at play time.
             let sampleCount = 48
-            let sampleChunkFrames: AVAudioFrameCount = 16384
-            var readings: [Float] = []
+            let sampleChunkFrames = AVAudioFrameCount(AudioEngine.loudChunkFrames)
+            var readings: [[Float]] = []
             for i in 0..<sampleCount {
                 let framePos = AVAudioFramePosition(Double(totalFrames) * (Double(i) + 0.5) / Double(sampleCount))
-                if let r = rms(atFrame: framePos, chunkFrames: sampleChunkFrames), r > 0.003 { // under about -50 dBFS is not music
-                    readings.append(r)
-                }
+                guard framePos >= 0, framePos < totalFrames, channels > 0,
+                      let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: sampleChunkFrames) else { continue }
+                file.framePosition = framePos
+                guard (try? file.read(into: buffer, frameCount: sampleChunkFrames)) != nil,
+                      let bp = loudnessBandPowers(buffer, sampleRate: sampleRate) else { continue }
+                if bp.reduce(0, +) > 9e-6 { readings.append(bp) }   // under about -50 dBFS is not music
             }
             func median(_ values: [Float]) -> Float {
                 let v = values.sorted()
                 guard !v.isEmpty else { return 0 }
                 return v.count % 2 == 1 ? v[v.count / 2] : (v[v.count / 2 - 1] + v[v.count / 2]) / 2
             }
-            var measured = targetSampleRms
             if !readings.isEmpty {
-                let first = median(readings)
-                let active = readings.filter { $0 >= first * 0.35 }   // within about 9 dB of the middle
-                measured = median(active.isEmpty ? readings : active)
+                let levels = readings.map { weightedLevel($0) }
+                let firstMed = median(levels)
+                var active = readings.enumerated().filter { levels[$0.offset] >= firstMed * 0.1225 }.map { $0.element }   // within about 9 dB of the middle
+                if active.isEmpty { active = readings }
+                let activeLevels = active.map { weightedLevel($0) }
+                let levelMed = median(activeLevels)
+                var typical = [Float](repeating: 0, count: AudioEngine.loudBandCount)
+                for k in 0..<AudioEngine.loudBandCount { typical[k] = median(active.map { $0[k] }) }
+                // The per-band medians do not add up to the median level exactly; scale them so they do.
+                let typLevel = weightedLevel(typical)
+                if typLevel > 0 { let sc = levelMed / typLevel; typical = typical.map { $0 * sc } }
+                normBands = typical
+                gain = min(max(targetSampleRms / max(weightedLevel(typical).squareRoot(), 0.0005), 0.12), 2.5)
+            } else {
+                gain = 1.0
+                normBands = nil
             }
-            gain = min(max(targetSampleRms / max(measured, 0.0005), 0.12), 2.5)
         }
 
         let result = FileAnalysis(
@@ -2039,7 +2262,8 @@ class AudioEngine: RCTEventEmitter {
             trailingCutSeconds: Double(trailingCutFrames) / sampleRate,
             gainCorrection: gain,
             hasTrim: wantTrim || (cached?.hasTrim ?? false),
-            hasNorm: wantNorm || (cached?.hasNorm ?? false)
+            hasNorm: wantNorm || (cached?.hasNorm ?? false),
+            bands: normBands
         )
         AudioEngine.analysisLock.lock()
         AudioEngine.analysisCache[path] = result
@@ -2209,6 +2433,7 @@ class AudioEngine: RCTEventEmitter {
             var headRampSeconds: Double = 0
             var tailRampSeconds: Double = 0
             var gainCorrection: Float = 1.0
+            var usedLoudnessBands: [Float]? = nil
             // Now computed by the caller, off the main thread, before this
             // function ever runs — see loadAndScheduleCurrentTrack's
             // comment. precomputedAnalysis is nil exactly when neither
@@ -2228,10 +2453,12 @@ class AudioEngine: RCTEventEmitter {
                     }
                 }
                 if betweenTrackNormEnabled {
-                    gainCorrection = analysis.gainCorrection
+                    let m = matchedGain(for: analysis)   // hearing-weighted, through the current EQ
+                    gainCorrection = m.gain
+                    usedLoudnessBands = m.bands
                 }
             }
-            if betweenTrackNormEnabled, let tg = tagGain(for: track) { gainCorrection = tg }
+            if betweenTrackNormEnabled, let tg = tagGain(for: track) { gainCorrection = tg; usedLoudnessBands = nil }
             segmentStartOffsetSeconds = effectiveStartAtSeconds
             frozenPositionSeconds = nil // new segment: its origin is the truth
             currentTrailingCutSeconds = trailingCutSeconds
@@ -2243,6 +2470,7 @@ class AudioEngine: RCTEventEmitter {
             // is off or analysis wasn't run, so this is always safe to set
             // unconditionally here.
             currentGainCorrection = gainCorrection
+            currentLoudnessBands = usedLoudnessBands
 
             killDyingNode(); activeNode.stop()
 
@@ -2928,7 +3156,15 @@ class AudioEngine: RCTEventEmitter {
                     let trailingCut = self.silenceTrimEnabled ? (analysis?.playTrailingCut ?? 0) : 0
                     let headRamp = 0.0
                     let tailRamp = self.silenceTrimEnabled ? (analysis?.tailRampSeconds ?? 0) : 0
-                    self.runCrossfade(file: file, track: track, idx: idx, outgoingNode: outgoingNode, incomingNode: incomingNode, outgoingVolumeStart: outgoingVolumeStart, gainCorrection: (self.betweenTrackNormEnabled ? self.tagGain(for: track) : nil) ?? analysis?.gainCorrection ?? 1.0, leadInSeconds: leadIn, trailingCutSeconds: trailingCut, headRampSeconds: headRamp, tailRampSeconds: tailRamp, duration: duration, token: token)
+                    // Same gain as the plain load: the song's tag when it has one, else the hearing-weighted match through the
+                    // current EQ. With Match Volume off the gain is 1 (the crossfade used to take a saved gain even then).
+                    var xfGain: Float = 1.0
+                    var xfBands: [Float]? = nil
+                    if self.betweenTrackNormEnabled {
+                        if let tg = self.tagGain(for: track) { xfGain = tg } else { let m = self.matchedGain(for: analysis); xfGain = m.gain; xfBands = m.bands }
+                    }
+                    self.crossfadeIncomingLoudnessBands = xfBands
+                    self.runCrossfade(file: file, track: track, idx: idx, outgoingNode: outgoingNode, incomingNode: incomingNode, outgoingVolumeStart: outgoingVolumeStart, gainCorrection: xfGain, leadInSeconds: leadIn, trailingCutSeconds: trailingCut, headRampSeconds: headRamp, tailRampSeconds: tailRamp, duration: duration, token: token)
                 }
             } catch {
                 DispatchQueue.main.async {
@@ -3124,6 +3360,7 @@ class AudioEngine: RCTEventEmitter {
                 // finishes, instead of leaving whatever the outgoing
                 // track's correction happened to be.
                 self.currentGainCorrection = gainCorrection
+                self.currentLoudnessBands = self.crossfadeIncomingLoudnessBands
                 // Now applies the incoming track's real trim (see
                 // startCrossfade/runCrossfade above) instead of always
                 // resetting to 0 — this is that same value, just kept
@@ -3663,6 +3900,7 @@ class AudioEngine: RCTEventEmitter {
         // this (a pause or seek interrupting the crossfade), instead of
         // leaving whatever the outgoing track's correction was.
         currentGainCorrection = crossfadeIncomingGainCorrection
+        currentLoudnessBands = crossfadeIncomingLoudnessBands
         currentFile = file
         currentFileSampleRate = crossfadeIncomingSampleRate
         // Now uses the incoming track's real lead-in/trailing-cut instead
@@ -5487,6 +5725,7 @@ class AudioEngine: RCTEventEmitter {
         for (i, gain) in bands.enumerated() where i < eqNode.bands.count {
             eqNode.bands[i].gain = gain.floatValue
         }
+        scheduleLoudnessRefresh()
         resolve(nil)
     }
 
@@ -5505,6 +5744,7 @@ class AudioEngine: RCTEventEmitter {
             band.gain = min(24, max(-24, gains[i].floatValue))
             band.bypass = false
         }
+        scheduleLoudnessRefresh()
         resolve(nil)
     }
 
@@ -5520,6 +5760,7 @@ class AudioEngine: RCTEventEmitter {
     @objc(setPreAmp:resolver:rejecter:)
     func setPreAmp(_ db: NSNumber, resolver resolve: RCTPromiseResolveBlock, rejecter reject: RCTPromiseRejectBlock) {
         eqNode.globalGain = min(12, max(-12, db.floatValue))
+        scheduleLoudnessRefresh()
         resolve(nil)
     }
 
