@@ -1,4 +1,5 @@
 import React, { useContext, useEffect, useMemo, useState } from 'react';
+import ArtistText from '../components/ArtistText';
 import { View, Text, StyleSheet, ScrollView, TouchableOpacity, StatusBar, Image } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useTheme } from '../context/ThemeContext';
@@ -14,7 +15,7 @@ import { squircle } from '../utils/squircle';
 // instead of updating it (and it would have lost any state it kept). `s` is
 // passed in instead of closed over.
 const COVER = 40;
-const Row = ({ s, i, left, sub, right, cover, coverRadius }) => (
+const Row = ({ s, i, left, sub, rawArtist, seps, joinId, right, cover, coverRadius }) => (
     <View style={s.row}>
         <Text style={s.rank}>{i}</Text>
         {cover !== undefined && (
@@ -24,7 +25,7 @@ const Row = ({ s, i, left, sub, right, cover, coverRadius }) => (
         )}
         <View style={{ flex: 1 }}>
             <Text style={s.rowTitle} numberOfLines={1}>{left}</Text>
-            {!!sub && <Text style={s.rowSub} numberOfLines={1}>{sub}</Text>}
+            {!!sub && (rawArtist ? <ArtistText artist={rawArtist} separators={seps} joinId={joinId} style={s.rowSub} /> : <Text style={s.rowSub} numberOfLines={1}>{sub}</Text>)}
         </View>
         <Text style={s.rowRight}>{right}</Text>
     </View>
@@ -99,7 +100,7 @@ export default function StatsScreen({ navigation }) {
                         <>
                             <Text style={s.sectionLabel}>Most Played Songs</Text>
                             <View style={s.body}>
-                                {stats.topSongs.map((r, i) => <Row key={i} s={s} i={i + 1} left={r.title} sub={r.artist} right={`${r.n}x`} cover={showSongCovers ? ((r.songId && artMap[r.songId]) || null) : undefined} coverRadius={squircle(COVER, coverShape)} />)}
+                                {stats.topSongs.map((r, i) => <Row key={i} s={s} i={i + 1} left={r.title} sub={r.artist} rawArtist={r.rawArtist} seps={artistSeparator} joinId={artistDisplayJoin} right={`${r.n}x`} cover={showSongCovers ? ((r.songId && artMap[r.songId]) || null) : undefined} coverRadius={squircle(COVER, coverShape)} />)}
                             </View>
                             <Text style={s.sectionLabel}>Top Artists</Text>
                             <View style={s.body}>

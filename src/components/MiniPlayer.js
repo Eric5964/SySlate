@@ -15,6 +15,7 @@ import SongVisualizer from './SongVisualizer';
 import DimPressable from './DimPressable';
 import { squircle } from '../utils/squircle';
 import { formatArtists } from '../utils/artists';
+import ArtistText from './ArtistText';
 import { PILL_H, PILL_COVER, PILL_COVER_PAD } from '../utils/layout';
 import { getProgressSeed } from '../utils/progressSeed';
 
@@ -243,7 +244,7 @@ export default function MiniPlayer({ withTabBar = true }) {
             )}
             <View style={styles.info}>
                 <Text style={[styles.title, { color: base.text }]} numberOfLines={1}>{title}</Text>
-                <Text style={[styles.artist, { color: base.textFaint }]} numberOfLines={1}>{artist}</Text>
+                <ArtistText artist={currentTrack.ourArtist ?? currentTrack.artist ?? ''} separators={artistSeparator} joinId={artistDisplayJoin} style={[styles.artist, { color: base.textFaint }]} />
             </View>
             <TouchableOpacity onPress={() => skipWithRamp('prev')} style={styles.btn} hitSlop={HIT}>
                 <SkipPrevIcon size={23} color={SKIP_ICON_COLOR} />

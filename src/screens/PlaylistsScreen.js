@@ -35,7 +35,9 @@ function cellSize(cols) {
     const usable = SCREEN_W - GRID_PADDING * 2 - CELL_MARGIN * 2 * cols;
     return Math.floor(usable / cols);
 }
-const CELL_SIZES = { 2: cellSize(2), 3: cellSize(3) };
+// Tablets (600+ wide) get twice the columns, so a card stays about phone-sized instead of 400 px wide.
+const WIDE = SCREEN_W >= 600;
+const CELL_SIZES = { 2: cellSize(2), 3: cellSize(3), 4: cellSize(4), 6: cellSize(6) };
 
 // Layout buttons: every icon is drawn (not typed) inside the same 18 by 18
 // box, so they all look the same size and each one looks like its layout.
@@ -112,7 +114,7 @@ const PlaylistRow = memo(function PlaylistRow({ item, index, format, numCols, co
         Animated.timing(on, { toValue: 1, duration: 140, easing: Easing.out(Easing.quad), useNativeDriver: true }).start();
         return () => { phase.stopAnimation(); };
     }, [jiggling, phase, on]);
-    const amp = format.startsWith('grid') ? (numCols === 3 ? 1.5 : 1.1) : 0.3;
+    const amp = format.startsWith('grid') ? ((numCols === 3 || numCols === 6) ? 1.5 : 1.1) : 0.3;
     const offset = ((index * 37) % 100) / 100;   // each playlist starts at a different point
     const sway = useMemo(() => phase.interpolate({
         inputRange: Array.from({ length: WIGGLE_STEPS + 1 }, (_, k) => k / WIGGLE_STEPS),
@@ -300,7 +302,8 @@ export default function PlaylistsScreen() {
     };
 
     const isGrid = format.startsWith('grid');
-    const numCols = FORMATS.find(f => f.id === format)?.cols ?? 1;
+    const baseCols = FORMATS.find(f => f.id === format)?.cols ?? 1;
+    const numCols = WIDE && baseCols > 1 ? baseCols * 2 : baseCols;
     
     // Pass the cover URI we already have in memory (from this screen's own
     // grid thumbnails) straight through as a nav param — see

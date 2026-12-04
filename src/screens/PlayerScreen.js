@@ -12,6 +12,7 @@ import { usePlayback } from '../context/PlaybackContext';
 import { useLibrary } from '../context/LibraryContext';
 import { usePreferences } from '../context/PreferencesContext';
 import { formatArtists } from '../utils/artists';
+import ArtistText from '../components/ArtistText';
 import { getLyrics, activeLyricIndex, peekLyrics } from '../utils/lyrics';
 import { useTheme } from '../context/ThemeContext';
 import { skipWithRamp, playWithRamp, pauseWithRamp, isTransitionLocked } from '../services/PlaybackService';
@@ -31,7 +32,12 @@ import { getPlayCounts, peekPlayCount, playCountKey, playCountKeyN, subscribePla
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { TOP_PAD } from '../utils/layout';
 
-const { width } = Dimensions.get('window');
+const { width, height: WIN_H } = Dimensions.get('window');
+// Phones: the cover fills the width (as always). Tablets: COVER would be taller than the room above the
+// controls, so the cover is limited by the screen height, and the info / progress / buttons stay a readable width.
+const COVER = width >= 600 ? Math.round(Math.min(width - 56, WIN_H * 0.42, 560)) : width - 56;
+const CONTENT_MAX = 640;
+const CONTENT_W = Math.min(width, CONTENT_MAX);
 
 // The elapsed time. The player is only asked for its position every half
 // second, so the seconds used to run up to half a second behind the lock
@@ -264,9 +270,9 @@ export default function PlayerScreen() {
     const shownCount = pc.id === currentTrack?.id ? pc.n : (peekPlayCount(currentTrack?.id) ?? 0);
     const progressRef = useRef(null);
     const controlsRef = useRef(null);
-    const progressLayout = useRef({ pageX: 28, width: width - 56 });
+    const progressLayout = useRef({ pageX: 28, width: CONTENT_W - 56 });
     const [dragRatio, setDragRatio] = useState(null);
-    const [barW, setBarW] = useState(width - 56);
+    const [barW, setBarW] = useState(CONTENT_W - 56);
     const seekChainRef = useRef(Promise.resolve());
     const latestSeekRatioRef = useRef(null);
     const clearDragTimer = useRef(null);
@@ -1376,7 +1382,7 @@ export default function PlayerScreen() {
             else if (hasPrev) target = yPrev;
             else if (hasNext) target = yNext;
             else return;
-            lyricsScrollRef.current?.scrollTo({ y: Math.max(0, target - (width - 56) * 0.5), animated: !skipAnimation });
+            lyricsScrollRef.current?.scrollTo({ y: Math.max(0, target - (COVER) * 0.5), animated: !skipAnimation });
             if (effectiveLyricsProgress.duration > 0) {
                 wasShowingLyricsRef.current = true;
                 lyricsJustJumpedRef.current = false;
@@ -1412,7 +1418,7 @@ export default function PlayerScreen() {
             const firstIdx = Math.max(0, (lyricsData || []).findIndex(l => l.text));   // an empty first timestamp has no row
             const firstY = lyricsRowYRef.current.get(firstIdx);
             if (firstY === undefined && lyricsData?.length) return;
-            const preRollY = firstY === undefined ? 0 : Math.max(0, firstY - (width - 56) * 0.5);
+            const preRollY = firstY === undefined ? 0 : Math.max(0, firstY - (COVER) * 0.5);
             lyricsScrollRef.current?.scrollTo({ y: preRollY, animated: !skipAnimation });
             if (isRealPosition) {
                 wasShowingLyricsRef.current = true;
@@ -1446,7 +1452,7 @@ export default function PlayerScreen() {
         // instead means the used/empty space splits evenly top and bottom —
         // matching how the cover fills that box symmetrically, which is the
         // actual ask ("symmetrical around the song cover").
-        lyricsScrollRef.current?.scrollTo({ y: Math.max(0, y - (width - 56) * 0.5), animated: !skipAnimation });
+        lyricsScrollRef.current?.scrollTo({ y: Math.max(0, y - (COVER) * 0.5), animated: !skipAnimation });
         wasShowingLyricsRef.current = true;
         lyricsJustJumpedRef.current = false;
         markLyricsPlaced();
@@ -1883,7 +1889,7 @@ export default function PlayerScreen() {
                      plain text. Lyrics use the screen's own background
                      instead, no shadow. */}
                 <View style={[s.artWrap, { paddingTop: 20 }]} onLayout={(e) => { vizLay.current.artBottom = e.nativeEvent.layout.y + e.nativeEvent.layout.height; recomputeVizTop(); }}>
-                    <View style={{ width: width - 56, height: width - 56 }}>
+                    <View style={{ width: COVER, height: COVER }}>
                         <Animated.View style={[StyleSheet.absoluteFill, { opacity: coverFade }]} pointerEvents={showingDisc || showingLyrics ? 'none' : 'auto'}>
                         <View style={{ flex: 1 }}>
                         {showPlayerCover && (
@@ -1913,21 +1919,21 @@ export default function PlayerScreen() {
                             // own base style already has the correct shadowColor
                             // ('#000'), same idea as the lyrics text using a dark
                             // shadow for legibility, not an accent-colored one.
-                            <Animated.View style={coverShadow ? [s.coverShadowWrap, { borderRadius: squircle(width - 56, coverShape) }, ] : null}>
+                            <Animated.View style={coverShadow ? [s.coverShadowWrap, { borderRadius: squircle(COVER, coverShape) }, ] : null}>
                                 {/* Card-style outline, like the playlist cards: a band of card color
                                     behind the cover, same thickness all the way round. */}
                                 {playerOutline && (
-                                    <View pointerEvents="none" style={[{ position: 'absolute', top: -3, left: -3, right: -3, bottom: -3, backgroundColor: base.surface, borderRadius: cardRadius(width - 56, 3, coverShape) }]} />
+                                    <View pointerEvents="none" style={[{ position: 'absolute', top: -3, left: -3, right: -3, bottom: -3, backgroundColor: base.surface, borderRadius: cardRadius(COVER, 3, coverShape) }]} />
                                 )}
                                 <Animated.View
-                                    style={[s.art, { backgroundColor: base.surface, shadowColor: theme.accent, borderRadius: squircle(width - 56, coverShape) }, ]}
+                                    style={[s.art, { backgroundColor: base.surface, shadowColor: theme.accent, borderRadius: squircle(COVER, coverShape) }, ]}
                                     pointerEvents={showingLyrics ? 'none' : 'auto'}
                                 >
                                     {artwork
                                         ? <StableArt uri={artwork} style={s.artImg} resizeMode="cover" />
                                         : null
                                     }
-                                    {playerVizCover && !performanceMode && !vizHold ? <SongVisualizer color={theme.accent} mode="cover" size={width - 56} radius={squircle(width - 56, coverShape)} /> : null}
+                                    {playerVizCover && !performanceMode && !vizHold ? <SongVisualizer color={theme.accent} mode="cover" size={COVER} radius={squircle(COVER, coverShape)} /> : null}
                                 </Animated.View>
                             </Animated.View>
                         )}
@@ -1936,7 +1942,7 @@ export default function PlayerScreen() {
                         <Animated.View ref={discAreaRef} onLayout={measureDiscArea} style={[StyleSheet.absoluteFill, { opacity: discFade }]} pointerEvents={showingDisc ? 'auto' : 'none'}>
                             {djDisc && (
                                 <DJDisc
-                                    size={width - 56}
+                                    size={COVER}
                                     artwork={artwork}
                                     accent={theme.accent}
                                     shadow={coverShadow}
@@ -1975,12 +1981,12 @@ export default function PlayerScreen() {
                                 // cover" — matching the art's own footprint exactly
                                 // (top: 0, height: width-56) instead of guessing at a
                                 // taller offset box fixes both at once.
-                                style={[{ position: 'absolute', top: 0, height: width - 56, left: 0, right: 0 }, { opacity: lyricsOpacity, overflow: 'hidden' }]}
+                                style={[{ position: 'absolute', top: 0, height: COVER, left: 0, right: 0 }, { opacity: lyricsOpacity, overflow: 'hidden' }]}
                                 pointerEvents={showingLyrics ? 'auto' : 'none'}
                             >
                                 <MaskedView
                                     style={{ flex: 1 }}
-                                    maskElement={<LyricsFadeMask height={width - 56} />}
+                                    maskElement={<LyricsFadeMask height={COVER} />}
                                 >
                                 <Animated.ScrollView
                                     ref={lyricsScrollRef}
@@ -1988,7 +1994,7 @@ export default function PlayerScreen() {
                                     // Half the box above the first line and below the last one (in points: a percent padding is
                                     // a share of the WIDTH, which was 40 percent here, so the first line sat above the middle and
                                     // the view could never put it, or the last line, where every other line sits). 7 is a row's margin.
-                                    contentContainerStyle={[s.lyricsContent, { paddingTop: (width - 56) * 0.5 - 7, paddingBottom: (width - 56) * 0.5 }]}
+                                    contentContainerStyle={[s.lyricsContent, { paddingTop: (COVER) * 0.5 - 7, paddingBottom: (COVER) * 0.5 }]}
                                     showsVerticalScrollIndicator={false}
                                     scrollEnabled={showingLyrics && !lyricsScrollLocked}
                                     onScroll={Animated.event(
@@ -2048,10 +2054,10 @@ export default function PlayerScreen() {
                             // Fixed arrows at the left and right edge of the SCREEN (the box is inset 28 on each side),
                             // at the height where the active line always sits. They do not move with the lyrics. Accent
                             // coloured while words are playing, dim while the line is blank or before the first line.
-                            <Animated.View pointerEvents="none" style={{ position: 'absolute', top: 0, height: width - 56, left: -28, right: -28, opacity: lyricsOpacity }}>
+                            <Animated.View pointerEvents="none" style={{ position: 'absolute', top: 0, height: COVER, left: -28, right: -28, opacity: lyricsOpacity }}>
                                 {(() => {
                                     const color = (activeLine >= 0 && lyricsData[activeLine]?.text) ? lyricActiveColor : lyricIdleColor;
-                                    const top = (width - 56) * 0.5 + 17 - 19;
+                                    const top = (COVER) * 0.5 + 17 - 19;
                                     return (
                                         <>
                                             <Text style={[s.lyricArrow, { left: 2, top, color }]}>{'\u25B8'}</Text>
@@ -2114,7 +2120,7 @@ export default function PlayerScreen() {
                                     }}
                                 >{displayTitle}</Text>
                             </View>
-                            <Text style={[s.trackArtist, { color: theme.accent }]} numberOfLines={1}>{displayArtist}</Text>
+                            <ArtistText artist={currentTrack?.ourArtist ?? currentTrack?.artist ?? ''} separators={artistSeparator} joinId={artistDisplayJoin} style={[s.trackArtist, { color: theme.accent }]} />
                         </View>
                         {showPlayCount && (
                             <Text style={[s.playCount, { color: base.textFaint, opacity: shownCount > 0 ? 1 : 0 }]}>{shownCount}×</Text>
@@ -2250,7 +2256,7 @@ const s = StyleSheet.create({
     topLabel: { fontSize: 15, fontWeight: '500', flex: 1, textAlign: 'center' },
     middle: { flex: 1, justifyContent: 'space-evenly' },
     artWrap: { alignItems: 'center' },
-    art: { width: width - 56, height: width - 56, backgroundColor: '#0f0f0f', justifyContent: 'center', alignItems: 'center', overflow: 'hidden', shadowOffset: { width: 0, height: 4 }, shadowOpacity: 0.18, shadowRadius: 8 },
+    art: { width: COVER, height: COVER, backgroundColor: '#0f0f0f', justifyContent: 'center', alignItems: 'center', overflow: 'hidden', shadowOffset: { width: 0, height: 4 }, shadowOpacity: 0.18, shadowRadius: 8 },
     // shadowOffset/Opacity/Radius above on `art` itself are dead weight —
     // `overflow:'hidden'` on that same view clips its own shadow on iOS, so
     // it was never actually visible. This is the real, visible one, one
@@ -2261,7 +2267,7 @@ const s = StyleSheet.create({
     // than anything else on this screen. Scaled down to roughly match the
     // lyrics' own textShadowRadius:4 glow instead of standing out as its
     // own much bigger effect.
-    coverShadowWrap: { width: width - 56, height: width - 56, shadowColor: '#000', shadowOffset: { width: 0, height: 2 }, shadowOpacity: 0.38, shadowRadius: 3.5, elevation: 4 },
+    coverShadowWrap: { width: COVER, height: COVER, shadowColor: '#000', shadowOffset: { width: 0, height: 2 }, shadowOpacity: 0.38, shadowRadius: 3.5, elevation: 4 },
     artImg: { width: '100%', height: '100%' },
     artNote: { fontSize: 80 },
     // Small text button matching the sort-label style used elsewhere
@@ -2299,18 +2305,18 @@ const s = StyleSheet.create({
     //    difference entirely and using color/glow alone for emphasis.
     lyricLineActive: { fontWeight: '800' },
     trackInfoGroup: {},
-    info: { paddingHorizontal: 28, marginBottom: 10, flexDirection: 'row', alignItems: 'flex-start' },
+    info: { width: '100%', maxWidth: CONTENT_MAX, alignSelf: 'center', paddingHorizontal: 28, marginBottom: 10, flexDirection: 'row', alignItems: 'flex-start' },
     playCount: { color: '#444', fontSize: 13, fontWeight: '600', marginLeft: 10, marginTop: 2 },
     trackTitle: { color: '#f0f0f0', fontSize: 22, fontWeight: '700', marginBottom: 4, letterSpacing: -0.3 },
     trackArtist: { fontSize: 15, fontWeight: '500' },
-    progressSection: { paddingHorizontal: 28 },
+    progressSection: { width: '100%', maxWidth: CONTENT_MAX, alignSelf: 'center', paddingHorizontal: 28 },
     progressTouch: { height: 44, justifyContent: 'center' },
     progressTrack: { height: 4, backgroundColor: '#1a1a1a', borderRadius: 2 },
     progressFill: { height: 4, borderRadius: 2 },
     progressThumb: { position: 'absolute', width: 17, height: 17, borderRadius: 8.5, top: 13.5 },
     times: { flexDirection: 'row', justifyContent: 'space-between', marginTop: 6 },
     time: { color: '#3a3a3a', fontSize: 12 },
-    controls: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 12 },
+    controls: { width: '100%', maxWidth: CONTENT_MAX, alignSelf: 'center', flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 12 },
     sideBtn: { width: 62, height: 62, alignItems: 'center', justifyContent: 'center' },
     skipBtn: { width: 70, height: 70, alignItems: 'center', justifyContent: 'center' },
     playBtn: { width: 84, height: 84, borderRadius: 42, justifyContent: 'center', alignItems: 'center', shadowOffset: { width: 0, height: 3 }, shadowOpacity: 0.3, shadowRadius: 8 },

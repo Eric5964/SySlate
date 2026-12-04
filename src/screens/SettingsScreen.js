@@ -94,8 +94,9 @@ const SWATCH_GAP = 12;
 // Fills the row edge-to-edge (space-between) instead of a smaller centered
 // cluster with empty margin on the sides — matches the EQ preset grid's
 // full-width feel.
-const SWATCH_SIZE = Math.floor((SCREEN_W - 32 - SWATCH_GAP * 4) / 5);
-const BASE_SWATCH_SIZE = Math.floor((SCREEN_W - 32 - SWATCH_GAP * 4) / 5);
+// Capped so a tablet does not get 150 px swatches; the row still spreads edge to edge (space-between).
+const SWATCH_SIZE = Math.min(72, Math.floor((SCREEN_W - 32 - SWATCH_GAP * 4) / 5));
+const BASE_SWATCH_SIZE = SWATCH_SIZE;
 
 // Most settings live in one shared context, so changing one re-renders every screen and list that
 // reads any setting. That made chips and switches show their new state only after all of it (about
@@ -383,7 +384,7 @@ export default function SettingsScreen() {
         `Brings back the counts from ${pcUndo?.at ? new Date(pcUndo.at).toLocaleDateString() : 'before the reset'}. Plays since then are kept.`,
         [
             { text: 'Cancel', style: 'cancel' },
-            { text: 'Restore', onPress: async () => { const n = await restorePlayCounts(); Alert.alert(n ? 'Play counts restored' : 'Nothing to restore', n ? 'Your counts are back.' : 'The counts are already there.'); } },
+            { text: 'Restore', onPress: async () => { const n = await restorePlayCounts(); setPcUndo(await getPlayCountUndoInfo()); Alert.alert(n ? 'Play counts restored' : 'Nothing to restore', n ? 'Your counts are back.' : 'The counts are already there.'); } },
         ]
     );
     const [eqLayerOn, setEqLayerOn] = useState(false);

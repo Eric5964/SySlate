@@ -15,6 +15,7 @@ import { listArtUri } from '../utils/embeddedArt';
 import { perf } from '../utils/perf';
 import { usePreferences } from '../context/PreferencesContext';
 import { formatArtists } from '../utils/artists';
+import ArtistText from './ArtistText';
 import { getPlayCounts, playCountKey, playCountKeyN, subscribePlayCount } from '../utils/storage';
 
 // Fixed estimate of a row's rendered height (thumb + padding + margins) —
@@ -227,7 +228,7 @@ const QueueRow = React.memo(function QueueRow({ row, isNew, removing, art, playC
                         )}
                         <View style={{ flex: 1, marginRight: addedClearance(showPlayCount ? playCount : 0) }}>
                             <Text style={[s.qTitle, { color: base.text }]} numberOfLines={1}>{song.ourTitle ?? song.title}</Text>
-                            <Text style={[s.qArtist, { color: base.textFaint }]} numberOfLines={1}>{formatArtists(song.ourArtist ?? song.artist, artistSeparator, artistDisplayJoin)}</Text>
+                            <ArtistText artist={song.ourArtist ?? song.artist} separators={artistSeparator} joinId={artistDisplayJoin} style={[s.qArtist, { color: base.textFaint }]} />
                         </View>
                         {showPlayCount && playCount > 0 && (
                             <Text style={[s.qPlayCount, { color: base.textFaint }]}>{playCount}×</Text>
@@ -1196,7 +1197,7 @@ export default function QueueModal({ visible, onClose }) {
                             )}
                             <View style={{ flex: 1, marginRight: addedClearance(showPlayCount ? playCounts[currentTrack.id] : 0) }}>
                                 <Text style={[s.qTitle, { color: base.text }]} numberOfLines={1}>{currentTrack.ourTitle ?? currentTrack.title}</Text>
-                                <Text style={[s.qArtist, { color: base.textFaint }]} numberOfLines={1}>{formatArtists(currentTrack.ourArtist ?? currentTrack.artist, artistSeparator, artistDisplayJoin)}</Text>
+                                <ArtistText artist={currentTrack.ourArtist ?? currentTrack.artist} separators={artistSeparator} joinId={artistDisplayJoin} style={[s.qArtist, { color: base.textFaint }]} />
                             </View>
                             {showPlayCount && playCounts[currentTrack.id] > 0 && (
                                 <Text style={[s.qPlayCount, { color: base.textFaint }]}>{playCounts[currentTrack.id]}×</Text>

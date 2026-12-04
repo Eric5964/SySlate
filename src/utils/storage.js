@@ -1019,6 +1019,45 @@ export const subscribePlayCount = (fn) => { playCountListeners.add(fn); return (
 // holds the counts and brings them back through Import Settings.
 const PLAYCOUNT_UNDO_PATH = FileSystem.documentDirectory + '.syslate_playcounts_undo.json';
 const PLAY_COUNT_KEY_RE = /^(pc|pci|pcn|pcx|plis|plisb|phist):/;
+// Puts two copies of play data together: `base` is the older one, `add` the newer one (both key -> stored string).
+// Counts and listening seconds are ADDED, a day of history is merged song by song, and the "plays before tracking"
+// mark (plisb) of the older copy is kept. Used by Restore and by a second Reset, so nothing played since is lost.
+const mergeHistDay = (b, a) => {
+    let mb = null, ma = null;
+    try { mb = JSON.parse(b); } catch { }
+    try { ma = JSON.parse(a); } catch { }
+    const okb = mb && typeof mb === 'object' && !Array.isArray(mb), oka = ma && typeof ma === 'object' && !Array.isArray(ma);
+    if (!okb) return a;
+    if (!oka) return b;
+    const out = { ...mb };
+    for (const [k, e] of Object.entries(ma)) {
+        const o = out[k];
+        if (!o || typeof o !== 'object') { out[k] = e; continue; }
+        out[k] = { ...o, ...e, n: (Number(o.n) || 0) + (Number(e && e.n) || 0), s: Math.round(((Number(o.s) || 0) + (Number(e && e.s) || 0)) * 10) / 10 };
+    }
+    return JSON.stringify(out);
+};
+const combinePlayData = (base, add) => {
+    const out = {};
+    for (const k of new Set([...Object.keys(base), ...Object.keys(add)])) {
+        const b = base[k], a = add[k];
+        if (b == null) { out[k] = a; continue; }
+        if (a == null) { out[k] = b; continue; }
+        const type = k.slice(0, k.indexOf(':'));
+        if (type === 'plis') out[k] = String(Math.round(((parseFloat(b) || 0) + (parseFloat(a) || 0)) * 10) / 10);
+        else if (type === 'plisb') out[k] = b;
+        else if (type === 'phist') out[k] = mergeHistDay(b, a);
+        else out[k] = String((parseInt(b) || 0) + (parseInt(a) || 0));
+    }
+    // A song that was first tracked after the reset has a mark of 0 plays, but the plays it had before the reset
+    // were never measured: they still have to count as plays x length, so the mark becomes that old count.
+    for (const k of Object.keys(add)) {
+        if (!k.startsWith('plisb:') || base[k] != null) continue;
+        const before = parseInt(base['pcn:' + k.slice(6)]) || 0;
+        if (before > 0) out[k] = String(before);
+    }
+    return out;
+};
 // PlaybackContext registers these: the reset hook drops listening time and half-way plays still waiting in memory
 // (they would be written straight back after the reset), the flusher files what is waiting before Listening Stats reads.
 let listenResetHook = null, listenFlusher = null;
@@ -1034,13 +1073,12 @@ export const resetPlayCounts = () => safe(async () => {
     (await AsyncStorage.multiGet(keys)).forEach(([k, v]) => { if (v != null) entries[k] = v; });
     // Written BEFORE anything is removed; if the copy cannot be written, nothing is removed.
     // A second reset must not replace the first copy with an almost empty one: merge, the higher number wins.
+    let merged = entries;
     try {
         const old = JSON.parse(await FileSystem.readAsStringAsync(PLAYCOUNT_UNDO_PATH));
-        for (const [k, v] of Object.entries(old?.entries || {})) {
-            if (!(k in entries) || (parseFloat(v) || 0) > (parseFloat(entries[k]) || 0)) entries[k] = v;
-        }
+        merged = combinePlayData(old?.entries || {}, entries);
     } catch (e) { /* no earlier copy */ }
-    await FileSystem.writeAsStringAsync(PLAYCOUNT_UNDO_PATH, JSON.stringify({ at: Date.now(), entries }));
+    await FileSystem.writeAsStringAsync(PLAYCOUNT_UNDO_PATH, JSON.stringify({ at: Date.now(), entries: merged }));
     await AsyncStorage.multiRemove(keys);
     playCountCache.clear();
     looseIndex = null;
@@ -1066,12 +1104,19 @@ export const restorePlayCounts = () => safe(async () => {
     const o = JSON.parse(await FileSystem.readAsStringAsync(PLAYCOUNT_UNDO_PATH));
     const entries = Object.entries(o?.entries || {}).filter(([k, v]) => PLAY_COUNT_KEY_RE.test(k) && typeof v === 'string');
     if (!entries.length) return 0;
+    try { if (listenFlusher) await listenFlusher(); } catch { }
     try { await listenQueue; await histQueue; } catch { }
-    // Counts played since the reset are kept: the higher number wins per key.
-    const have = Object.fromEntries(await AsyncStorage.multiGet(entries.map(([k]) => k)));
-    // A day of listening history (phist:) holds JSON, not a number: it is only put back when that day is empty now.
-    const toWrite = entries.filter(([k, v]) => k.startsWith('phist:') ? have[k] == null : (parseFloat(v) || 0) > (parseFloat(have[k]) || 0));
+    // Everything played since the reset is kept and the old numbers are ADDED to it (counts, listening time and
+    // each day of history). The copy is deleted afterwards, so restoring twice cannot count anything twice.
+    const base = Object.fromEntries(entries);
+    const cur = (await AsyncStorage.getAllKeys()).filter(k => k.startsWith('plisb:'));
+    const readKeys = [...new Set([...Object.keys(base), ...cur])];
+    const have = {};
+    (await AsyncStorage.multiGet(readKeys)).forEach(([k, v]) => { if (v != null) have[k] = v; });
+    const out = combinePlayData(base, have);
+    const toWrite = Object.entries(out).filter(([k, v]) => v != null && v !== have[k]);
     if (toWrite.length) await AsyncStorage.multiSet(toWrite);
+    try { await FileSystem.deleteAsync(PLAYCOUNT_UNDO_PATH, { idempotent: true }); } catch { }
     playCountCache.clear();
     looseIndex = null;
     idCountIndex = null;
@@ -1460,7 +1505,7 @@ export const getListeningStatsRange = async (range, songs, separators, joinId) =
         const title = song ? (song.ourTitle ?? song.title) : e.t;
         const artist = song ? (song.ourArtist ?? song.artist) : e.a;
         totalPlays += e.n; played++;
-        rows.push({ title, artist: formatArtists(artist, separators, joinId), n: e.n, songId: song ? song.id : null, s: e.s });
+        rows.push({ title, artist: formatArtists(artist, separators, joinId), rawArtist: artist, n: e.n, songId: song ? song.id : null, s: e.s });
         const parts = splitArtists(artist, separators);
         for (const part of (parts.length ? parts : ['Unknown'])) {
             const id = part.toLowerCase();
@@ -1565,7 +1610,7 @@ export const getListeningStats = async (songs, separators, joinId) => {
             else unknownPlays += before;
         } else if (dur > 0) { seconds += n * dur; knownSec += n * dur; knownPlays += n; }
         else unknownPlays += n;
-        rows.push({ title, artist: formatArtists(artist, separators, joinId), n, songId: song ? song.id : null });
+        rows.push({ title, artist: formatArtists(artist, separators, joinId), rawArtist: artist, n, songId: song ? song.id : null });
         // A song with several artists counts for each of them.
         const parts = splitArtists(artist, separators);
         for (const part of (parts.length ? parts : ['Unknown'])) {

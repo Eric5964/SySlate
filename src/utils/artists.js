@@ -43,7 +43,8 @@ export function joinArtists(parts, joinId) {
 // off by the OS - usually halfway through a name. Show the first two names and
 // " ..." instead, so what is shown is always whole names: "A, B ...".
 export const ARTIST_DISPLAY_MAX = 2;
-export function formatArtists(artistStr, separators, joinId, max = ARTIST_DISPLAY_MAX) {
+// max = 0 means no cap: the full list is returned and the screen (ArtistText) cuts it to the space it has.
+export function formatArtists(artistStr, separators, joinId, max = 0) {
     const parts = splitArtists(artistStr, separators);
     if (!parts.length) return artistStr || '';
     if (max > 0 && parts.length > max) return joinArtists(parts.slice(0, max), joinId) + ' ...';
@@ -58,4 +59,18 @@ export function artistMatches(artistStr, separators, query) {
     const q = query.toLowerCase();
     if ((artistStr || '').toLowerCase().includes(q)) return true;
     return splitArtists(artistStr, separators).some(a => a.toLowerCase().includes(q));
+}
+
+// Given the first line the OS laid the full artist list out on (the list did not fit on one line), returns the
+// whole names that fit followed by " ...". Names are never cut in half; at least one name is always kept.
+export function fitArtists(parts, joinId, firstLine) {
+    const line = String(firstLine || '').trimEnd();
+    let k = 0;
+    for (let i = 1; i <= parts.length; i++) {
+        if (line.startsWith(joinArtists(parts.slice(0, i), joinId))) k = i; else break;
+    }
+    if (k >= parts.length) k = parts.length - 1;
+    while (k > 1 && (joinArtists(parts.slice(0, k), joinId) + ' ...').length > line.length) k--;
+    k = Math.max(1, k);
+    return joinArtists(parts.slice(0, k), joinId) + ' ...';
 }

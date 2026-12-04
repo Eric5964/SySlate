@@ -9,6 +9,7 @@ import { usePlayback } from '../context/PlaybackContext';
 import { useTheme } from '../context/ThemeContext';
 import { usePreferences } from '../context/PreferencesContext';
 import { formatArtists, artistMatches } from '../utils/artists';
+import ArtistText from '../components/ArtistText';
 import SwipeableRow from '../components/SwipeableRow';
 import DimPressable from '../components/DimPressable';
 import SongVisualizer from '../components/SongVisualizer';
@@ -388,7 +389,7 @@ const SongRow = React.memo(function SongRow({ assigning, checked, onToggle, eqNa
                 )}
                 <View style={{ flex: 1, marginRight: addedClearance(showPlayCount ? count : 0) }}>
                     <Text style={[s.rowTitle, { color: base.text }]} numberOfLines={1}>{item.title}</Text>
-                    <Text style={[s.rowSub, { color: base.textFaint }]} numberOfLines={1}>{formatArtists(item.artist, artistSeparator, artistDisplayJoin)}</Text>
+                    <ArtistText artist={item.artist} separators={artistSeparator} joinId={artistDisplayJoin} style={[s.rowSub, { color: base.textFaint }]} />
                 </View>
                 {showPlayCount && count > 0 && (
                     <Text style={[s.playCount, { color: base.textFaint }]}>{count}×</Text>

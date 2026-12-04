@@ -7,7 +7,7 @@ import { getPresetById, clampEQBand, BUILT_IN_PRESETS } from '../utils/eq';
 import { getCustomPresets, getEQOverrides, getPreAmp, getBuiltinPreAmps, getSongEQ, setSongEQ, toStablePath, addListenedSeconds, getEQLayering, subscribeEQLayering, getPlaylistEQ, setPlaylistEQ } from '../utils/storage';
 import { toNativeArrays, presetParamBands, clampPre } from '../utils/customEQ';
 import { buildQueue, modeNeedsCounts } from '../utils/shuffle';
-import { formatArtists } from '../utils/artists';
+import { formatArtists, ARTIST_DISPLAY_MAX } from '../utils/artists';
 import { getSortedOrder } from '../utils/sortedOrder';
 import { usePreferences } from './PreferencesContext';
 import { useLibrary } from './LibraryContext';
@@ -461,7 +461,7 @@ export function PlaybackProvider({ children, engineReady = true, onRestored }) {
     useEffect(() => {
         if (!currentTrack?.id) return;
         const art = currentTrack.artwork || null;
-        const shownArtist = formatArtists(currentTrack.ourArtist ?? currentTrack.artist ?? '', prefArtistSep, prefArtistJoin);
+        const shownArtist = formatArtists(currentTrack.ourArtist ?? currentTrack.artist ?? '', prefArtistSep, prefArtistJoin, ARTIST_DISPLAY_MAX);
         const key = `${currentTrack._qid ?? currentTrack.id}|${art}|${shownArtist}`;
         if (pushedArtRef.current === key) return;
         let cancelled = false;
@@ -490,7 +490,7 @@ export function PlaybackProvider({ children, engineReady = true, onRestored }) {
                     // instead of flashing the raw tag until JS catches up.
                     for (let k = idx + 1; k < Math.min(queue.length, idx + 4); k++) {
                         const nt = queue[k];
-                        const fa = formatArtists(nt?.artist ?? '', prefArtistSep, prefArtistJoin);
+                        const fa = formatArtists(nt?.artist ?? '', prefArtistSep, prefArtistJoin, ARTIST_DISPLAY_MAX);
                         if (fa && fa !== nt.artist) {
                             await AudioEngine.updateMetadataForTrack(k, { artist: fa, id: nt.id, _qid: nt._qid != null ? String(nt._qid) : undefined }).catch(() => { });
                         }
