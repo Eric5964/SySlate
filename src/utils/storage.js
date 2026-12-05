@@ -378,15 +378,32 @@ export const setPlaylistViewFormat = (f) => safe(async () => {
 // existing covers, orders and sorts come back as long as the folder is still
 // in Documents.
 const docDir = () => FileSystem.documentDirectory || '';
+// Cover and background pictures are kept OUTSIDE Documents (in Library/Application Support/SySlate/.covers/), so that
+// replacing the Documents folder with new music, which is how music is swapped in LiveContainer, does not delete them.
+// They are still saved as "doc:.covers/name" so every existing saved path keeps working.
+let picturesFallback = false;   // set if the Library folder turns out not to be usable on this install: pictures then stay in Documents
+const picturesRoot = () => {
+    const d = FileSystem.documentDirectory || '';
+    if (picturesFallback) return d;
+    return d.endsWith('/Documents/') ? d.slice(0, -'Documents/'.length) + 'Library/Application%20Support/SySlate/' : d;
+};
+export const coversDir = () => picturesRoot() + '.covers/';
+const oldCoversDir = () => (FileSystem.documentDirectory || '') + '.covers/';
 export const toStablePath = (p) => {
     if (typeof p !== 'string' || p.startsWith('doc:')) return p;
     if (!p.startsWith('file:') && !p.startsWith('/')) return p;      // not a path (e.g. the All Songs key)
+    const ci = p.lastIndexOf('/.covers/');
+    if (ci >= 0) return 'doc:.covers/' + p.slice(ci + '/.covers/'.length);   // old Documents location or the new one
     const d = docDir();
     if (d && p.startsWith(d)) return 'doc:' + p.slice(d.length);
     const i = p.lastIndexOf('/Documents/');
     return i >= 0 ? 'doc:' + p.slice(i + '/Documents/'.length) : p;
 };
-export const fromStablePath = (p) => (typeof p === 'string' && p.startsWith('doc:') && docDir()) ? docDir() + p.slice(4) : p;
+export const fromStablePath = (p) => {
+    if (typeof p !== 'string' || !p.startsWith('doc:') || !docDir()) return p;
+    if (p.startsWith('doc:.covers/')) return coversDir() + p.slice('doc:.covers/'.length);
+    return docDir() + p.slice(4);
+};
 const stableMap = (map, valuesArePaths) => {
     const out = {};
     for (const [k, v] of Object.entries(map || {})) out[toStablePath(k)] = valuesArePaths ? toStablePath(v) : v;
@@ -430,7 +447,7 @@ const readCoverMap = async () => {
     }
     return {};
 };
-export const getPlaylistCovers = () => safe(async () => expandMap(await readCoverMap(), true), {});
+export const getPlaylistCovers = () => safe(async () => { await migratePicturesOutOfDocuments(); return expandMap(await readCoverMap(), true); }, {});
 export const setPlaylistCover = async (path, uri) => {
     if (!path) return;   // same guard: no empty-key writes
     const covers = await readCoverMap();
@@ -745,6 +762,7 @@ export const setBackgroundImageEnabled = (v) => safe(async () => {
     await writeBackup({ bg_image_enabled: v });
 }, null);
 export const getBackgroundImageUri = () => safe(async () => {
+    await migratePicturesOutOfDocuments();
     // Saved relative to Documents (like playlist covers) so it still points
     // at the right file after an update changes the app's container path.
     // A value saved the old way (full path) is converted when read.
@@ -859,6 +877,40 @@ export const setPlaylistSort = async (playlistPath, sortId) => {
 // Copying it into Documents gives it a permanent, stable path.
 // Deletes a picture we stored under .covers/ (and the small companion copy
 // of a background, if any). Anything outside .covers/ is left alone.
+// Moves pictures left in Documents/.covers (where older versions kept them) to the new folder. Runs once per launch,
+// before the covers are read. If the new folder cannot be made nothing moves and the old location keeps being used.
+let picturesMigrated = null;
+export const migratePicturesOutOfDocuments = () => {
+    if (picturesMigrated) return picturesMigrated;
+    picturesMigrated = (async () => {
+        try {
+            const dest = coversDir();
+            if (dest === oldCoversDir()) return;
+            await FileSystem.makeDirectoryAsync(dest, { intermediates: true }).catch(() => { });
+            const info = await FileSystem.getInfoAsync(dest).catch(() => null);
+            // The folder has to exist AND take a file (this differs between LiveContainer, SideStore and other installs).
+            // If not, pictures simply stay in Documents as before.
+            let usable = !!info?.exists;
+            if (usable) {
+                try { await FileSystem.writeAsStringAsync(dest + '.probe', '1'); await FileSystem.deleteAsync(dest + '.probe', { idempotent: true }); }
+                catch { usable = false; }
+            }
+            if (!usable) { picturesFallback = true; return; }
+            const src = oldCoversDir();
+            const srcInfo = await FileSystem.getInfoAsync(src).catch(() => null);
+            if (!srcInfo?.exists) return;
+            const names = await FileSystem.readDirectoryAsync(src).catch(() => []);
+            for (const n of names) {
+                const to = dest + encodeURIComponent(n);
+                const there = await FileSystem.getInfoAsync(to).catch(() => null);
+                if (there?.exists) { await FileSystem.deleteAsync(src + encodeURIComponent(n), { idempotent: true }).catch(() => { }); continue; }
+                await FileSystem.moveAsync({ from: src + encodeURIComponent(n), to }).catch(() => { });
+            }
+        } catch { }
+    })();
+    return picturesMigrated;
+};
+
 export const deleteStoredImage = async (uri) => {
     try {
         if (!uri || typeof uri !== 'string' || !uri.includes('/.covers/')) return;
@@ -866,7 +918,7 @@ export const deleteStoredImage = async (uri) => {
         // (imported settings can carry any string), so only plain paths under our own folder are deleted.
         let plain = uri;
         try { plain = decodeURIComponent(uri); } catch { return; }
-        if (plain.includes('..') || !uri.startsWith(FileSystem.documentDirectory + '.covers/')) return;
+        if (plain.includes('..') || !(uri.startsWith(coversDir()) || uri.startsWith(oldCoversDir()))) return;
         await FileSystem.deleteAsync(uri, { idempotent: true });
         if (/_screen\.jpg$/.test(uri)) {
             await FileSystem.deleteAsync(uri.replace(/_screen\.jpg$/, '_lo.jpg'), { idempotent: true });
@@ -879,7 +931,8 @@ export const deleteStoredImage = async (uri) => {
 // multi-megapixel picker result was being decoded again on every render.
 export const persistCoverImage = async (pickerUri, maxPx = 0) => {
     try {
-        const dir = FileSystem.documentDirectory + '.covers/';
+        await migratePicturesOutOfDocuments();
+        const dir = coversDir();
         await FileSystem.makeDirectoryAsync(dir, { intermediates: true }).catch(() => { });
         const ext = pickerUri.split('.').pop().split('?')[0] || 'jpg';
         const stamp = Date.now() + '_' + Math.floor(Math.random() * 10000);
@@ -1323,7 +1376,8 @@ export const importPicturesFile = async (fileUri) => {
     if (fileInfo && fileInfo.size > 300 * 1024 * 1024) throw new Error('That file is too large to be a SySlate pictures file.');
     const parsed = JSON.parse(await FileSystem.readAsStringAsync(fileUri));
     if (!parsed || parsed.format !== 'syslate-pictures' || !parsed.images || typeof parsed.images !== 'object' || Object.keys(parsed.images).length > 5000) throw new Error('Not a SySlate pictures file.');
-    const dir = FileSystem.documentDirectory + '.covers/';
+    await migratePicturesOutOfDocuments();
+    const dir = coversDir();
     await FileSystem.makeDirectoryAsync(dir, { intermediates: true }).catch(() => { });
     const stamp = Date.now();
     const written = {};         // id -> new uri
@@ -1517,13 +1571,20 @@ export const getListeningStatsRange = async (range, songs, separators, joinId) =
         }
     }
     const byId = new Map((songs || []).map(x => [x.id, x]));
+    // A song that is no longer in the library (removed, or its folder was) keeps its plays in the totals but is not listed.
+    const libKeys = new Set();
+    for (const x of (songs || [])) { libKeys.add(playCountKey(x)); libKeys.add(baseCountKey(x)); libKeys.add(playCountKeyN(x)); libKeys.add(baseCountKeyN(x)); }
     let totalPlays = 0, seconds = 0, played = 0;
     const rows = [];
     const artists = {};
-    for (const e of Object.values(agg)) {
+    for (const [aggKey, e] of Object.entries(agg)) {
         seconds += e.s;
         if (!(e.n > 0)) continue;
         const song = e.id != null ? byId.get(e.id) : null;
+        if (!song) {
+            const parts = String(aggKey).split('::');   // history keys are the count key without its "pcn:" start
+            if (!libKeys.has('pcn:' + aggKey) && !libKeys.has('pcn:' + parts[0] + '::' + (parts[1] ?? '')) && !libKeys.has(normKey(parts[0], parts[1], parts[2])) && !libKeys.has(normKey(parts[0], parts[1], ''))) { totalPlays += e.n; continue; }
+        }
         const title = song ? (song.ourTitle ?? song.title) : e.t;
         const artist = song ? (song.ourArtist ?? song.artist) : e.a;
         totalPlays += e.n; played++;
@@ -1632,7 +1693,8 @@ export const getListeningStats = async (songs, separators, joinId) => {
             else unknownPlays += before;
         } else if (dur > 0) { seconds += n * dur; knownSec += n * dur; knownPlays += n; }
         else unknownPlays += n;
-        rows.push({ title, artist: formatArtists(artist, separators, joinId), rawArtist: artist, n, songId: song ? song.id : null });
+        if (!song) continue;   // removed songs keep their plays in the totals above but are not listed
+        rows.push({ title, artist: formatArtists(artist, separators, joinId), rawArtist: artist, n, songId: song.id });
         // A song with several artists counts for each of them.
         const parts = splitArtists(artist, separators);
         for (const part of (parts.length ? parts : ['Unknown'])) {

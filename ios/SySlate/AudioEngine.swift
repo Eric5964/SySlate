@@ -5523,15 +5523,28 @@ class AudioEngine: RCTEventEmitter {
     // (cancelled). The copy is started separately (copyPickedFolder), so the app can show its loading
     // card only once the picker is closed and the real work begins.
     private var pickedImportRoot: URL?
+    // Sync mode: set by the app just before copyPickedFolder. A song with the same name but another size is replaced in
+    // place (not added as "name (2)"), and the result lists every file that is in the chosen folder ("kept").
+    private var importMirror = false
+    @objc(setImportMirror:resolver:rejecter:)
+    func setImportMirror(_ on: NSNumber, resolver resolve: RCTPromiseResolveBlock, rejecter reject: RCTPromiseRejectBlock) {
+        importMirror = on.boolValue
+        resolve(nil)
+    }
     @objc(pickImportFolder:rejecter:)
     func pickImportFolder(_ resolve: @escaping RCTPromiseResolveBlock, rejecter reject: @escaping RCTPromiseRejectBlock) {
         DispatchQueue.main.async {
             guard let top = AudioEngine.topViewController() else { reject("NO_UI", "The picker could not be shown.", nil); return }
             let picker = UIDocumentPickerViewController(documentTypes: ["public.folder"], in: .open)
             picker.allowsMultipleSelection = false
+            // Opens where the last import came from, so syncing the same folder again is a couple of taps.
+            if let last = UserDefaults.standard.string(forKey: "syslate.lastImportFolder"), let lastURL = URL(string: last) {
+                picker.directoryURL = lastURL
+            }
             let del = FolderPickDelegate(onPick: { [weak self] url in
                 self?.folderPickerDelegate = nil
                 self?.pickedImportRoot = url
+                if let u = url { UserDefaults.standard.set(u.absoluteString, forKey: "syslate.lastImportFolder") }
                 self?.debugLog("[IMPORT] folder picker closed: " + (url == nil ? "cancelled" : "folder chosen"))
                 resolve(url != nil)
             })
@@ -5550,6 +5563,8 @@ class AudioEngine: RCTEventEmitter {
     }
 
     private func copyFolderIn(_ root: URL, resolve: @escaping RCTPromiseResolveBlock) {
+        let mirrorOn = importMirror
+        importMirror = false
         let scoped = root.startAccessingSecurityScopedResource()
         var bgTask: UIBackgroundTaskIdentifier = .invalid
         bgTask = UIApplication.shared.beginBackgroundTask(withName: "importFolder") {
@@ -5565,12 +5580,21 @@ class AudioEngine: RCTEventEmitter {
                 }
             }
             guard let docs = fm.urls(for: .documentDirectory, in: .userDomainMask).first else { resolve(NSNull()); return }
+            // A folder that is already inside the app's own Documents (reachable in Files on a normal install) is the library
+            // itself: copying it onto itself would do nothing, and syncing it could only confuse. Say so instead.
+            let docsReal = docs.resolvingSymlinksInPath().standardizedFileURL.path
+            let rootReal = root.resolvingSymlinksInPath().standardizedFileURL.path
+            if rootReal == docsReal || rootReal.hasPrefix(docsReal + "/") {
+                resolve(["playlists": [String](), "copied": 0, "skipped": 0, "failed": 0, "added": [String](), "kept": [String](), "inside": true])
+                return
+            }
             let audio: Set<String> = ["flac", "mp3", "m4a", "wav", "aiff", "aac", "alac", "opus", "ogg", "mp4", "wma", "ape", "caf", "m4b"]
             let extras: Set<String> = ["lrc", "jpg", "jpeg", "png", "webp"]
             var copied = 0, skipped = 0, failed = 0
             var touched = Set<String>()
             var added: [String] = []   // audio files copied in, as paths under Documents (the app then replaces older copies of the same song)
             var reserved = Set<String>()   // destination paths already taken by a copy in progress
+            var kept: [String] = []   // every song, lyrics file and picture of the chosen folder, as paths under Documents
             // Copies run a few at a time (an iCloud file has to be downloaded first, which is mostly
             // waiting), so everything the copies share is only touched inside locked { }.
             let lock = NSLock()
@@ -5600,9 +5624,11 @@ class AudioEngine: RCTEventEmitter {
                 let srcSize = fileSize(src)
                 var skipThis = false
                 var failThis = false
+                var replaceInPlace = false   // sync mode: the new file is copied beside the old one and swapped in
                 locked {
                     if fm.fileExists(atPath: dst.path) {
                         if fileSize(dst) == srcSize { skipThis = true }
+                        else if mirrorOn && audio.contains(ext) { replaceInPlace = true }
                         else if extras.contains(ext) {
                             // A lyrics file or picture with the same name: the newer one replaces the old one.
                             // (A "(2)" copy would never be found: lyrics and covers are matched by the song's name.)
@@ -5621,17 +5647,32 @@ class AudioEngine: RCTEventEmitter {
                     }
                     if !skipThis && !failThis { reserved.insert(dst.path) }
                 }
-                if skipThis { locked { skipped += 1 }; return }
+                func docsRel(_ u: URL) -> String? {
+                    let docsPath = docs.standardizedFileURL.path
+                    let p = u.standardizedFileURL.path
+                    return p.hasPrefix(docsPath + "/") ? String(p.dropFirst(docsPath.count + 1)) : nil
+                }
+                if skipThis { locked { skipped += 1; if let r = docsRel(dst) { kept.append(r) } }; return }
                 if failThis { locked { failed += 1 }; return }
-                let ok = coordinatedCopy(src, dst)
+                var ok = false
+                if replaceInPlace {
+                    // Copied under a hidden name first, so a copy that fails half way never damages the song that is there.
+                    let tmp = dst.deletingLastPathComponent().appendingPathComponent(".sync_" + UUID().uuidString).appendingPathExtension(ext)
+                    if coordinatedCopy(src, tmp) {
+                        do { _ = try fm.replaceItemAt(dst, withItemAt: tmp); ok = true }
+                        catch { try? fm.removeItem(at: tmp) }
+                    } else { try? fm.removeItem(at: tmp) }
+                } else {
+                    ok = coordinatedCopy(src, dst)
+                    if !ok { try? fm.removeItem(at: dst) }   // a half-written copy must not stay behind (it would later look like another version of the song)
+                }
                 locked {
                     if ok {
                         if audio.contains(ext) {
                             copied += 1
-                            let docsPath = docs.standardizedFileURL.path
-                            let dstPath = dst.standardizedFileURL.path
-                            if dstPath.hasPrefix(docsPath + "/") { added.append(String(dstPath.dropFirst(docsPath.count + 1))) }
+                            if let r = docsRel(dst) { added.append(r) }
                         }
+                        if let r = docsRel(dst) { kept.append(r) }
                         touched.insert(playlist)
                     } else { failed += 1 }
                 }
@@ -5673,7 +5714,7 @@ class AudioEngine: RCTEventEmitter {
             }
             group.wait()
             added.sort()
-            resolve(["playlists": Array(touched).sorted(), "copied": copied, "skipped": skipped, "failed": failed, "added": added])
+            resolve(["playlists": Array(touched).sorted(), "copied": copied, "skipped": skipped, "failed": failed, "added": added, "kept": kept])
         }
     }
 

@@ -82,7 +82,9 @@ import {
     resetPlaylistScreen,
 } from '../utils/storage';
 import { importSongs } from '../utils/importMusic';
+import { planMirror, applyMirror } from '../utils/mirrorSync';
 import * as ImagePicker from 'expo-image-picker';
+import { pickImage } from '../utils/pickImage';
 
 // Numeric frequencies for the basic editor's graph, index-matched to BAND_HZ.
 // The stored preset format stays a plain 10-value gain array; this is only the
@@ -280,7 +282,7 @@ function EQChipGrid({ presets, onReorder, scrollRef, base, renderChip }) {
 
 export default function SettingsScreen() {
     const navigation = useNavigation();
-    const { changeShuffleMode, eqPresetId, changeEQPreset, deviceEQOn, deviceEQMap, outputRoute, forgetDeviceEQ, holdPlaybackForReplace, releasePlaybackHold, replaceSongsInPlayback } = usePlayback();
+    const { changeShuffleMode, eqPresetId, changeEQPreset, deviceEQOn, deviceEQMap, outputRoute, forgetDeviceEQ, holdPlaybackForReplace, releasePlaybackHold, replaceSongsInPlayback, dropSongsFromPlayback } = usePlayback();
     const { reload, scanPath, scanError, withBusy } = useLibrary();
     const { themeId, setTheme, theme, baseId, setBase, base, isLight, toggleLightMode } = useTheme();
     const s = useMemo(() => makeStyles(base), [base]);
@@ -714,6 +716,7 @@ export default function SettingsScreen() {
                     return got;
                 });
                 if (!r) return;
+                if (r.inside) { Alert.alert('Already in the app', 'That folder is inside the app\'s own storage, so it is already your library. Choose the folder that holds the music you want to bring in.'); return; }
                 const names = (r.playlists || []);
                 Alert.alert('Import finished', `${r.copied} song${r.copied === 1 ? '' : 's'} added to ${names.length} playlist${names.length === 1 ? '' : 's'}${names.length ? `: ${names.slice(0, 6).join(', ')}${names.length > 6 ? ', ...' : ''}` : ''}.${r.skipped ? ` ${r.skipped} skipped (already there, or not audio).` : ''}${r.failed ? ` ${r.failed} could not be copied.` : ''}${r.replacedNote || ''}`);
             } catch (e) { Alert.alert('Import failed', String(e?.message ?? e)); }
@@ -721,6 +724,58 @@ export default function SettingsScreen() {
         Alert.alert(
             'Import Folder',
             'Choose the folder that contains all the playlists you want to add.\n\nInside it, every folder is one playlist and the songs go inside that:\n\nChosen folder / Playlist name / Song.flac\n\nPlaylists with the same name as one you already have are combined, and a song with the same title and artist as one already in that playlist replaces the older copy (the old file is deleted). Lyrics (.lrc) and cover pictures next to the songs come along. Songs are copied into the app, so this takes a while for big libraries.',
+            [{ text: 'Cancel', style: 'cancel' }, { text: 'Choose Folder', onPress: run }],
+        );
+    };
+    // Sync Folder: copies the chosen folder in (a song whose file changed is replaced, not added twice), then offers to remove
+    // the songs that are in the app but not in that folder. Play counts, covers and order of removed songs/playlists are kept.
+    const syncFolderFlow = () => {
+        const removeStep = async (plan, got) => {
+            try {
+                const res = await withBusy('Removing songs', async () => {
+                    const r = await applyMirror(plan, { dropFromPlayback: dropSongsFromPlayback });
+                    await reload();
+                    return r;
+                });
+                Alert.alert('Sync finished', `${got.copied} song${got.copied === 1 ? '' : 's'} added or updated, ${res.removed} removed.${res.waiting ? ` The song that is playing stays until it is done (${res.waiting}).` : ''}`);
+            } catch (e) { Alert.alert('Sync failed', String(e?.message ?? e)); }
+        };
+        const run = async () => {
+            try {
+                const got = await withBusy('Syncing folder', async (begin) => {
+                    if (!(await AudioEngine.pickImportFolder())) return null;
+                    begin();
+                    await AudioEngine.setImportMirror(true);
+                    const g = await AudioEngine.copyPickedFolder();
+                    if (!g) return null;
+                    clearLyricsCache();
+                    await reload();
+                    return g;
+                });
+                if (!got) return;
+                if (got.inside) { Alert.alert('Already in the app', 'That folder is inside the app\'s own storage, so it is already your library. Choose the folder that holds the music you want to bring in.'); return; }
+                if (!(got.kept?.length)) { Alert.alert('Nothing to sync', 'No songs were found in that folder, so nothing was removed.'); return; }
+                const plan = await planMirror(got.kept);
+                const n = plan.toRemove.length;
+                const head = `${got.copied} song${got.copied === 1 ? '' : 's'} added or updated${got.failed ? `, ${got.failed} could not be copied` : ''}.`;
+                if (!n) { Alert.alert('Sync finished', `${head} Nothing needed removing.`); return; }
+                const most = plan.librarySongs > 0 && n / plan.librarySongs >= 0.5;
+                const where = plan.playlistsRemoved.length
+                    ? `${plan.playlistsRemoved.length} whole playlist${plan.playlistsRemoved.length === 1 ? '' : 's'}${plan.playlistsTrimmed ? ` and songs from ${plan.playlistsTrimmed} more` : ''}`
+                    : `songs from ${plan.playlistsTrimmed} playlist${plan.playlistsTrimmed === 1 ? '' : 's'}`;
+                Alert.alert(
+                    'Remove songs that are not in the folder?',
+                    `${head}\n\n${n} song${n === 1 ? ' is' : 's are'} in the app but not in the folder you chose (${where}).${most ? '\n\nThat is most of your library. Make sure this is the right folder.' : ''}\n\nTheir play counts, covers and playlist order are kept, and come back if the song or folder comes back. The song playing now finishes first.`,
+                    [
+                        { text: 'Keep them', style: 'cancel' },
+                        { text: `Remove ${n}`, style: 'destructive', onPress: () => removeStep(plan, got) },
+                    ],
+                );
+            } catch (e) { Alert.alert('Sync failed', String(e?.message ?? e)); }
+        };
+        Alert.alert(
+            'Sync Folder',
+            'Choose the folder that holds your playlists (Folder / Playlist / Song).\n\nEverything in it is copied in. Songs you changed are replaced, and afterwards you can remove the songs that are in the app but no longer in that folder.\n\nThe picker opens where you last chose.',
             [{ text: 'Cancel', style: 'cancel' }, { text: 'Choose Folder', onPress: run }],
         );
     };
@@ -781,11 +836,6 @@ export default function SettingsScreen() {
     };
 
     const pickBackgroundImage = async () => {
-        const perm = await ImagePicker.requestMediaLibraryPermissionsAsync();
-        if (!perm.granted) {
-            Alert.alert('Permission needed', 'Allow Photos access in Settings to set a background image.');
-            return;
-        }
         // Real bug found here: allowsEditing was explicitly off, so picking
         // a background image never showed iOS's own crop/position step at
         // all — whatever photo you picked got used exactly as the library
@@ -793,7 +843,7 @@ export default function SettingsScreen() {
         // screen's. Flipping this on brings back the native crop UI (drag
         // to reposition/zoom before confirming), same one Playlist covers
         // already use elsewhere in this screen.
-        const result = await ImagePicker.launchImageLibraryAsync({
+        const result = await pickImage('Allow Photos access in Settings to set a background image.', {
             mediaTypes: ImagePicker.MediaTypeOptions.Images,
             // iOS's crop step is always a square (it ignores any aspect
             // setting), which is why backgrounds came out square. Off now:
@@ -1745,9 +1795,9 @@ export default function SettingsScreen() {
                          formatArtists is used (Player, queue, playlist and
                          All Songs rows) and to the lock-screen/Bluetooth/
                          CarPlay "Now Playing" artist (pushed from
-                         PlaybackContext). The whole list is sent; each line
-                         only adds "..." when it genuinely does not fit the
-                         width it is given. */}
+                         PlaybackContext). Only the first two artists are
+                         shown, then "...", so a long credit list never gets
+                         cut off halfway through a name. */}
                     <View style={[s.settingHeader, { marginTop: 14 }]}>
                         <Text style={s.toggleLabel}>Artist Display Format</Text>
                         <Text style={s.toggleSub}>How multiple artists are shown after separating them</Text>
@@ -1801,6 +1851,10 @@ export default function SettingsScreen() {
                         <Text style={s.rowLabel}>Import Folder</Text>
                         <Text style={s.rowSub}>Pick the folder that holds your playlists (Folder / Playlist / Song). Each folder inside it becomes a playlist</Text>
                     </TouchableOpacity>
+                    <TouchableOpacity style={s.row} onPress={syncFolderFlow}>
+                        <Text style={s.rowLabel}>Sync Folder</Text>
+                        <Text style={s.rowSub}>Like Import Folder, but also replaces changed songs and can remove songs that are no longer in the folder</Text>
+                    </TouchableOpacity>
                     <TouchableOpacity style={s.row} onPress={reload}>
                         <Text style={s.rowLabel}>Rescan Music</Text>
                         <Text style={s.rowSub}>Re-reads all folders</Text>
@@ -1818,6 +1872,12 @@ export default function SettingsScreen() {
                     </TouchableOpacity>
                     </SubGroup>
                     <SubGroup title="Music Location">
+                    <View style={s.locBlock}>
+                        <Text style={s.locHeading}>Works on any install</Text>
+                        <Text style={s.locBody}>
+                            Library → Sync Folder (or Import Folder) copies music in from Files, iCloud or anywhere, so you never have to open the Documents folder below.
+                        </Text>
+                    </View>
                     {(showBoth || isLiveContainer) && (
                         <View style={s.locBlock}>
                             <Text style={s.locHeading}>If using LiveContainer</Text>
