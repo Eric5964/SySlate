@@ -188,6 +188,19 @@ RCT_EXTERN_METHOD(setEQParametric:(NSArray *)freqs
                   resolver:(RCTPromiseResolveBlock)resolve
                   rejecter:(RCTPromiseRejectBlock)reject)
 
+RCT_EXTERN_METHOD(setEQBandsWithPreAmp:(NSArray *)bands
+                  preAmp:(nonnull NSNumber *)preAmp
+                  resolver:(RCTPromiseResolveBlock)resolve
+                  rejecter:(RCTPromiseRejectBlock)reject)
+
+RCT_EXTERN_METHOD(setEQParametricWithPreAmp:(NSArray *)freqs
+                  gains:(NSArray *)gains
+                  bandwidths:(NSArray *)bandwidths
+                  types:(NSArray *)types
+                  preAmp:(nonnull NSNumber *)preAmp
+                  resolver:(RCTPromiseResolveBlock)resolve
+                  rejecter:(RCTPromiseRejectBlock)reject)
+
 RCT_EXTERN_METHOD(setPreAmp:(nonnull NSNumber *)db
                   resolver:(RCTPromiseResolveBlock)resolve
                   rejecter:(RCTPromiseRejectBlock)reject)

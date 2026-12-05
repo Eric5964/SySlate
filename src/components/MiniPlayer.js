@@ -14,7 +14,6 @@ import GradientCap from './GradientCap';
 import SongVisualizer from './SongVisualizer';
 import DimPressable from './DimPressable';
 import { squircle } from '../utils/squircle';
-import { formatArtists } from '../utils/artists';
 import ArtistText from './ArtistText';
 import { PILL_H, PILL_COVER, PILL_COVER_PAD } from '../utils/layout';
 import { getProgressSeed } from '../utils/progressSeed';
@@ -195,7 +194,6 @@ export default function MiniPlayer({ withTabBar = true }) {
 
     const bottom = (withTabBar ? TAB_BAR_HEIGHT : 0) + insets.bottom + 6;
     const title = currentTrack.ourTitle ?? currentTrack.title ?? '';
-    const artist = formatArtists(currentTrack.ourArtist ?? currentTrack.artist ?? '', artistSeparator, artistDisplayJoin);
     const artwork = listArtUri(currentTrack.artwork);
 
     const openPlayer = () => navigation.navigate('Player', {});

@@ -14,7 +14,6 @@ import { useListArt } from '../hooks/useListArt';
 import { listArtUri } from '../utils/embeddedArt';
 import { perf } from '../utils/perf';
 import { usePreferences } from '../context/PreferencesContext';
-import { formatArtists } from '../utils/artists';
 import ArtistText from './ArtistText';
 import { getPlayCounts, playCountKey, playCountKeyN, subscribePlayCount } from '../utils/storage';
 

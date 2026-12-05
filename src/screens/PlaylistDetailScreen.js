@@ -8,7 +8,7 @@ import { useNavigation, useRoute } from '@react-navigation/native';
 import { usePlayback } from '../context/PlaybackContext';
 import { useTheme } from '../context/ThemeContext';
 import { usePreferences } from '../context/PreferencesContext';
-import { formatArtists, artistMatches } from '../utils/artists';
+import { artistMatches } from '../utils/artists';
 import ArtistText from '../components/ArtistText';
 import { subscribeDurations } from '../utils/durations';
 import useLivePlayCounts from '../hooks/useLivePlayCounts';

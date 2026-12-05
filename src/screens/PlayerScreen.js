@@ -11,7 +11,6 @@ import { useNavigation, useRoute } from '@react-navigation/native';
 import { usePlayback } from '../context/PlaybackContext';
 import { useLibrary } from '../context/LibraryContext';
 import { usePreferences } from '../context/PreferencesContext';
-import { formatArtists } from '../utils/artists';
 import ArtistText from '../components/ArtistText';
 import { getLyrics, activeLyricIndex, peekLyrics } from '../utils/lyrics';
 import { useTheme } from '../context/ThemeContext';
@@ -380,15 +379,9 @@ export default function PlayerScreen() {
         (pageX - progressLayout.current.pageX) / progressLayout.current.width
     ));
 
-    // A gesture that was taken over (a vertical swipe starting on the bar closes the screen instead) must not seek: the bar goes
-    // back to where the sound really is and the release that follows is ignored.
-    const abortScrub = () => {
-        clearTimeout(stuckSafetyTimer.current);
-        committedRef.current = true;
-        pendingSeekRatioRef.current = null;
-        setDragRatio(null);
-        startRealTimeAnim(pct, true);
-    };
+    // A gesture that was taken over (a vertical swipe starting on the bar closes the screen instead) must not seek: since the
+    // scrub only starts once the pan has really moved sideways, such a gesture never touches dragRatio in the first place.
+
     const onScrub = (absoluteX, commit, src) => {
         // Already committed this gesture (the safety timer, or the tap handler): a second commit leaves the bar alone
         // (it used to stop the bar at the touch spot until the next poll).
@@ -585,8 +578,7 @@ export default function PlayerScreen() {
     // Rebuilt on gesture-handler with activeOffsetX so a horizontal drag on
     // the bar correctly claims priority over the screen's vertical gesture.
     const onScrubRef = useRef(onScrub);
-    const abortScrubRef = useRef(abortScrub);
-    useEffect(() => { onScrubRef.current = onScrub; abortScrubRef.current = abortScrub; });
+    useEffect(() => { onScrubRef.current = onScrub; });
 
     // These MUST stay referentially stable across renders (recreating them
     // mid-gesture is what caused the earlier RNGH crash), so they delegate
@@ -609,6 +601,16 @@ export default function PlayerScreen() {
 
     const onProgressGestureEvent = useRef((e) => {
         if (gestureEndedRef.current) return;
+        // Only a side-to-side drag scrubs. gesture-handler can report the pan as
+        // active from a few pixels of sideways jitter while the finger is really
+        // heading down (the screen's swipe-to-close), which used to grab the bar
+        // and hold it at a spot the finger never meant to choose. Wait for a
+        // move that is genuinely more horizontal than vertical before taking it.
+        if (!realDragMovedRef.current) {
+            const tx = Math.abs(e.nativeEvent.translationX || 0);
+            const ty = Math.abs(e.nativeEvent.translationY || 0);
+            if (tx < 10 || ty >= tx) return;
+        }
         realDragMovedRef.current = true;
         // The safety timer may already have committed a seek while the finger rested on the bar (a hold). If the
         // finger then moves on, the release must still commit its own, final spot: before, it was ignored as
@@ -632,21 +634,26 @@ export default function PlayerScreen() {
             committedRef.current = false;
             realDragMovedRef.current = false;
             gestureTrackIdRef.current = nowTrackIdRef.current;
-            onScrubRef.current(absoluteX, false);
+            // Nothing is grabbed yet. The pan only becomes a scrub once it has
+            // actually moved sideways past activeOffsetX (see
+            // onProgressGestureEvent), so touching the bar and pulling down —
+            // the screen's own swipe-to-close — leaves the bar and the audio
+            // alone. Arm the backstop timer there too; arming it here meant a
+            // long vertical pull could commit a seek to the touch point after
+            // 1.2 s even though the drag was never horizontal.
             clearTimeout(stuckSafetyTimer.current);
-            stuckSafetyTimer.current = setTimeout(() => {
-                if (gestureEndedRef.current) return;
-                onScrubRef.current(lastTouchX.current, true, 'timer');
-            }, 1200);
         }
         if (state === GHState.END || state === GHState.CANCELLED || state === GHState.FAILED) {
             if (refusedGestureRef.current) { refusedGestureRef.current = false; return; }   // the refused touch above: nothing to commit
             gestureEndedRef.current = true;
             lastReleaseAtRef.current = Date.now();
             clearTimeout(stuckSafetyTimer.current);
-            // Failed/cancelled by a mostly vertical move that never became a horizontal drag: not a seek.
-            if (state !== GHState.END && !realDragMovedRef.current && Math.abs(e.nativeEvent.translationY || 0) > 8) {
-                abortScrubRef.current();
+            // A touch that never turned into a horizontal drag was a tap (the
+            // tap handler owns that) or a vertical swipe, not a scrub. It must
+            // not commit or move the bar: the released spot was never chosen,
+            // and restarting the bar from the last polled position (up to half
+            // a second behind) is what read as an unexplained jump.
+            if (!realDragMovedRef.current) {
                 holdDismissRef.current(false);
                 return;
             }
@@ -666,19 +673,19 @@ export default function PlayerScreen() {
     // drag, since the pan handler already covers that case above.
     //
     // Real bug found here: "fails for anything that turns into a real drag"
-    // was the intent, but TapGestureHandler has no maxDist/maxDeltaX
-    // configured, so its default recognition window was loose enough to
-    // still fire ACTIVE for the first moment of a genuine drag — before
-    // enough movement had accrued to fail it out. That meant a drag could
-    // trigger an early, premature commit here (seeking to wherever the
-    // finger was in that first instant) via this handler, and then the
+    // was the intent, but TapGestureHandler's default recognition window was
+    // loose enough to still fire ACTIVE for the first moment of a genuine
+    // drag — before enough movement had accrued to fail it out. That meant a
+    // drag could trigger an early, premature commit here (seeking to wherever
+    // the finger was in that first instant) via this handler, and then the
     // pan handler's OWN later END commit got silently dropped by
     // committedRef's already-committed guard — audible as the position
     // jumping to the wrong place first, then not responding to the actual
-    // release ("double-plays when dragging"). Checking realDragMovedRef
-    // here — set the moment the pan handler reports any real movement —
-    // closes that window: once a real drag has started, this handler is
-    // never allowed to commit, full stop, regardless of its own state.
+    // release ("double-plays when dragging"). maxDist (below) closes that for
+    // movement in any direction; checking realDragMovedRef here — set the
+    // moment the pan handler reports a real horizontal move — closes the
+    // window as well: once a real drag has started, this handler is never
+    // allowed to commit, full stop, regardless of its own state.
     const panRef = useRef(null);
     const tapRef = useRef(null);
     const onTapStateChange = useRef((e) => {
@@ -710,7 +717,6 @@ export default function PlayerScreen() {
     }, []);
 
     const displayTitle = currentTrack?.ourTitle ?? currentTrack?.title ?? '—';
-    const displayArtist = formatArtists(currentTrack?.ourArtist ?? currentTrack?.artist ?? '', artistSeparator, artistDisplayJoin);
     // No per-song embedded-artwork (ID3/FLAC picture tag) extraction exists
     // anywhere in this codebase yet — currentTrack.artwork is never actually
     // populated, so "song covers" were always silently falling back to the
@@ -2128,7 +2134,7 @@ export default function PlayerScreen() {
                     </View>
 
                     <View style={s.progressSection}>
-                        <TapGestureHandler ref={tapRef} onHandlerStateChange={onTapStateChange} simultaneousHandlers={panRef}>
+                        <TapGestureHandler ref={tapRef} onHandlerStateChange={onTapStateChange} maxDist={12} simultaneousHandlers={panRef}>
                             <PanGestureHandler
                                 ref={panRef}
                                 onGestureEvent={onProgressGestureEvent}

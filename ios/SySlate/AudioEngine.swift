@@ -1423,7 +1423,11 @@ class AudioEngine: RCTEventEmitter {
     // its unique id), `name` is what the device calls itself.
     private func outputRouteInfo() -> [String: Any] {
         guard let o = AVAudioSession.sharedInstance().currentRoute.outputs.first else { return ["key": "none", "name": "No output", "type": "none"] }
-        return ["key": "\(o.portType.rawValue)|\(o.uid)", "name": o.portName, "type": o.portType.rawValue]
+        // One Bluetooth device shows up as different ports (A2DP for music, HFP for calls) with different uids, which made a
+        // car appear twice in Device EQs. Bluetooth is keyed by its name instead, so it is one device.
+        let bt = o.portType == .bluetoothA2DP || o.portType == .bluetoothHFP || o.portType == .bluetoothLE
+        let key = bt ? "bluetooth|\(o.portName)" : "\(o.portType.rawValue)|\(o.uid)"
+        return ["key": key, "name": o.portName, "type": o.portType.rawValue]
     }
 
     @objc(getOutputRoute:rejecter:)
@@ -1839,8 +1843,7 @@ class AudioEngine: RCTEventEmitter {
     // The loudness of a song is not the plain RMS of its samples. Each reading is split into 24 bands (20 Hz to 20 kHz,
     // equal frequency ratio steps) and every band counts by how audible that range is (hearingWeights below): very
     // low and very high ranges barely count (20 kHz almost not at all), the middle and the presence range (about
-    // 3 kHz) count fully. After that the response of the CURRENT EQ (every band's filter and the pre-amp) is applied,
-    // so the volume is matched for what is actually heard, not for the file before the EQ.
+    // 3 kHz) count fully. The result is a single blanket gain for the song (the EQ and the pre-amp are not part of it).
     private static let loudBandCount = 24
     private static let loudChunkFrames = 16384
     private static let loudBandCenters: [Double] = (0..<24).map { 20.0 * pow(1000.0, (Double($0) + 0.5) / 24.0) }
@@ -1955,21 +1958,12 @@ class AudioEngine: RCTEventEmitter {
         return den > 1e-12 ? max(num / den, 1e-6) : 1
     }
 
-    // The EQ the sound goes through right now, as a power gain per band: the pre-amp and every band's filter.
+    // Volume Leveling is one blanket gain per song, like the pre-amp: it is worked out from the song alone (its 24
+    // hearing-weighted bands) and never from the EQ or the pre-amp. So the EQ and the pre-amp keep their full audible
+    // effect, and the leveling only evens out how loud songs are against each other. Every band counts as 1 here;
+    // the hearing weights are applied in weightedLevel.
     private func eqResponsePower() -> [Float] {
-        var out = [Float](repeating: 1, count: AudioEngine.loudBandCount)
-        if eqNode.bypass { return out }
-        let sr = currentFileSampleRate > 8000 ? currentFileSampleRate : 44100.0
-        let pre = pow(10.0, Double(eqNode.globalGain) / 10.0)
-        for k in 0..<AudioEngine.loudBandCount {
-            let w = 2.0 * Double.pi * AudioEngine.loudBandCenters[k] / sr
-            var p = pre
-            for b in eqNode.bands where !b.bypass && abs(b.gain) > 0.01 {
-                p *= AudioEngine.biquadPower(type: b.filterType, f0: Double(b.frequency), gainDb: Double(b.gain), bandwidthOctaves: Double(b.bandwidth), sampleRate: sr, w: w)
-            }
-            out[k] = Float(p)
-        }
-        return out
+        return [Float](repeating: 1, count: AudioEngine.loudBandCount)
     }
 
     private func gainFromBands(_ bands: [Float]) -> Float {
@@ -1998,6 +1992,29 @@ class AudioEngine: RCTEventEmitter {
         let work = DispatchWorkItem { [weak self] in self?.refreshLoudnessForEQ() }
         loudnessRefreshWork = work
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.15, execute: work)
+    }
+
+    // Same as refreshLoudnessForEQ, but at once and with a very short glide (about 30 ms, enough to avoid a click),
+    // for an EQ switch where the bands and the gain have to change together.
+    private func applyLoudnessForEQNow() {
+        loudnessRefreshWork?.cancel()
+        loudGlideGen += 1
+        guard betweenTrackNormEnabled, let bands = currentLoudnessBands else { return }
+        let target = gainFromBands(bands)
+        let old = currentGainCorrection
+        if abs(target - old) < 0.005 { return }
+        currentGainCorrection = target
+        debugLog(String(format: "[LOUD] EQ switched: song gain %.3f -> %.3f", old, target))
+        guard state == .playing, !isCrossfading, rampTimer == nil, !scratchActive else { return }
+        let gen = loudGlideGen
+        let steps = 3
+        for i in 1...steps {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.01 * Double(i)) { [weak self] in
+                guard let self = self, gen == self.loudGlideGen, self.state == .playing, !self.isCrossfading, self.rampTimer == nil, !self.scratchActive else { return }
+                let g = old + (target - old) * Float(i) / Float(steps)
+                self.activeNode.volume = self.volume * g
+            }
+        }
     }
 
     private func refreshLoudnessForEQ() {
@@ -5708,8 +5725,7 @@ class AudioEngine: RCTEventEmitter {
     // (32Hz..16kHz). A "flat" preset is just all zeros — no special-casing
     // needed, the EQ node stays attached and active either way, it's just
     // a no-op at that point.
-    @objc(setEQBands:resolver:rejecter:)
-    func setEQBands(_ bands: [NSNumber], resolver resolve: RCTPromiseResolveBlock, rejecter reject: RCTPromiseRejectBlock) {
+    private func applyEQBandValues(_ bands: [NSNumber]) {
         // Every call puts each band back on its fixed frequency, width and filter type before setting the gain.
         // This used to happen only when the custom EQ had been used, tracked by a flag; if that flag was ever
         // out of step (an engine rebuild, a route change) a normal preset could be left on the custom EQ's
@@ -5725,15 +5741,33 @@ class AudioEngine: RCTEventEmitter {
         for (i, gain) in bands.enumerated() where i < eqNode.bands.count {
             eqNode.bands[i].gain = gain.floatValue
         }
+    }
+
+    @objc(setEQBands:resolver:rejecter:)
+    func setEQBands(_ bands: [NSNumber], resolver resolve: RCTPromiseResolveBlock, rejecter reject: RCTPromiseRejectBlock) {
+        applyEQBandValues(bands)
         scheduleLoudnessRefresh()
+        resolve(nil)
+    }
+
+    // Switching to another EQ: the bands, the pre-amp and the song's loudness gain all change in the same moment.
+    // They used to arrive one after the other (bands first, then the pre-amp from a second call, then the song gain
+    // about a fifth of a second later), so for a moment the new EQ played with the old pre-amp and the old gain,
+    // which was heard as a burst or a dip. The gain is worked out for the new EQ and applied with the EQ itself.
+    @objc(setEQBandsWithPreAmp:preAmp:resolver:rejecter:)
+    func setEQBandsWithPreAmp(_ bands: [NSNumber], preAmp: NSNumber, resolver resolve: RCTPromiseResolveBlock, rejecter reject: RCTPromiseRejectBlock) {
+        let newGain = min(12, max(-12, preAmp.floatValue))
+        if newGain < eqNode.globalGain { eqNode.globalGain = newGain }   // going quieter: lower the pre-amp first
+        applyEQBandValues(bands)
+        eqNode.globalGain = newGain
+        applyLoudnessForEQNow()
         resolve(nil)
     }
 
     // Custom (parametric) EQ: every band gets its own frequency (Hz), gain (dB), bandwidth (octaves,
     // JS converts Q to this) and filter type (0 = peak, 1 = low shelf, 2 = high shelf).
     private var eqCustomActive = false
-    @objc(setEQParametric:gains:bandwidths:types:resolver:rejecter:)
-    func setEQParametric(_ freqs: [NSNumber], gains: [NSNumber], bandwidths: [NSNumber], types: [NSNumber], resolver resolve: RCTPromiseResolveBlock, rejecter reject: RCTPromiseRejectBlock) {
+    private func applyEQParametricValues(_ freqs: [NSNumber], gains: [NSNumber], bandwidths: [NSNumber], types: [NSNumber]) {
         eqCustomActive = true
         for i in 0..<eqNode.bands.count where i < freqs.count && i < gains.count && i < bandwidths.count {
             let band = eqNode.bands[i]
@@ -5744,7 +5778,22 @@ class AudioEngine: RCTEventEmitter {
             band.gain = min(24, max(-24, gains[i].floatValue))
             band.bypass = false
         }
+    }
+
+    @objc(setEQParametric:gains:bandwidths:types:resolver:rejecter:)
+    func setEQParametric(_ freqs: [NSNumber], gains: [NSNumber], bandwidths: [NSNumber], types: [NSNumber], resolver resolve: RCTPromiseResolveBlock, rejecter reject: RCTPromiseRejectBlock) {
+        applyEQParametricValues(freqs, gains: gains, bandwidths: bandwidths, types: types)
         scheduleLoudnessRefresh()
+        resolve(nil)
+    }
+
+    @objc(setEQParametricWithPreAmp:gains:bandwidths:types:preAmp:resolver:rejecter:)
+    func setEQParametricWithPreAmp(_ freqs: [NSNumber], gains: [NSNumber], bandwidths: [NSNumber], types: [NSNumber], preAmp: NSNumber, resolver resolve: RCTPromiseResolveBlock, rejecter reject: RCTPromiseRejectBlock) {
+        let newGain = min(12, max(-12, preAmp.floatValue))
+        if newGain < eqNode.globalGain { eqNode.globalGain = newGain }
+        applyEQParametricValues(freqs, gains: gains, bandwidths: bandwidths, types: types)
+        eqNode.globalGain = newGain
+        applyLoudnessForEQNow()
         resolve(nil)
     }
 

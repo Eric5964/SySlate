@@ -73,17 +73,23 @@ export default function EQModal({ visible, onClose, playlistPath, pickMode = fal
     const footer = (!pickMode && showLayers && (showPlaylistBtn || onAssign || overrideText)) ? (
         <View style={{ gap: 8 }}>
             {overrideBlock}
-            {showPlaylistBtn && (!plEQ || plEQ !== eqPresetId) ? (
-                <TouchableOpacity style={[s.assignBtn, { borderColor: theme.accent }]} onPress={() => assignToPlaylist()}>
-                    <Text style={[s.assignText, { color: theme.accent }]} numberOfLines={1}>
-                        {plEQ ? `Change this playlist to ${nameOf(eqPresetId)}` : `Use ${nameOf(eqPresetId)} for this playlist`}
-                    </Text>
-                </TouchableOpacity>
-            ) : null}
-            {showPlaylistBtn && plEQ ? (
-                <TouchableOpacity style={[s.assignBtn, { borderColor: base.border }]} onPress={() => assignPlaylistEQ(playlistPath, null)}>
-                    <Text style={[s.assignText, { color: base.textFaint }]} numberOfLines={1}>Stop using {nameOf(plEQ)} for this playlist</Text>
-                </TouchableOpacity>
+            {/* The two playlist buttons come and go as the EQ changes (one, both, or the other). Their space is kept either way,
+                so choosing an EQ never changes how tall this footer, and so the list above it, is. */}
+            {showPlaylistBtn ? (
+                <View style={{ minHeight: BTN_H * 2 + 8, justifyContent: 'flex-end', gap: 8 }}>
+                {showPlaylistBtn && (!plEQ || plEQ !== eqPresetId) ? (
+                    <TouchableOpacity style={[s.assignBtn, { borderColor: theme.accent }]} onPress={() => assignToPlaylist()}>
+                        <Text style={[s.assignText, { color: theme.accent }]} numberOfLines={1}>
+                            {plEQ ? `Change this playlist to ${nameOf(eqPresetId)}` : `Use ${nameOf(eqPresetId)} for this playlist`}
+                        </Text>
+                    </TouchableOpacity>
+                ) : null}
+                {showPlaylistBtn && plEQ ? (
+                    <TouchableOpacity style={[s.assignBtn, { borderColor: base.border }]} onPress={() => assignPlaylistEQ(playlistPath, null)}>
+                        <Text style={[s.assignText, { color: base.textFaint }]} numberOfLines={1}>Stop using {nameOf(plEQ)} for this playlist</Text>
+                    </TouchableOpacity>
+                ) : null}
+                </View>
             ) : null}
             {onAssign ? (
                 <TouchableOpacity style={[s.assignBtn, { borderColor: theme.accent }]} onPress={() => onAssign(eqPresetId)}>
@@ -125,13 +131,15 @@ export default function EQModal({ visible, onClose, playlistPath, pickMode = fal
     );
 }
 
+const BTN_H = 46;   // fixed, so the footer's height is known and does not move
+
 const s = StyleSheet.create({
     sheetTitle: { fontSize: 16, fontWeight: '700', marginBottom: 4, paddingHorizontal: 24 },
     overrideRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-start', paddingHorizontal: 4, paddingBottom: 2, gap: 12, alignSelf: 'stretch' },
     overrideText: { fontSize: 12, flexShrink: 1 },
     presetRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingVertical: 18, paddingHorizontal: 24, borderBottomWidth: 1 },
     presetName: { fontSize: 17 },
-    assignBtn: { borderWidth: 1.5, borderRadius: 14, paddingVertical: 13, alignItems: 'center', paddingHorizontal: 12 },
+    assignBtn: { borderWidth: 1.5, borderRadius: 14, height: BTN_H, justifyContent: 'center', alignItems: 'center', paddingHorizontal: 12 },
     assignText: { fontSize: 15, fontWeight: '700' },
     empty: { fontSize: 14, textAlign: 'center', paddingVertical: 24, paddingHorizontal: 24 },
 });

@@ -193,6 +193,10 @@ const AudioEngine = {
     // Custom parametric EQ. A build without the native method just ignores it.
     setEQParametric: (freqs, gains, bws, types) => (NativeAudioEngine.setEQParametric ? NativeAudioEngine.setEQParametric(freqs, gains, bws, types) : Promise.resolve()),
     setPreAmp: (db) => NativeAudioEngine.setPreAmp(db),
+    // EQ switch: bands + pre-amp (+ the song's loudness gain) change in one native step. An older build without the
+    // combined methods falls back to the two separate calls.
+    setEQBandsWithPreAmp: (bands, pre) => (NativeAudioEngine.setEQBandsWithPreAmp ? NativeAudioEngine.setEQBandsWithPreAmp(bands, pre) : NativeAudioEngine.setEQBands(bands).then(() => NativeAudioEngine.setPreAmp(pre))),
+    setEQParametricWithPreAmp: (freqs, gains, bws, types, pre) => (NativeAudioEngine.setEQParametricWithPreAmp ? NativeAudioEngine.setEQParametricWithPreAmp(freqs, gains, bws, types, pre) : (NativeAudioEngine.setEQParametric ? NativeAudioEngine.setEQParametric(freqs, gains, bws, types) : Promise.resolve()).then(() => NativeAudioEngine.setPreAmp(pre))),
     // Split from one "Volume Normalization" toggle into two distinct
     // features: setWithinTrackNormEnabled is the original per-track
     // dynamics compressor; setBetweenTrackNormEnabled is the new sampled

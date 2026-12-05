@@ -93,7 +93,19 @@ export const getDeviceEQ = () => safe(async () => {
     // 'none' is what the engine reports when nothing is connected; it is never a real output, so a
     // map entry left behind by an old build that could save it is dropped instead of showing as a device.
     if (m && typeof m === 'object') for (const [k, r] of Object.entries(m)) if (k !== 'none' && r && typeof r.id === 'string' && r.id.length < 80) out[k] = { id: r.id, name: String(r.name || '').slice(0, 80) };
-    return out;
+    // One Bluetooth device used to be saved once per port type (music vs calls), so a car showed up twice. They are now one
+    // entry keyed by the device name; of the old ones the music (A2DP) entry wins.
+    const BT = /^(BluetoothA2DPOutput|BluetoothHFP|BluetoothLE)\|/;
+    const merged = {};
+    const a2dp = {};
+    for (const [k, r] of Object.entries(out)) {
+        if (!BT.test(k) || !r.name) { merged[k] = r; continue; }
+        const nk = `bluetooth|${r.name}`;
+        const isA2 = k.startsWith('BluetoothA2DPOutput|');
+        if (!(nk in merged) || (isA2 && !a2dp[nk])) merged[nk] = r;
+        if (isA2) a2dp[nk] = true;
+    }
+    return merged;
 }, {});
 export const setDeviceEQ = (map) => safe(async () => {
     await AsyncStorage.setItem('device_eq', JSON.stringify(map || {}));
@@ -319,14 +331,23 @@ export const setLastSession = (d) => safe(() => AsyncStorage.setItem('last_sessi
 // This is a defensive backstop rather than a confirmed diagnosis of the
 // exact cause — worth testing across an actual update to see if it helps.
 const BACKUP_PATH = FileSystem.documentDirectory + '.syslate_settings_backup.json';
-const writeBackup = async (patch) => {
-    try {
-        let existing = {};
-        try { existing = JSON.parse(await FileSystem.readAsStringAsync(BACKUP_PATH)); } catch { }
-        await FileSystem.writeAsStringAsync(BACKUP_PATH, JSON.stringify({ ...existing, ...patch }));
-    } catch { }
+// Writes are serialized: two settings changed at nearly the same time used to read the same old file and
+// each write only its own patch, so one of them silently disappeared from the backup. A failed write must
+// not stop the ones queued after it, so the queue always continues.
+let backupQueue = Promise.resolve();
+const writeBackup = (patch) => {
+    backupQueue = backupQueue.then(async () => {
+        try {
+            let existing = {};
+            try { existing = JSON.parse(await FileSystem.readAsStringAsync(BACKUP_PATH)); } catch { }
+            await FileSystem.writeAsStringAsync(BACKUP_PATH, JSON.stringify({ ...existing, ...patch }));
+        } catch { }
+    });
+    return backupQueue;
 };
 const readBackup = async () => {
+    // Reads wait for a write in flight, so they never see the file half-written or a value that is about to be replaced.
+    try { await backupQueue; } catch { }
     try { return JSON.parse(await FileSystem.readAsStringAsync(BACKUP_PATH)); } catch { return null; }
 };
 
@@ -1072,7 +1093,8 @@ export const resetPlayCounts = () => safe(async () => {
     const entries = {};
     (await AsyncStorage.multiGet(keys)).forEach(([k, v]) => { if (v != null) entries[k] = v; });
     // Written BEFORE anything is removed; if the copy cannot be written, nothing is removed.
-    // A second reset must not replace the first copy with an almost empty one: merge, the higher number wins.
+    // A second reset must not replace the first copy with an almost empty one: the two copies are merged
+    // (counts and listening time added, days of history merged) so nothing played in between is lost.
     let merged = entries;
     try {
         const old = JSON.parse(await FileSystem.readAsStringAsync(PLAYCOUNT_UNDO_PATH));
@@ -1677,6 +1699,10 @@ export const exportAllSettings = async () => {
     // Listening history by day (the Listening Stats time frames). Like the play counts above, it is what makes
     // "Today" / "7 days" mean the same thing after a restore. Written as one object so the file stays one entry.
     try {
+        // The player keeps the last few seconds in memory; without this the newest part of the day was missing
+        // from a backup (and from an export) made right after listening.
+        try { if (listenFlusher) await listenFlusher(); } catch { }
+        await listenQueue;
         await histQueue;
         const histKeys = (await AsyncStorage.getAllKeys()).filter(k => /^phist:\d{4}-\d{2}-\d{2}$/.test(k));
         if (histKeys.length) {
@@ -1964,6 +1990,11 @@ export const importAllSettings = async (jsonString) => {
         // is silently dropped, not written.
     }
     if (toWrite.length) await AsyncStorage.multiSet(toWrite);
+    // A count just written must not be shadowed by one cached before the import. The screen asks for a
+    // restart to apply everything, but the play counts should already be right if it keeps running.
+    playCountCache.clear();
+    looseIndex = null;
+    idCountIndex = null;
 
     // A handful of these keys are also mirrored into the small JSON file in
     // Documents (see writeBackup / BACKUP_PATH above) — that file is the

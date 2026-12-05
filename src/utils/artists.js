@@ -9,7 +9,11 @@
 // tags at all. Also accepts a bare string for backward compatibility with
 // values saved before multi-select existed.
 export function splitArtists(artistStr, separators) {
-    const s = artistStr || '';
+    // Older builds capped the list at two names and appended " ..." before the
+    // string ever reached the screen, and that capped text was saved in queue
+    // sessions and native metadata. Trim that marker so a restored session does
+    // not keep showing an ellipsis the current width does not need.
+    const s = String(artistStr || '').replace(/\s+\.\.\.$/, '');
     // The backslash option was saved as two backslashes (a typing slip in the settings list); real tags use one.
     const seps = (typeof separators === 'string' ? [separators] : (separators || [])).filter(sep => sep && sep !== 'none').map(sep => sep === '\\\\' ? '\\' : sep);
     if (!s || seps.length === 0) return s ? [s] : [];
@@ -39,15 +43,12 @@ export function joinArtists(parts, joinId) {
 // optional and defaults to 'comma' (the original hardcoded ", ") so every
 // existing call site that doesn't pass one keeps behaving exactly as
 // before.
-// Every artist line is one line, so a long credit list can only ever be cut
-// off by the OS - usually halfway through a name. Show the first two names and
-// " ..." instead, so what is shown is always whole names: "A, B ...".
-export const ARTIST_DISPLAY_MAX = 2;
-// max = 0 means no cap: the full list is returned and the screen (ArtistText) cuts it to the space it has.
-export function formatArtists(artistStr, separators, joinId, max = 0) {
+// Returns the whole list. Nothing is cut here: the line it is shown on decides
+// whether it fits, so the screens (ArtistText) only add " ..." when the text
+// really is too long for the width they were given.
+export function formatArtists(artistStr, separators, joinId) {
     const parts = splitArtists(artistStr, separators);
     if (!parts.length) return artistStr || '';
-    if (max > 0 && parts.length > max) return joinArtists(parts.slice(0, max), joinId) + ' ...';
     return joinArtists(parts, joinId);
 }
 

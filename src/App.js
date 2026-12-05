@@ -145,14 +145,10 @@ function PlaylistsStackScreen() {
                     // Higher than React Navigation's 0.3 default so a quick flick closes it from a short drag
                     // (the whole screen is swipeable, not just the edge).
                     gestureVelocityImpact: BACK_GESTURE_VELOCITY_IMPACT,
-                    // Narrow on purpose — SwipeableRow's swipe-to-queue gesture
-                    // on song rows uses the rest of the row's width, so this
-                    // back-gesture only claims a thin strip at the very edge
-                    // (matching iOS's own edge-swipe convention) to leave room
-                    // for both to coexist. SwipeableRow's own edgeExclude prop
-                    // (see PlaylistDetailScreen) carves out this same width
-                    // from ITS side too, so the edge zone belongs to this
-                    // back-gesture outright instead of the two arbitrating.
+                    // The back swipe answers across the whole screen width (an edge-only strip made leaving a
+                    // playlist feel unreliable). SwipeableRow still excludes a strip at the left edge
+                    // (edgeExclude, see PlaylistDetailScreen) so a swipe that starts there is never taken as a
+                    // queue-swipe. See EDGE_SWIPE_WIDTH in utils/layout.js.
                     gestureResponseDistance: Dimensions.get('window').width,
                 }}
             />

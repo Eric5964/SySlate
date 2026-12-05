@@ -7,7 +7,7 @@ import { getPresetById, clampEQBand, BUILT_IN_PRESETS } from '../utils/eq';
 import { getCustomPresets, getEQOverrides, getPreAmp, getBuiltinPreAmps, getSongEQ, setSongEQ, toStablePath, addListenedSeconds, getEQLayering, subscribeEQLayering, getPlaylistEQ, setPlaylistEQ } from '../utils/storage';
 import { toNativeArrays, presetParamBands, clampPre } from '../utils/customEQ';
 import { buildQueue, modeNeedsCounts } from '../utils/shuffle';
-import { formatArtists, ARTIST_DISPLAY_MAX } from '../utils/artists';
+import { formatArtists } from '../utils/artists';
 import { getSortedOrder } from '../utils/sortedOrder';
 import { usePreferences } from './PreferencesContext';
 import { useLibrary } from './LibraryContext';
@@ -110,8 +110,7 @@ export async function applyEQPreset(id) {
         const param = presetParamBands(preset);
         if (param) {
             const n = toNativeArrays({ bands: param });
-            await AudioEngine.setEQParametric(n.freqs, n.gains, n.bws, n.types);
-            AudioEngine.setPreAmp(preDb).catch(() => { });   // the pre-amp rides on the same EQ unit
+            await AudioEngine.setEQParametricWithPreAmp(n.freqs, n.gains, n.bws, n.types, preDb);   // bands + pre-amp in one step
             return;
         }
         // Clamped here — the one place EVERY band value actually reaches
@@ -119,8 +118,7 @@ export async function applyEQPreset(id) {
         // a custom preset, an override) — so a value saved back when the
         // range was ±12 can't hand the native side something outside what
         // it's now meant to support.
-        await AudioEngine.setEQBands(preset.bands.map(clampEQBand));
-        AudioEngine.setPreAmp(preDb).catch(() => { });
+        await AudioEngine.setEQBandsWithPreAmp(preset.bands.map(clampEQBand), preDb);
     } catch { }
 }
 const stampQids = (tracks) => tracks.map(stampQid);
@@ -461,7 +459,7 @@ export function PlaybackProvider({ children, engineReady = true, onRestored }) {
     useEffect(() => {
         if (!currentTrack?.id) return;
         const art = currentTrack.artwork || null;
-        const shownArtist = formatArtists(currentTrack.ourArtist ?? currentTrack.artist ?? '', prefArtistSep, prefArtistJoin, ARTIST_DISPLAY_MAX);
+        const shownArtist = formatArtists(currentTrack.ourArtist ?? currentTrack.artist ?? '', prefArtistSep, prefArtistJoin);
         const key = `${currentTrack._qid ?? currentTrack.id}|${art}|${shownArtist}`;
         if (pushedArtRef.current === key) return;
         let cancelled = false;
@@ -490,7 +488,7 @@ export function PlaybackProvider({ children, engineReady = true, onRestored }) {
                     // instead of flashing the raw tag until JS catches up.
                     for (let k = idx + 1; k < Math.min(queue.length, idx + 4); k++) {
                         const nt = queue[k];
-                        const fa = formatArtists(nt?.artist ?? '', prefArtistSep, prefArtistJoin, ARTIST_DISPLAY_MAX);
+                        const fa = formatArtists(nt?.artist ?? '', prefArtistSep, prefArtistJoin);
                         if (fa && fa !== nt.artist) {
                             await AudioEngine.updateMetadataForTrack(k, { artist: fa, id: nt.id, _qid: nt._qid != null ? String(nt._qid) : undefined }).catch(() => { });
                         }
@@ -1672,7 +1670,9 @@ export function PlaybackProvider({ children, engineReady = true, onRestored }) {
             // the crossfade to finish (native used to cut the running crossfade short and start the new one at once).
             {
                 const phase = await AudioEngine.getCrossfadePhase();
-                if (phase === 1) { console.log('[PLAY] ignored: first half of a crossfade'); clearVizPending(); return; }
+                // The ignored tap never set a visualizer marker (that happens inside the action), and the marker that is there belongs to the
+                // song still crossfading in. Clearing it here sent the row visualizer back to the old song until the halfway point.
+                if (phase === 1) { console.log('[PLAY] ignored: first half of a crossfade'); return; }
                 if (phase === 2) {
                     for (let i = 0; i < 80; i++) {
                         await new Promise(r => setTimeout(r, 100));

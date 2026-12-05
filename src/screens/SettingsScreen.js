@@ -1180,7 +1180,7 @@ export default function SettingsScreen() {
                             trackColor={{ false: '#222', true: theme.accent }} thumbColor="#fff" />
                     </View>
                     {deviceEQOn ? (
-                        <View style={{ paddingHorizontal: 24, paddingBottom: 10 }}>
+                        <View style={{ paddingHorizontal: 24, paddingBottom: 0 }}>
                             {Object.keys(deviceEQMap || {}).length === 0
                                 ? <Text style={[s.toggleSub, { paddingVertical: 8 }]}>No devices yet. Each output is added the first time it plays.</Text>
                                 : Object.entries(deviceEQMap).map(([key, r]) => {
@@ -1745,9 +1745,9 @@ export default function SettingsScreen() {
                          formatArtists is used (Player, queue, playlist and
                          All Songs rows) and to the lock-screen/Bluetooth/
                          CarPlay "Now Playing" artist (pushed from
-                         PlaybackContext). Only the first two artists are
-                         shown, then "...", so a long credit list never gets
-                         cut off halfway through a name. */}
+                         PlaybackContext). The whole list is sent; each line
+                         only adds "..." when it genuinely does not fit the
+                         width it is given. */}
                     <View style={[s.settingHeader, { marginTop: 14 }]}>
                         <Text style={s.toggleLabel}>Artist Display Format</Text>
                         <Text style={s.toggleSub}>How multiple artists are shown after separating them</Text>
