@@ -165,6 +165,7 @@ const AudioEngine = {
     copyFileRange: async (src, offset, length, dest) => { try { return !!(await NativeAudioEngine.copyFileRange(src, offset, length, dest)); } catch (e) { return false; } },
     getDurations: (urls) => NativeAudioEngine.getDurations(urls),
     importFolder: () => NativeAudioEngine.importFolder(),
+    setImportMirror: (on) => (NativeAudioEngine.setImportMirror ? NativeAudioEngine.setImportMirror(!!on) : Promise.resolve()),
     pickImportFolder: () => NativeAudioEngine.pickImportFolder(),
     copyPickedFolder: () => NativeAudioEngine.copyPickedFolder(),
     // Swaps queue entries for a newer copy of the same song (see AudioEngine.swift's replaceTracks).

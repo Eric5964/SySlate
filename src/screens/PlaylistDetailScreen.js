@@ -1,9 +1,10 @@
-import React, { useState, useEffect, useLayoutEffect, useMemo, useRef, useCallback } from 'react';
+import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react';
 import {
     View, Text, FlatList, TouchableOpacity,
-    StyleSheet, TextInput, StatusBar, Image, Alert, Animated,
+    StyleSheet, TextInput, StatusBar, Image, Animated,
 } from 'react-native';
 import * as ImagePicker from 'expo-image-picker';
+import { pickImage } from '../utils/pickImage';
 import { useNavigation, useRoute } from '@react-navigation/native';
 import { usePlayback } from '../context/PlaybackContext';
 import { useTheme } from '../context/ThemeContext';
@@ -23,7 +24,7 @@ import EQModal from '../components/EQModal';
 import { getPresetById } from '../utils/eq';
 import QueueModal from '../components/QueueModal';
 import ScreenBackground from '../components/ScreenBackground';
-import { EDGE_SWIPE_WIDTH, pillPad, PILL_H, PILL_COVER, TOP_PAD, TOP_FADE, addedClearance, OVERLAY_HEADER, useMeasuredHeight } from '../utils/layout';
+import { EDGE_SWIPE_WIDTH, pillPad, PILL_COVER, TOP_PAD, TOP_FADE, addedClearance, OVERLAY_HEADER, useMeasuredHeight } from '../utils/layout';
 import { COVER_SHADOW } from '../utils/shadow';
 import TopBarBack from '../components/TopBarFade';
 import { useListArt, setVisibleArtIds } from '../hooks/useListArt';
@@ -58,7 +59,7 @@ export default function PlaylistDetailScreen() {
     const route = useRoute();
     const { playlist = NO_PLAYLIST, initialCover } = route.params ?? {};
     const {
-        playSongFromPlaylist, playPlaylistOrdered, playPlaylistShuffled, addToQueue, queuePlaylistNext, queueEpoch,
+        playSongFromPlaylist, playPlaylistOrdered, playPlaylistShuffled, addToQueue, queuePlaylistNext,
         currentTrack, currentPlaylist, songEQMap, assignSongEQ, eqLayer, playlistEQMap,
     } = usePlayback();
     const { theme, base } = useTheme();
@@ -255,12 +256,7 @@ export default function PlaylistDetailScreen() {
     };
 
     const changeCover = async () => {
-        const perm = await ImagePicker.requestMediaLibraryPermissionsAsync();
-        if (!perm.granted) {
-            Alert.alert('Permission needed', 'Allow Photos access in Settings to set a playlist cover.');
-            return;
-        }
-        const result = await ImagePicker.launchImageLibraryAsync({
+        const result = await pickImage('Allow Photos access in Settings to set a playlist cover.', {
             mediaTypes: ImagePicker.MediaTypeOptions.Images,
             allowsEditing: true,
             aspect: [1, 1],

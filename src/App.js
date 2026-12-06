@@ -54,6 +54,7 @@ import { holdBackground, backgroundHeld } from './utils/memoryPressure';
 import { scanLibrary } from './utils/files';
 import { warmTags, listUnreadSongs } from './utils/warmLibrary';
 import { getPlaylistCovers } from './utils/storage';
+import { subscribeLibraryDirty } from './utils/mirrorSync';
 import { fillSongDurations } from './utils/durations';
 import { BACK_GESTURE_VELOCITY_IMPACT } from './utils/layout';
 
@@ -439,6 +440,8 @@ function AppInner() {
 
     const reloadSeq = useRef(0);
     const reloadRef = useRef(null);
+    // A song removed by Sync Folder while it was playing is deleted later, from the Playback context: the lists refresh then.
+    useEffect(() => subscribeLibraryDirty(() => { reloadRef.current?.(); }), []);
     const reload = useCallback(async () => {
         const seq = ++reloadSeq.current;
         // Background tag/cover work stays out of the way until the lists are rebuilt (it used to run

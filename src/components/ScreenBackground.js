@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { View, Image, StyleSheet, useWindowDimensions } from 'react-native';
+import { View, Image, StyleSheet, Alert, useWindowDimensions } from 'react-native';
 import * as FileSystem from 'expo-file-system';
 import AudioEngine from '../native/AudioEngine';
 import { usePreferences } from '../context/PreferencesContext';
@@ -132,6 +132,7 @@ export default function ScreenBackground({ style, children, ownImage, viewProps 
 
 // Rendered exactly once, at the App root, behind the navigator — see the
 // big comment above for why this moved out of every individual screen.
+let bgErrorShown = false;   // one message per launch, not one per failed load
 export function PersistentBackgroundImage() {
     const { backgroundImageEnabled, backgroundImageUri, setBackgroundImageEnabled } = usePreferences();
     const hasImage = backgroundImageEnabled && backgroundImageUri;
@@ -143,8 +144,12 @@ export function PersistentBackgroundImage() {
             // with no way to tell why. Logged, and the toggle is switched
             // off instead of staying "on" for an image that never loads.
             onError={(e) => {
-                console.error('PersistentBackgroundImage failed to load:', backgroundImageUri, e.nativeEvent?.error);
+                console.warn('PersistentBackgroundImage failed to load:', backgroundImageUri, e.nativeEvent?.error);
                 setBackgroundImageEnabled(false);
+                if (!bgErrorShown) {
+                    bgErrorShown = true;
+                    Alert.alert('Background removed', 'The background picture could not be found (the file was moved or deleted), so it was switched off. You can pick it again in Settings.');
+                }
             }}
         />
     );

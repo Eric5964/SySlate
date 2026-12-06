@@ -24,7 +24,7 @@ import useLivePlayCounts from '../hooks/useLivePlayCounts';
 import { useListArt, setVisibleArtIds } from '../hooks/useListArt';
 import { squircle } from '../utils/squircle';
 import { COVER_SHADOW } from '../utils/shadow';
-import { pillPad, PILL_H, PILL_COVER, TOP_PAD, TOP_FADE, addedClearance, OVERLAY_HEADER, useMeasuredHeight } from '../utils/layout';
+import { pillPad, PILL_COVER, TOP_PAD, TOP_FADE, addedClearance, OVERLAY_HEADER, useMeasuredHeight } from '../utils/layout';
 import TopBarBack from '../components/TopBarFade';
 import ScreenBackground from '../components/ScreenBackground';
 import { titleKey, compareKeys } from '../utils/sortKey';
@@ -51,7 +51,7 @@ const allSongsSortMemo = { v: null };
 
 export default function AllSongsScreen() {
     const { allSongs } = useContext(LibraryContext);
-    const { playSongFromPlaylist, addToQueue, queueEpoch, currentTrack, currentPlaylist, songEQMap, assignSongEQ, eqLayer } = usePlayback();
+    const { playSongFromPlaylist, addToQueue, currentTrack, currentPlaylist, songEQMap, assignSongEQ, eqLayer } = usePlayback();
     const { theme, base } = useTheme();
     const navigation = useNavigation();
     const [search, setSearch] = useState('');

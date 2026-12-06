@@ -1,3 +1,4 @@
+import { setPlayingIdForSync, processPendingDeletes } from '../utils/mirrorSync';
 import * as FileSystem from 'expo-file-system';
 import React, { createContext, useContext, useState, useCallback, useRef, useEffect, useMemo } from 'react';
 import { perf } from '../utils/perf';
@@ -7,7 +8,7 @@ import { getPresetById, clampEQBand, BUILT_IN_PRESETS } from '../utils/eq';
 import { getCustomPresets, getEQOverrides, getPreAmp, getBuiltinPreAmps, getSongEQ, setSongEQ, toStablePath, addListenedSeconds, getEQLayering, subscribeEQLayering, getPlaylistEQ, setPlaylistEQ } from '../utils/storage';
 import { toNativeArrays, presetParamBands, clampPre } from '../utils/customEQ';
 import { buildQueue, modeNeedsCounts } from '../utils/shuffle';
-import { formatArtists } from '../utils/artists';
+import { formatArtists, ARTIST_DISPLAY_MAX } from '../utils/artists';
 import { getSortedOrder } from '../utils/sortedOrder';
 import { usePreferences } from './PreferencesContext';
 import { useLibrary } from './LibraryContext';
@@ -349,6 +350,8 @@ export function PlaybackProvider({ children, engineReady = true, onRestored }) {
 
     const currentTrackRef = useRef(null);
     useEffect(() => { currentTrackRef.current = currentTrack; }, [currentTrack]);
+    // Sync Folder: a song that was playing when it was removed is deleted once playback has moved on.
+    useEffect(() => { setPlayingIdForSync(currentTrack?.id ?? null); processPendingDeletes(); }, [currentTrack?.id]);
 
     // Warm covers for the next couple of songs whenever the current one
     // changes, whether or not the current song itself needed art. The
@@ -459,7 +462,7 @@ export function PlaybackProvider({ children, engineReady = true, onRestored }) {
     useEffect(() => {
         if (!currentTrack?.id) return;
         const art = currentTrack.artwork || null;
-        const shownArtist = formatArtists(currentTrack.ourArtist ?? currentTrack.artist ?? '', prefArtistSep, prefArtistJoin);
+        const shownArtist = formatArtists(currentTrack.ourArtist ?? currentTrack.artist ?? '', prefArtistSep, prefArtistJoin, ARTIST_DISPLAY_MAX);
         const key = `${currentTrack._qid ?? currentTrack.id}|${art}|${shownArtist}`;
         if (pushedArtRef.current === key) return;
         let cancelled = false;
@@ -488,7 +491,7 @@ export function PlaybackProvider({ children, engineReady = true, onRestored }) {
                     // instead of flashing the raw tag until JS catches up.
                     for (let k = idx + 1; k < Math.min(queue.length, idx + 4); k++) {
                         const nt = queue[k];
-                        const fa = formatArtists(nt?.artist ?? '', prefArtistSep, prefArtistJoin);
+                        const fa = formatArtists(nt?.artist ?? '', prefArtistSep, prefArtistJoin, ARTIST_DISPLAY_MAX);
                         if (fa && fa !== nt.artist) {
                             await AudioEngine.updateMetadataForTrack(k, { artist: fa, id: nt.id, _qid: nt._qid != null ? String(nt._qid) : undefined }).catch(() => { });
                         }
@@ -2128,7 +2131,6 @@ export function PlaybackProvider({ children, engineReady = true, onRestored }) {
             });
             return;
         }
-        const songSession = await getSession(playlist.path);
         const mode = await getShuffleMode();
         const isOn = await getShuffleOnStorage();
         const eq = await getEQPreset(playlist.path);
@@ -2741,6 +2743,34 @@ export function PlaybackProvider({ children, engineReady = true, onRestored }) {
     // The replace did not touch the playing song after all: Play works again.
     const releasePlaybackHold = useCallback(() => { setPlayBlocked(false); }, []);
 
+    // Sync Folder removed songs from the library: they leave the play queue too. The song that is playing is NOT stopped:
+    // it plays to its end (its file is deleted afterwards). Resolves the playing song's id if it is one of them, else null.
+    const dropSongsFromPlayback = useCallback(async (ids) => {
+        const gone = new Set(ids || []);
+        if (!gone.size) return null;
+        let playing = null;
+        try {
+            const ci = await AudioEngine.getCurrentTrack();
+            const q = await AudioEngine.getQueue();
+            if (ci !== null && ci !== undefined) {
+                if (q[ci] && gone.has(q[ci].id)) playing = q[ci].id;
+                for (let i = q.length - 1; i > ci; i--) {      // upcoming slots, last first so the numbers stay right
+                    if (q[i] && gone.has(q[i].id)) await removeFromQueue(i, q[i]._qid);
+                }
+            }
+        } catch (e) { console.error('dropSongsFromPlayback:', e); }
+        // Songs not loaded into the player yet are simply left out of what is still to come.
+        const keepT = (t) => !(t && gone.has(t.id) && t.id !== playing);
+        const done = Math.max(0, loadedThroughRef.current || 0);
+        logicalQueueRef.current = [...logicalQueueRef.current.slice(0, done), ...logicalQueueRef.current.slice(done).filter(keepT)];
+        const prune = (pl) => (pl && Array.isArray(pl.songs)) ? { ...pl, songs: pl.songs.filter(keepT) } : pl;
+        setCurrentPlaylist(prev => prune(prev));
+        const pend = pendingNextPlaylistRef.current;
+        if (pend) pendingNextPlaylistRef.current = { ...pend, queue: Array.isArray(pend.queue) ? pend.queue.filter(keepT) : pend.queue, playlist: prune(pend.playlist) };
+        try { await saveSessionRef.current?.(true); } catch { }
+        return playing;
+    }, [removeFromQueue]);
+
     // Step 2, AFTER the files are replaced. pairs: [{ oldId, newSong }]. Every queue slot holding
     // the old song (played, playing or upcoming) is switched to the new file, so going back to it
     // plays the new copy.
@@ -2774,14 +2804,14 @@ export function PlaybackProvider({ children, engineReady = true, onRestored }) {
         loadPlaylist, playSongFromPlaylist, playPlaylistOrdered, playPlaylistShuffled, restoreSession, isPlaylistActionInFlight,
         toggleShuffle, changeShuffleMode, toggleSingleLoop, changeEQPreset, saveSession, songEQMap, assignSongEQ, playlistEQMap, assignPlaylistEQ, eqLayer, eqOverride,
         deviceEQOn, deviceEQMap, outputRoute, forgetDeviceEQ,
-        addToQueue, removeFromQueue, promoteToQueue, moveInQueue, libraryFor, jumpToQueueIndex, queueFrozenRef, queuePlaylistNext, holdPlaybackForReplace, releasePlaybackHold, replaceSongsInPlayback,
+        addToQueue, removeFromQueue, promoteToQueue, moveInQueue, libraryFor, jumpToQueueIndex, queueFrozenRef, queuePlaylistNext, holdPlaybackForReplace, releasePlaybackHold, replaceSongsInPlayback, dropSongsFromPlayback,
         sleepTimerEndAt, sleepAtTrackEnd, setSleepTimer, setSleepTimerAtTrackEnd, cancelSleepTimer, playbackRate, setPlaybackRate,
     }), [
         currentPlaylist, currentTrack, shuffleOn, shuffleMode, eqPresetId, singleLoop, priorityQueue, queueSource, queueEpoch,
         loadPlaylist, playSongFromPlaylist, playPlaylistOrdered, playPlaylistShuffled, restoreSession, isPlaylistActionInFlight,
         toggleShuffle, changeShuffleMode, toggleSingleLoop, changeEQPreset, saveSession, songEQMap, assignSongEQ, playlistEQMap, assignPlaylistEQ, eqLayer, eqOverride,
         deviceEQOn, deviceEQMap, outputRoute, forgetDeviceEQ,
-        addToQueue, removeFromQueue, promoteToQueue, moveInQueue, libraryFor, jumpToQueueIndex, queueFrozenRef, queuePlaylistNext, holdPlaybackForReplace, releasePlaybackHold, replaceSongsInPlayback,
+        addToQueue, removeFromQueue, promoteToQueue, moveInQueue, libraryFor, jumpToQueueIndex, queueFrozenRef, queuePlaylistNext, holdPlaybackForReplace, releasePlaybackHold, replaceSongsInPlayback, dropSongsFromPlayback,
         sleepTimerEndAt, sleepAtTrackEnd, setSleepTimer, setSleepTimerAtTrackEnd, cancelSleepTimer, playbackRate, setPlaybackRate,
     ]);
 

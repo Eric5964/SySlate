@@ -435,6 +435,12 @@ export async function getCachedArt(song) {
     // succeeded and simply didn't match) — treat that as "can't verify,
     // trust the cache" rather than as a mismatch.
     if (current && !fingerprintsMatch(entry.fp, current)) return undefined;
+    // The cache says there is art, but the art file itself can be gone (the Documents folder was replaced, storage was
+    // cleaned). Then the song is treated as not read yet, so the cover is extracted again instead of staying blank forever.
+    if (entry.uri) {
+        const art = await FileSystem.getInfoAsync(entry.uri).catch(() => null);
+        if (art && !art.exists) return undefined;
+    }
     return entry.uri ?? null;
 }
 
