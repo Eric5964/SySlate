@@ -48,3 +48,14 @@ function naturalCompare(x, y) {
 export function compareTitles(a, b) {
     return compareKeys(titleKey(a), titleKey(b));
 }
+
+// Track Number sort. A song's number comes from its tags (trackNo, see applyTagsObj in files.js). Numbers are compared
+// as numbers, so 2 comes before 12. Songs without a number always go last, in either direction.
+export const trackNumberOf = (s) => { const n = s && s.trackNo; return Number.isFinite(n) && n > 0 ? n : null; };
+export function compareTrackNos(a, b, desc) {
+    const x = trackNumberOf(a), y = trackNumberOf(b);
+    if (x === null && y === null) return 0;
+    if (x === null) return 1;
+    if (y === null) return -1;
+    return desc ? y - x : x - y;
+}

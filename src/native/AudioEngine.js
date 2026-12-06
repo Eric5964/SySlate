@@ -191,6 +191,8 @@ const AudioEngine = {
     // The end-of-song fade-out is timed natively (on the audio clock). hasNativeEndFade() is false on an older build.
     setEndFade: (sec) => (NativeAudioEngine.setEndFade ? NativeAudioEngine.setEndFade(sec) : Promise.resolve()),
     hasNativeEndFade: () => !!NativeAudioEngine.setEndFade,
+    // iOS Low Power Mode on? (false on a build without the native method)
+    isLowPowerMode: async () => { try { return NativeAudioEngine.isLowPowerMode ? !!(await NativeAudioEngine.isLowPowerMode()) : false; } catch (e) { return false; } },
     // Custom parametric EQ. A build without the native method just ignores it.
     setEQParametric: (freqs, gains, bws, types) => (NativeAudioEngine.setEQParametric ? NativeAudioEngine.setEQParametric(freqs, gains, bws, types) : Promise.resolve()),
     setPreAmp: (db) => NativeAudioEngine.setPreAmp(db),

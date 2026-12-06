@@ -62,6 +62,14 @@ function applyTagsSync(track, albumFromFolder, artistSeparator) {
     return applyTagsObj(track, getCachedTagsSync(track), albumFromFolder, artistSeparator);
 }
 
+// The leading whole number of a track tag; 0 and anything without one count as no track number.
+function parseTrackNo(v) {
+    const m = String(v ?? '').match(/^\s*(\d+)/);
+    if (!m) return undefined;
+    const n = parseInt(m[1], 10);
+    return n > 0 ? n : undefined;
+}
+
 function applyTagsObj(track, tags, albumFromFolder, artistSeparator) {
     if (!tags) return track;
     // artistSeparator is now an array (Multiple Artists supports selecting
@@ -82,6 +90,8 @@ function applyTagsObj(track, tags, albumFromFolder, artistSeparator) {
         // The album as written in the tags, whatever "Album from folder" shows. Part of what makes a
         // song the same song (play counts, All Songs, import replacing).
         tagAlbum: typeof tags.album === 'string' ? tags.album : '',
+        // Track number from the tags ("3", "03" and "3/12" all give 3), for the Track Number sort. Missing = undefined.
+        trackNo: parseTrackNo(tags.track),
         // Volume tag (ReplayGain track gain), limited so the boost can never
         // push the song's tagged peak past full scale.
         replayGainDb: typeof tags.rgDb === 'number'

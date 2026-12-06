@@ -10,6 +10,7 @@ import { createBottomTabNavigator } from '@react-navigation/bottom-tabs';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { enableScreens } from 'react-native-screens';
 import AudioEngine, { Capability, usePlaybackState, State } from './native/AudioEngine';
+import { liteMotion } from './utils/liteMotion';
 import { startDebugLogCapture } from './utils/debugLog';
 
 // Started here, at true app entry, before anything else has a chance to
@@ -117,6 +118,26 @@ const playlistBackSlide = ({ current, next, inverted, layouts: { screen } }) => 
     };
 };
 
+// The same slide without the dimming and shadow layers, for Low Power Mode / Performance Mode (see utils/liteMotion.js).
+const playlistBackSlideLite = ({ current, next, inverted, layouts: { screen } }) => {
+    const translateFocused = Animated.multiply(
+        current.progress.interpolate({ inputRange: [0, 1], outputRange: [screen.width, 0], extrapolate: 'clamp' }),
+        inverted,
+    );
+    let translateUnfocused = 0;
+    if (next) {
+        const shift = next.progress.interpolate({ inputRange: [0, 1], outputRange: [0, screen.width * -0.3], extrapolate: 'clamp' });
+        translateUnfocused = Animated.multiply(shift, inverted);
+    }
+    return { cardStyle: { transform: [{ translateX: translateFocused }, { translateX: translateUnfocused }] } };
+};
+// Player: a plain slide up from the bottom (the stock iOS modal slide also rounds the corners and scales the screen below).
+const playerSlideLite = ({ current, inverted, layouts: { screen } }) => ({
+    cardStyle: {
+        transform: [{ translateY: Animated.multiply(current.progress.interpolate({ inputRange: [0, 1], outputRange: [screen.height, 0], extrapolate: 'clamp' }), inverted) }],
+    },
+});
+
 // Nesting these two inside their own stack (instead of PlaylistDetail living
 // at the top-level Root stack) keeps the tab bar visible while viewing a
 // playlist, since the tab bar chrome lives outside this nested navigator.
@@ -130,14 +151,14 @@ function PlaylistsStackScreen() {
                 // use the list's own cardStyleInterpolator at all (the navigator takes the transition config from the
                 // detail's options, which carry playlistBackSlide), so this only matters for the moment nothing is
                 // on top any more (next === undefined) — where it returns an empty card style either way.
-                options={{ cardStyleInterpolator: playlistBackSlide }}
+                options={() => ({ cardStyleInterpolator: liteMotion.on ? playlistBackSlideLite : playlistBackSlide })}
             />
             <PlaylistsStack.Screen
                 name="PlaylistDetail"
                 component={PlaylistDetailScreen}
-                options={{
+                options={() => ({
                     ...TransitionPresets.SlideFromRightIOS,
-                    cardStyleInterpolator: playlistBackSlide,
+                    cardStyleInterpolator: liteMotion.on ? playlistBackSlideLite : playlistBackSlide,
                     gestureEnabled: true,
                     gestureDirection: 'horizontal',
                     // Keep the Playlists screen mounted and visible underneath, so the custom swipe-out (which moves the screen itself,
@@ -151,7 +172,7 @@ function PlaylistsStackScreen() {
                     // (edgeExclude, see PlaylistDetailScreen) so a swipe that starts there is never taken as a
                     // queue-swipe. See EDGE_SWIPE_WIDTH in utils/layout.js.
                     gestureResponseDistance: Dimensions.get('window').width,
-                }}
+                })}
             />
         </PlaylistsStack.Navigator>
     );
@@ -329,7 +350,18 @@ function AppInner() {
         })();
     }, [playerReady]);
     const { ready: themeReady, base } = useTheme();
-    const { showSongCovers, keepScreenAwake, backgroundImageEnabled, backgroundImageUri } = usePreferences();
+    const { showSongCovers, keepScreenAwake, backgroundImageEnabled, backgroundImageUri, performanceMode } = usePreferences();
+    // Plainer screen transitions while iOS Low Power Mode or Performance Mode is on (see utils/liteMotion.js). The native
+    // answer is asked again each time the app comes back to the front (Low Power Mode is usually switched in Control Center).
+    const lowPowerRef = useRef(false);
+    useEffect(() => {
+        let alive = true;
+        const refresh = () => AudioEngine.isLowPowerMode().then(v => { if (alive) { lowPowerRef.current = !!v; liteMotion.on = lowPowerRef.current || !!performanceMode; } });
+        liteMotion.on = lowPowerRef.current || !!performanceMode;
+        refresh();
+        const sub = AppState.addEventListener('change', (st) => { if (st === 'active') refresh(); });
+        return () => { alive = false; sub.remove(); };
+    }, [performanceMode]);
     const playbackState = usePlaybackState();
 
     // Only while actively playing (not paused, not just "app is open") —
@@ -621,8 +653,9 @@ function AppInner() {
                             <Root.Screen
                                 name="Player"
                                 component={PlayerScreen}
-                                options={{
+                                options={() => ({
                                     ...TransitionPresets.ModalSlideFromBottomIOS,
+                                    ...(liteMotion.on ? { cardStyleInterpolator: playerSlideLite } : {}),
                                     gestureEnabled: true,
                                     gestureResponseDistance: Dimensions.get('window').height,
                                     // A quick downward flick closes the Player from a short drag.
@@ -650,7 +683,7 @@ function AppInner() {
                                     // feels faster than open" report is still
                                     // unconfirmed — this was a guess that
                                     // turned out wrong, not a diagnosed fix.
-                                }}
+                                })}
                             />
                         </Root.Navigator>
                     </NavigationContainer>

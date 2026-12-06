@@ -2644,6 +2644,12 @@ class AudioEngine: RCTEventEmitter {
     private var endFadeRampActive = false
     private var endFadeRestoreVolume: Float = 1
 
+    // Whether iOS Low Power Mode is on (JS uses plainer screen transitions then).
+    @objc(isLowPowerMode:rejecter:)
+    func isLowPowerMode(_ resolve: RCTPromiseResolveBlock, rejecter reject: RCTPromiseRejectBlock) {
+        resolve(ProcessInfo.processInfo.isLowPowerModeEnabled)
+    }
+
     @objc(setEndFade:resolver:rejecter:)
     func setEndFade(_ seconds: NSNumber, resolver resolve: RCTPromiseResolveBlock, rejecter reject: RCTPromiseRejectBlock) {
         let v = max(0, min(30, seconds.doubleValue))
@@ -2670,7 +2676,7 @@ class AudioEngine: RCTEventEmitter {
         guard d >= 0.2 else { return }
         let fireIn = max(0.02, remaining - endFadeMargin - d)
         let token = playbackToken
-        debugLog(String(format: "[FADE] end fade armed: starts in %.2fs, lasts %.2fs", fireIn, d))
+        debugLog(String(format: "[FADE] end fade armed: starts in %.2fs, lasts %.2fs (dur=%.2fs pos=%.2fs segOff=%.2fs trailingCut=%.2fs token=\(token))", fireIn, d, currentDurationSeconds(), currentPositionSeconds(), segmentStartOffsetSeconds, currentTrailingCutSeconds))
         let timer = Timer.scheduledTimer(withTimeInterval: fireIn, repeats: false) { [weak self] _ in
             self?.fireEndFade(token: token)
         }
@@ -3631,6 +3637,7 @@ class AudioEngine: RCTEventEmitter {
     private func releaseColdStartMute(after delay: TimeInterval) {
         guard coldMuteHeld else { return }
         coldMuteHeld = false
+        debugLog(String(format: "[POP] cold-start mute lifts in %.2fs: nodeVol=%.3f nodePlaying=%@ mixerVol=%.2f", delay, activeNode.volume, activeNode.isPlaying ? "true" : "false", engine.mainMixerNode.outputVolume))
         let token = coldStartToken
         DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
             guard let self = self, token == self.coldStartToken else { return }
@@ -3662,6 +3669,7 @@ class AudioEngine: RCTEventEmitter {
         // A fade-in is coming if JS just set the volume to 0: wait for it
         // (it releases the mute itself). Otherwise keep the old short hold.
         let rampExpected = lastZeroVolumeAt.map { Date().timeIntervalSince($0) < 3 } ?? false
+        debugLog(String(format: "[POP] cold-start mute holds the mixer: nodeVol=%.3f mixerVol=%.2f rampExpected=%@ nodePlaying=%@", activeNode.volume, mixer.outputVolume, rampExpected ? "true" : "false", activeNode.isPlaying ? "true" : "false"))
         let fallback: TimeInterval = rampExpected ? 1.5 : (isBluetoothOutput() ? 0.75 : 0.15)
         DispatchQueue.main.asyncAfter(deadline: .now() + fallback) { [weak self] in
             guard let self = self, token == self.coldStartToken else { return }

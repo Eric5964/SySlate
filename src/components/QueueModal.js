@@ -710,11 +710,23 @@ export default function QueueModal({ visible, onClose }) {
         // out past the list, where it was cut off and looked as if it had disappeared. Where it lands (the slot below)
         // still follows the finger, only the drawing is kept in view.
         let drawY = ty;
+        const hRow = startL.height || ROW_HEIGHT;
+        // Also kept between the first and the last row of the list itself: a list shorter than the sheet used to let the
+        // held row float down into the empty space under the last song (and up above the first one), far from any slot.
+        {
+            const rl = rowsRef.current;
+            const f0 = layoutOfRow(0), fL = layoutOfRow(rl.length - 1);
+            if (f0 && fL) {
+                const top = startL.y + drawY;
+                const lo = f0.y;
+                const hi = Math.max(lo, fL.y + fL.height - hRow);
+                drawY += Math.max(lo, Math.min(hi, top)) - top;
+            }
+        }
         if (viewH.current > 0) {
-            const hRow = startL.height || ROW_HEIGHT;
-            const vis = startL.y + ty - scrollY.current;
-            const clamped = Math.max(0, Math.min(Math.max(0, viewH.current - hRow), vis));
-            drawY = ty + (clamped - vis);
+            const vis = startL.y + drawY - scrollY.current;
+            const clamped = Math.max(0, Math.min(Math.max(0, viewH.current - hRow - 24), vis));
+            drawY += clamped - vis;
         }
         dragY.setValue(drawY);
         // Where the dragged row's own CENTRE is now, in list (content)

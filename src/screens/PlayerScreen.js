@@ -325,6 +325,9 @@ export default function PlayerScreen() {
     // stuck forever. This doesn't depend on correctly diagnosing which
     // gesture-handler state transition is or isn't firing.
     const stuckSafetyTimer = useRef(null);
+    // True from the first scrub move until its release is committed. A position reading that landed in that gap used to
+    // restart the bar at the song's real spot for one frame (the "jump back" flash right after grabbing the bar).
+    const scrubHoldRef = useRef(false);
     const lastTouchX = useRef(0);
 
     // One continuous animation running at the song's actual real-time rate,
@@ -357,7 +360,8 @@ export default function PlayerScreen() {
 
     // `durOverride`: the song's real length when the caller knows it better than `progress` (right after a song
     // change `progress` can still hold the old song's length, which made the bar run too fast until the next poll).
-    const startRealTimeAnim = (fromPct, grace = false, durOverride = 0) => {
+    const startRealTimeAnim = (fromPct, grace = false, durOverride = 0, force = false) => {
+        if (scrubHoldRef.current && !force) return;   // the finger owns the bar until its release is committed
         stopAnim();
         animPct.setValue(fromPct);
         animPctValueRef.current = fromPct;
@@ -386,6 +390,7 @@ export default function PlayerScreen() {
     // scrub only starts once the pan has really moved sideways, such a gesture never touches dragRatio in the first place.
 
     const onScrub = (absoluteX, commit, src) => {
+        if (commit) scrubHoldRef.current = false;
         // Already committed this gesture (the safety timer, or the tap handler): a second commit leaves the bar alone
         // (it used to stop the bar at the touch spot until the next poll).
         if (commit && committedRef.current) { console.log('[SEEK-DEBUG] commit ignored: already committed this gesture'); if (pendingSeekRatioRef.current === null) setDragRatio(null); return; }
@@ -406,6 +411,7 @@ export default function PlayerScreen() {
         }
         lastTouchX.current = absoluteX;
         const ratio = touchToRatio(absoluteX);
+        scrubHoldRef.current = !commit;
         setDragRatio(ratio);
         stopAnim();
         animPct.setValue(ratio);
@@ -612,7 +618,8 @@ export default function PlayerScreen() {
         if (!realDragMovedRef.current) {
             const tx = Math.abs(e.nativeEvent.translationX || 0);
             const ty = Math.abs(e.nativeEvent.translationY || 0);
-            if (tx < 10 || ty >= tx) return;
+            // Natural scrubbing drifts up and down a little: anything up to about 55 degrees off horizontal still counts.
+            if (tx < 8 || ty >= tx * 1.5) return;
         }
         realDragMovedRef.current = true;
         // The safety timer may already have committed a seek while the finger rested on the bar (a hold). If the
@@ -624,7 +631,7 @@ export default function PlayerScreen() {
 
     const onProgressStateChange = useRef((e) => {
         const { state, absoluteX } = e.nativeEvent;
-        if (state === GHState.BEGAN && Date.now() - lastReleaseAtRef.current < 500) {
+        if (state === GHState.BEGAN && Date.now() - lastReleaseAtRef.current < 120) {
             console.log('[SEEK-DEBUG] a new touch right after a release is ignored');
             refusedGestureRef.current = true;
             return;
@@ -661,6 +668,7 @@ export default function PlayerScreen() {
                 return;
             }
             onScrubRef.current(absoluteX, true, 'end');
+            scrubHoldRef.current = false;
             holdDismissRef.current(false);
         }
     }).current;
@@ -1514,7 +1522,7 @@ export default function PlayerScreen() {
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [discHeld]);
     useEffect(() => {
-        if (dragRatio !== null) return; // scrubbing owns the value right now
+        if (dragRatio !== null || scrubHoldRef.current) return; // scrubbing owns the value right now
         if (discHeld || Date.now() < syncPausedUntil.current) return; // the disc is being scratched (or just let go)
         const trackChanged = lastSyncedTrackIdRef.current !== slotKey;
         // A reading for the other song (around a crossfade's song change) says
@@ -1682,8 +1690,10 @@ export default function PlayerScreen() {
         barFedRef.current = true;
         const aheadSec = (barPctNow() - pct) * (progress.duration || 0);
         const inGrace = Date.now() < barGraceUntil.current;
-        const tooFarAhead = aheadSec > (inGrace ? 1.5 : 1.2);
-        const tooFarBehind = -aheadSec > (inGrace ? 1.5 : 0.4);
+        // Tighter than before (1.2 s ahead / 0.4 s behind): the bar follows the sound more closely. A fresh restart
+        // is invisible at these sizes (a quarter second is well under a pixel of the bar).
+        const tooFarAhead = aheadSec > (inGrace ? 1.5 : 0.6);
+        const tooFarBehind = -aheadSec > (inGrace ? 1.5 : 0.3);
         // (the bar's running speed already follows playbackRate: see startRealTimeAnim)
         if (!animRunRef.current || tooFarAhead || tooFarBehind) {
             if (animRunRef.current) console.log(`[BAR] resync: bar was ${aheadSec.toFixed(1)}s ahead, poll says ${(progress.position || 0).toFixed(1)}s of ${(progress.duration || 0).toFixed(1)}s`);
@@ -1758,7 +1768,7 @@ export default function PlayerScreen() {
                 const nativePct = Math.max(0, Math.min(1, (p.position + lagSec) / p.duration));
                 const offSec = (barPctNow() - nativePct) * p.duration;
                 if (log) console.log(`[BAR] wake: engine says ${p.position.toFixed(2)}s, bar was ${offSec >= 0 ? '+' : ''}${offSec.toFixed(2)}s off`);
-                if (Math.abs(offSec) < 0.25 && animRunRef.current) return;
+                if (Math.abs(offSec) < 0.1 && animRunRef.current) return;
                 barGraceUntil.current = 0;
                 startAnimRef.current?.(nativePct, false, p.duration);
             }).catch(() => { });
@@ -2143,7 +2153,7 @@ export default function PlayerScreen() {
                                 onGestureEvent={onProgressGestureEvent}
                                 onHandlerStateChange={onProgressStateChange}
                                 activeOffsetX={[-6, 6]}
-                                failOffsetY={[-14, 14]}
+                                failOffsetY={[-26, 26]}
                                 simultaneousHandlers={tapRef}
                             >
                                 <View

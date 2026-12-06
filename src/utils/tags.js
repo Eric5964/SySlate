@@ -38,7 +38,8 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 // back with no tags at all, because only the first 1 MB was ever read; the
 // song then showed the artist/title guessed from its file name. They are read
 // properly now, and this bump makes already-scanned libraries redo it.
-const CACHE_KEY = 'song_tags_cache_v6';
+// v7: M4A track numbers ('trkn') are read now (used by the Track Number sort), so already-scanned libraries redo it.
+const CACHE_KEY = 'song_tags_cache_v7';
 const FRONT_PREFIX_BYTES = 1 * 1024 * 1024; // tags live at the front for every format handled here
 
 let cacheMapPromise = null;
@@ -365,6 +366,15 @@ function extractTagsFromIlst(bytes, ilst) {
     if (artists.length === 1) out.artist = artists[0];
     else if (artists.length > 1) out.artists = artists;
     const album = readIlstTextAtom(bytes, ilst, '\u00A9alb'); if (album) out.album = album;
+    // Track number: 'trkn' holds binary numbers, not text (2 bytes reserved, 2 bytes track, 2 bytes total).
+    const trkn = findAtom(bytes, ilst.dataStart, ilst.dataEnd, 'trkn');
+    if (trkn) {
+        const d = findAtom(bytes, trkn.dataStart, trkn.dataEnd, 'data');
+        if (d) {
+            const p = d.dataStart + 8;   // 4-byte type indicator + 4-byte locale
+            if (p + 4 <= d.dataEnd) { const n = (bytes[p + 2] << 8) | bytes[p + 3]; if (n > 0) out.track = String(n); }
+        }
+    }
     return Object.keys(out).length ? out : null;
 }
 function extractTagsFromMp4(bytes) {
@@ -575,7 +585,7 @@ async function readMp4TagsBySeeking(url) {
     const udta = await find(moov.dataStart, moov.dataEnd, 'udta'); if (!udta) return null;
     const meta = await find(udta.dataStart, udta.dataEnd, 'meta'); if (!meta) return null;
     const ilst = await find(meta.dataStart + 4, meta.dataEnd, 'ilst'); if (!ilst) return null;
-    const wanted = new Set(['\u00A9nam', '\u00A9ART', '\u00A9alb']);
+    const wanted = new Set(['\u00A9nam', '\u00A9ART', '\u00A9alb', 'trkn']);
     const parts = [];
     let total = 0;
     let p = ilst.dataStart;

@@ -27,7 +27,7 @@ import { COVER_SHADOW } from '../utils/shadow';
 import { pillPad, PILL_COVER, TOP_PAD, TOP_FADE, addedClearance, OVERLAY_HEADER, useMeasuredHeight } from '../utils/layout';
 import TopBarBack from '../components/TopBarFade';
 import ScreenBackground from '../components/ScreenBackground';
-import { titleKey, compareKeys } from '../utils/sortKey';
+import { titleKey, compareKeys, compareTrackNos } from '../utils/sortKey';
 import { ALL_SONGS_KEY, registerSortedOrder } from '../utils/sortedOrder';
 
 // Reuses the exact same 4 sorts as the playlist screen, for the same reason
@@ -38,6 +38,8 @@ const SORTS = [
     { id: 'alpha_r', label: 'Z–A' },
     { id: 'plays', label: 'Most Played' },
     { id: 'plays_r', label: 'Least Played' },
+    { id: 'track', label: 'Track 1–9' },
+    { id: 'track_r', label: 'Track 9–1' },
 ];
 
 const songKey = (item) => item.id;
@@ -171,6 +173,8 @@ export default function AllSongsScreen() {
             case 'alpha_r': songs.sort((a, b) => compareKeys(titleKeyMap.get(b.id), titleKeyMap.get(a.id))); break;
             case 'plays': songs.sort((a, b) => ((playCounts[b.id] ?? 0) - (playCounts[a.id] ?? 0)) || compareKeys(titleKeyMap.get(a.id), titleKeyMap.get(b.id))); break;
             case 'plays_r': songs.sort((a, b) => ((playCounts[a.id] ?? 0) - (playCounts[b.id] ?? 0)) || compareKeys(titleKeyMap.get(a.id), titleKeyMap.get(b.id))); break;
+            case 'track': songs.sort((a, b) => compareTrackNos(a, b, false) || compareKeys(titleKeyMap.get(a.id), titleKeyMap.get(b.id))); break;
+            case 'track_r': songs.sort((a, b) => compareTrackNos(a, b, true) || compareKeys(titleKeyMap.get(a.id), titleKeyMap.get(b.id))); break;
         }
         return songs;
     }, [dedupedSongs, sortId, playCounts, titleKeyMap]);

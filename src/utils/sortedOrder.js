@@ -1,5 +1,5 @@
 import { getPlaylistSort, getPlayCounts } from './storage';
-import { titleKey, compareKeys } from './sortKey';
+import { titleKey, compareKeys, compareTrackNos } from './sortKey';
 
 // The order each list screen is showing right now (its chosen sort), kept so playback can continue "straight down the
 // list" in that order when shuffle is turned off, instead of the playlist's raw order.
@@ -50,6 +50,8 @@ const sortSongs = (path, songs, sortId, counts) => {
         // (see PlaylistDetailScreen's stable sort).
         case 'plays': out.sort((a, b) => ((counts[b.id] ?? 0) - (counts[a.id] ?? 0)) || (all ? cmp(a, b) : 0)); break;
         case 'plays_r': out.sort((a, b) => ((counts[a.id] ?? 0) - (counts[b.id] ?? 0)) || (all ? cmp(a, b) : 0)); break;
+        case 'track': out.sort((a, b) => compareTrackNos(a, b, false) || cmp(a, b)); break;
+        case 'track_r': out.sort((a, b) => compareTrackNos(a, b, true) || cmp(a, b)); break;
         default: break;
     }
     return out;

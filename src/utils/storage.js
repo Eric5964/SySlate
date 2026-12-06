@@ -1861,7 +1861,7 @@ export const importAllSettings = async (jsonString) => {
     // AllSongsScreen.js / PlaylistDetailScreen.js). An imported sort that isn't
     // one of these would just read back as 'alpha' at the other end, so there's
     // nothing to gain by writing it through.
-    const SORT_IDS = new Set(['alpha', 'alpha_r', 'plays', 'plays_r']);
+    const SORT_IDS = new Set(['alpha', 'alpha_r', 'plays', 'plays_r', 'track', 'track_r']);
     // Plain string settings (enum-like ids, URIs) — no fixed enum list
     // enforced here (a future app version could legitimately add new
     // theme/cover-shape ids that this exact import code doesn't know about
