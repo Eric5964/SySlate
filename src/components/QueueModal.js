@@ -706,7 +706,17 @@ export default function QueueModal({ visible, onClose }) {
         // how far the list has scrolled, plus how far the cell itself has moved
         // since the pick-up (rows removed or added above it).
         const ty = d.dy + (scrollY.current - d.scroll0) + (d.cell0 - startL.y);
-        dragY.setValue(ty);
+        // The row is DRAWN inside the visible list: dragging to the very top or bottom edge (to scroll) used to push it
+        // out past the list, where it was cut off and looked as if it had disappeared. Where it lands (the slot below)
+        // still follows the finger, only the drawing is kept in view.
+        let drawY = ty;
+        if (viewH.current > 0) {
+            const hRow = startL.height || ROW_HEIGHT;
+            const vis = startL.y + ty - scrollY.current;
+            const clamped = Math.max(0, Math.min(Math.max(0, viewH.current - hRow), vis));
+            drawY = ty + (clamped - vis);
+        }
+        dragY.setValue(drawY);
         // Where the dragged row's own CENTRE is now, in list (content)
         // coordinates (not the finger: the grab point is preserved).
         const h = startL.height || ROW_HEIGHT;

@@ -98,12 +98,15 @@ function isNeutralColor(hex) {
 // picture and read as solid strips. The mask is one gradient layer: transparent at both edges, opaque in the
 // middle (only its alpha counts, so the picture and the text behind show through as they are). It is static, so
 // scrolling only moves the text underneath it.
-const LYRICS_FADE_PX = 80;
-const SMOOTH = [0, 0.156, 0.5, 0.844, 1];   // smoothstep at 0, 1/4, 1/2, 3/4, 1
+// The fade is long (160 px, at most 40% of the box at each edge) and its curve is a smootherstep sampled at 13 points, so the
+// text eases out over a wide area with no visible start or end of the fade.
+const LYRICS_FADE_PX = 160;
+const FADE_STEPS = 12;
+const SMOOTH = Array.from({ length: FADE_STEPS + 1 }, (_, i) => { const t = i / FADE_STEPS; return t * t * t * (t * (6 * t - 15) + 10); });
 function LyricsFadeMask({ height }) {
-    const f = Math.min(LYRICS_FADE_PX, Math.max(12, height * 0.3)) / height;   // the fade's share of the box
-    const colors = [...SMOOTH, ...[...SMOOTH].reverse()].map(a => `rgba(0, 0, 0, ${a})`);
-    const locations = [...SMOOTH.map((_, i) => f * (i / 4)), ...SMOOTH.map((_, i) => 1 - f + f * (i / 4))];
+    const f = Math.min(LYRICS_FADE_PX, Math.max(12, height * 0.4)) / height;   // the fade's share of the box
+    const colors = [...SMOOTH, ...[...SMOOTH].reverse()].map(a => `rgba(0, 0, 0, ${a.toFixed(4)})`);
+    const locations = [...SMOOTH.map((_, i) => f * (i / FADE_STEPS)), ...SMOOTH.map((_, i) => 1 - f + f * (i / FADE_STEPS))];
     return <LinearGradient colors={colors} locations={locations} style={{ flex: 1 }} />;
 }
 
