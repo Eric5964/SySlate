@@ -339,7 +339,28 @@ const writeBackup = (patch) => {
     backupQueue = backupQueue.then(async () => {
         try {
             let existing = {};
-            try { existing = JSON.parse(await FileSystem.readAsStringAsync(BACKUP_PATH)); } catch { }
+            // If the file exists but cannot be read, do NOT replace it with only this patch: that would silently drop
+            // every other setting the backup still holds. Keep the old file (AsyncStorage still has this value) and try
+            // again on the next write, so a transient read failure is never a permanent loss of the other keys.
+            let hasFile = false;
+            try { const info = await FileSystem.getInfoAsync(BACKUP_PATH); hasFile = !!info?.exists; } catch { }
+            if (hasFile) {
+                let text = null;
+                try { text = await FileSystem.readAsStringAsync(BACKUP_PATH); } catch { return; }   // unreadable right now: leave it alone
+                try {
+                    existing = JSON.parse(text);
+                } catch {
+                    // The bytes are readable but not valid JSON, so the backup is already unusable. Keep a copy of the bad
+                    // file (nothing is thrown away) and start a fresh one, otherwise every later setting would be skipped
+                    // forever because this file can never be read.
+                    try {
+                        await FileSystem.deleteAsync(BACKUP_PATH + '.corrupt', { idempotent: true });
+                        await FileSystem.moveAsync({ from: BACKUP_PATH, to: BACKUP_PATH + '.corrupt' });
+                    } catch { return; }
+                    existing = {};
+                }
+                if (!existing || typeof existing !== 'object' || Array.isArray(existing)) existing = {};
+            }
             await FileSystem.writeAsStringAsync(BACKUP_PATH, JSON.stringify({ ...existing, ...patch }));
         } catch { }
     });

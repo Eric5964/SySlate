@@ -3,6 +3,7 @@ import {
     View, Text, ScrollView, TouchableOpacity, Pressable, StyleSheet, StatusBar, Image, Alert, Dimensions, Animated, PanResponder, Easing, AppState,
 } from 'react-native';
 import * as ImagePicker from 'expo-image-picker';
+import { pickImage } from '../utils/pickImage';
 import { useNavigation, useFocusEffect, useScrollToTop } from '@react-navigation/native';
 import { LibraryContext } from '../context/LibraryContext';
 import { useTheme } from '../context/ThemeContext';
@@ -604,12 +605,7 @@ export default function PlaylistsScreen() {
     }, []);
 
     const changeCover = async (item) => {
-        const perm = await ImagePicker.requestMediaLibraryPermissionsAsync();
-        if (!perm.granted) {
-            Alert.alert('Permission needed', 'Allow Photos access in Settings to set a playlist cover.');
-            return;
-        }
-        const result = await ImagePicker.launchImageLibraryAsync({
+        const result = await pickImage('Allow Photos access in Settings to set a playlist cover.', {
             mediaTypes: ImagePicker.MediaTypeOptions.Images,
             allowsEditing: true,
             aspect: [1, 1],

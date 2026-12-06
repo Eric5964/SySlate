@@ -754,18 +754,32 @@ export default function SettingsScreen() {
                 });
                 if (!got) return;
                 if (got.inside) { Alert.alert('Already in the app', 'That folder is inside the app\'s own storage, so it is already your library. Choose the folder that holds the music you want to bring in.'); return; }
+                const head = `${got.copied} song${got.copied === 1 ? '' : 's'} added or updated${got.failed ? `, ${got.failed} could not be copied` : ''}.`;
+                // If part of the source folder could not be read, `kept` is incomplete and songs that really are still in the folder
+                // would look missing. The copy part is safe to keep, but the removal offer must not run from that scan.
+                if (got.incomplete) {
+                    Alert.alert('Folder could not be fully read', `${head}\n\nPart of that folder could not be read, so nothing was removed. Make sure the folder is fully available (for iCloud, every file downloaded), then run Sync Folder again.`);
+                    return;
+                }
                 if (!(got.kept?.length)) { Alert.alert('Nothing to sync', 'No songs were found in that folder, so nothing was removed.'); return; }
                 const plan = await planMirror(got.kept);
                 const n = plan.toRemove.length;
-                const head = `${got.copied} song${got.copied === 1 ? '' : 's'} added or updated${got.failed ? `, ${got.failed} could not be copied` : ''}.`;
                 if (!n) { Alert.alert('Sync finished', `${head} Nothing needed removing.`); return; }
                 const most = plan.librarySongs > 0 && n / plan.librarySongs >= 0.5;
                 const where = plan.playlistsRemoved.length
                     ? `${plan.playlistsRemoved.length} whole playlist${plan.playlistsRemoved.length === 1 ? '' : 's'}${plan.playlistsTrimmed ? ` and songs from ${plan.playlistsTrimmed} more` : ''}`
                     : `songs from ${plan.playlistsTrimmed} playlist${plan.playlistsTrimmed === 1 ? '' : 's'}`;
+                const names = plan.playlistsRemovedNames || [];
+                const namesLine = names.length
+                    ? `\n\nWhole playlist${names.length === 1 ? '' : 's'}: ${names.slice(0, 4).join(', ')}${names.length > 4 ? ', ...' : ''}.`
+                    : '';
+                const sample = plan.sampleRemoved || [];
+                const sampleLine = sample.length
+                    ? `\n\nExamples: ${sample.join(', ')}${n > sample.length ? ', ...' : ''}.`
+                    : '';
                 Alert.alert(
                     'Remove songs that are not in the folder?',
-                    `${head}\n\n${n} song${n === 1 ? ' is' : 's are'} in the app but not in the folder you chose (${where}).${most ? '\n\nThat is most of your library. Make sure this is the right folder.' : ''}\n\nTheir play counts, covers and playlist order are kept, and come back if the song or folder comes back. The song playing now finishes first.`,
+                    `${head}\n\n${n} song${n === 1 ? ' is' : 's are'} in the app but not in the folder you chose (${where}).${namesLine}${sampleLine}${most ? '\n\nThat is most of your library. Make sure this is the right folder.' : ''}\n\nTheir play counts, covers and playlist order are kept, and come back if the song or folder comes back. The song playing now finishes first.`,
                     [
                         { text: 'Keep them', style: 'cancel' },
                         { text: `Remove ${n}`, style: 'destructive', onPress: () => removeStep(plan, got) },

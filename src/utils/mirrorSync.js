@@ -9,6 +9,9 @@ import { scanLibrary } from './files';
 //     title + artist (songs) and by folder name (playlists), so they come back if the same song or folder comes back.
 //   - The song that is playing is never deleted under the listener: its file is kept until playback moves on.
 const nfc = (x) => (x && x.normalize) ? x.normalize('NFC') : x;
+// Compared without regard to letter case: iOS storage is case-insensitive, so "Rap/Song.flac" and "rap/song.flac" are the same file,
+// and a difference in case must never make a song look as if it is missing from the folder.
+const cmpKey = (x) => nfc(x).toLowerCase();
 const EXTRA_EXT = new Set(['lrc', 'jpg', 'jpeg', 'png', 'webp']);
 const extOf = (n) => { const i = (n || '').lastIndexOf('.'); return i >= 0 ? n.slice(i + 1).toLowerCase() : ''; };
 const stemOf = (n) => { const i = (n || '').lastIndexOf('.'); return i > 0 ? n.slice(0, i) : n; };
@@ -88,25 +91,33 @@ const removeEmptyPlaylists = async (names) => {
 // kept: the list the native copy returned (paths under Documents of everything in the chosen folder).
 export async function planMirror(kept) {
     const base = FileSystem.documentDirectory;
-    const keptSet = new Set((kept || []).map(nfc));
-    const keptPlaylists = new Set((kept || []).map(k => nfc(k).split('/')[0]));
+    const keptSet = new Set((kept || []).map(cmpKey));
+    const keptPlaylists = new Set((kept || []).map(k => cmpKey(k).split('/')[0]));
     const lib = await scanLibrary();
     const songs = lib?.allSongs || [];
-    const toRemove = [];   // { id, rel }
+    const toRemove = [];   // { id, rel, title }
     const perPlaylist = {};
+    const groupNames = {};   // lowercased first segment -> its real spelling, for the confirmation message
     let inPlaylists = 0;
     for (const sg of songs) {
         const rel = (typeof sg.id === 'string' && sg.id.startsWith(base)) ? sg.id.slice(base.length) : null;
         if (!rel || !rel.includes('/')) continue;     // a song lying loose in Documents is never touched
         inPlaylists++;
-        const key = nfc(rel);
-        perPlaylist[key.split('/')[0]] = (perPlaylist[key.split('/')[0]] || 0) + 1;
-        if (!keptSet.has(key)) toRemove.push({ id: sg.id, rel });
+        const key = cmpKey(rel);
+        const group = key.split('/')[0];
+        if (!(group in groupNames)) groupNames[group] = rel.split('/')[0];
+        perPlaylist[group] = (perPlaylist[group] || 0) + 1;
+        if (!keptSet.has(key)) toRemove.push({ id: sg.id, rel, title: sg.ourTitle || sg.title || rel.split('/').pop() });
     }
     const removedPerPlaylist = {};
-    for (const t of toRemove) { const g = nfc(t.rel).split('/')[0]; removedPerPlaylist[g] = (removedPerPlaylist[g] || 0) + 1; }
+    for (const t of toRemove) { const g = cmpKey(t.rel).split('/')[0]; removedPerPlaylist[g] = (removedPerPlaylist[g] || 0) + 1; }
     const playlistsRemoved = Object.keys(removedPerPlaylist).filter(g => removedPerPlaylist[g] === perPlaylist[g] && !keptPlaylists.has(g));
-    return { toRemove, playlistsRemoved, playlistsTrimmed: Object.keys(removedPerPlaylist).length - playlistsRemoved.length, librarySongs: inPlaylists };
+    // Names and a few titles for the confirmation, so a wrong folder (or a
+    // source folder that only half copied) is visible before anything is
+    // removed, not only after.
+    const playlistsRemovedNames = playlistsRemoved.map(g => groupNames[g] || g);
+    const sampleRemoved = toRemove.slice(0, 4).map(t => t.title).filter(Boolean);
+    return { toRemove, playlistsRemoved, playlistsRemovedNames, playlistsTrimmed: Object.keys(removedPerPlaylist).length - playlistsRemoved.length, librarySongs: inPlaylists, sampleRemoved };
 }
 
 // Removes the planned songs. hooks.dropFromPlayback(ids) takes them out of the play queue and returns the id of the song

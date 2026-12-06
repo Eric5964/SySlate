@@ -2339,7 +2339,7 @@ class AudioEngine: RCTEventEmitter {
         return live
     }
 
-    private func loadAndScheduleCurrentTrack(startAtSeconds: Double = 0, autoPlay: Bool, announceChange: Bool = true) {
+    private func loadAndScheduleCurrentTrack(startAtSeconds: Double = 0, autoPlay: Bool, announceChange: Bool = true, skipDirection: Int = 1) {
         playBlockedAfterReplace = false   // a song is being loaded: Play works again
         abortScratch()   // a song change during a scratch ends the scratch (no two songs at once)
         guard let idx = currentIndex, idx >= 0, idx < queue.count else {
@@ -2404,13 +2404,18 @@ class AudioEngine: RCTEventEmitter {
                     self.loadPendingToken = nil
                     NSLog("AudioEngine: failed to load track \(track.url): \(error)")
                     // A file that cannot be opened (deleted, damaged, not downloaded) used to stop the whole
-                    // queue dead. While playing, move on to the next song instead; after 5 failures in a
-                    // row (or at the end of the queue) it stops as before so it can never spin.
+                    // queue dead. While playing, move on in the direction that was requested instead; after 5
+                    // failures in a row (or at the end of the queue) it stops as before so it can never spin.
+                    // Previous matters here too: a song removed by Sync Folder can still be in the played part
+                    // of the queue, and advancing forward made Previous look like it did nothing.
                     self.consecutiveLoadFailures += 1
-                    let hasNext = (self.currentIndex ?? -1) + 1 < self.queue.count || self.repeatMode == .queue
-                    if autoPlay, hasNext, self.consecutiveLoadFailures <= min(5, max(1, self.queue.count)) {
-                        self.debugLog("[LOAD] could not open \(track.url.lastPathComponent) (\(error.localizedDescription)): skipping to the next song")
-                        self.advance(direction: 1, wrap: self.repeatMode == .queue, autoPlay: true, isManualSkip: false)
+                    let idxNow = self.currentIndex ?? -1
+                    let canMove = skipDirection < 0
+                        ? (idxNow > 0 || self.repeatMode == .queue)
+                        : (idxNow + 1 < self.queue.count || self.repeatMode == .queue)
+                    if autoPlay, canMove, self.consecutiveLoadFailures <= min(5, max(1, self.queue.count)) {
+                        self.debugLog("[LOAD] could not open \(track.url.lastPathComponent) (\(error.localizedDescription)): skipping to the \(skipDirection < 0 ? "previous" : "next") song")
+                        self.advance(direction: skipDirection, wrap: self.repeatMode == .queue, autoPlay: true, isManualSkip: false)
                         return
                     }
                     self.consecutiveLoadFailures = 0
@@ -3022,12 +3027,12 @@ class AudioEngine: RCTEventEmitter {
         if !suppressCrossfade, crossfadeEnabled, crossfadeDuration > 0.05, incomingLongEnough, autoPlay, (direction == 1 || direction == -1), !isCrossfading, state == .playing {
             currentIndex = newIndex
             crossfadeSelfLoop = false
-            startCrossfade(toIndex: newIndex, duration: crossfadeDuration, why: "advance()")
+            startCrossfade(toIndex: newIndex, duration: crossfadeDuration, why: "advance()", skipDirection: direction)
             return
         }
 
         currentIndex = newIndex
-        loadAndScheduleCurrentTrack(autoPlay: autoPlay)
+        loadAndScheduleCurrentTrack(autoPlay: autoPlay, skipDirection: direction)
     }
 
     // MARK: - Crossfade
@@ -3056,7 +3061,7 @@ class AudioEngine: RCTEventEmitter {
         return live
     }
 
-    private func startCrossfade(toIndex idx: Int, duration: Double, why: String = "") {
+    private func startCrossfade(toIndex idx: Int, duration: Double, why: String = "", skipDirection: Int = 1) {
         // The length of the song fading OUT (currentIndex already points at the incoming one, so the queue cannot say).
         let fromDuration = currentDurationSeconds()
         debugLog("[XFADE] starting (\(why)): position=\(String(format: "%.2f", currentPositionSeconds()))s of \(String(format: "%.2f", fromDuration))s, duration=\(String(format: "%.2f", duration))s, to index \(idx)")
@@ -3191,8 +3196,10 @@ class AudioEngine: RCTEventEmitter {
                     // Falls back to a plain load so playback doesn't just
                     // silently stop because specifically the crossfade
                     // path failed (missing file, unreadable format, etc).
+                    // The same direction is carried over, so a missing
+                    // Previous target is skipped backward, not forward.
                     guard token == self.playbackToken else { return }
-                    self.loadAndScheduleCurrentTrack(autoPlay: true)
+                    self.loadAndScheduleCurrentTrack(autoPlay: true, skipDirection: skipDirection)
                 }
             }
         }
@@ -5585,12 +5592,15 @@ class AudioEngine: RCTEventEmitter {
             let docsReal = docs.resolvingSymlinksInPath().standardizedFileURL.path
             let rootReal = root.resolvingSymlinksInPath().standardizedFileURL.path
             if rootReal == docsReal || rootReal.hasPrefix(docsReal + "/") {
-                resolve(["playlists": [String](), "copied": 0, "skipped": 0, "failed": 0, "added": [String](), "kept": [String](), "inside": true])
+                resolve(["playlists": [String](), "copied": 0, "skipped": 0, "failed": 0, "added": [String](), "kept": [String](), "inside": true, "incomplete": false])
                 return
             }
             let audio: Set<String> = ["flac", "mp3", "m4a", "wav", "aiff", "aac", "alac", "opus", "ogg", "mp4", "wma", "ape", "caf", "m4b"]
             let extras: Set<String> = ["lrc", "jpg", "jpeg", "png", "webp"]
             var copied = 0, skipped = 0, failed = 0
+            // A file or folder that could not be read while listing the source. If this is set, `kept` is incomplete, so JS must
+            // not offer to remove app songs based on it (a song that is still in the folder would look missing).
+            var incomplete = false
             var touched = Set<String>()
             var added: [String] = []   // audio files copied in, as paths under Documents (the app then replaces older copies of the same song)
             var reserved = Set<String>()   // destination paths already taken by a copy in progress
@@ -5601,6 +5611,28 @@ class AudioEngine: RCTEventEmitter {
             func locked(_ body: () -> Void) { lock.lock(); body(); lock.unlock() }
             // Folder names the app's library scan ignores: a playlist with one of these names would be invisible.
             let hiddenNames: Set<String> = ["Application Support", "Caches", "Cookies", "Preferences", "Saved Application State", "SystemData", "tmp", "Library"]
+            // iCloud keeps a file that is not downloaded as a hidden placeholder: "." + real name + ".icloud".
+            // .skipsHiddenFiles used to drop those silently, so the scan looked complete and Sync Folder offered the app
+            // copy of the song for removal even though the real song was still in the folder. A placeholder cannot be
+            // copied (the bytes are not on the device), but it means the scan must not be used for removals.
+            func placeholderRealName(_ name: String) -> String? {
+                let prefix = "."
+                let suffix = ".icloud"
+                guard name.hasPrefix(prefix), name.hasSuffix(suffix), name.count > prefix.count + suffix.count else { return nil }
+                let inner = String(name.dropFirst(prefix.count).dropLast(suffix.count))
+                return inner.isEmpty ? nil : inner
+            }
+            func notePlaceholder(_ name: String) {
+                guard let real = placeholderRealName(name) else { return }
+                let ext = (real as NSString).pathExtension.lowercased()
+                if audio.contains(ext) || extras.contains(ext) { locked { incomplete = true } }
+            }
+            // Ordinary hidden files are skipped by name, which is what .skipsHiddenFiles did. This method's own
+            // ".sync_<uuid>" temporary copies are ignored as well.
+            func isHiddenName(_ name: String) -> Bool {
+                if name.hasPrefix(".") && !name.hasPrefix(".sync_") { notePlaceholder(name) }
+                return name.hasPrefix(".")
+            }
 
             func coordinatedCopy(_ src: URL, _ dst: URL) -> Bool {
                 var ok = false
@@ -5618,9 +5650,14 @@ class AudioEngine: RCTEventEmitter {
             func copyOne(_ src: URL, playlist rawPlaylist: String, rel: String) {
                 let playlist = hiddenNames.contains(rawPlaylist) ? rawPlaylist + " (imported)" : rawPlaylist
                 let ext = src.pathExtension.lowercased()
+                func docsRel(_ u: URL) -> String? {
+                    let docsPath = docs.standardizedFileURL.path
+                    let p = u.standardizedFileURL.path
+                    return p.hasPrefix(docsPath + "/") ? String(p.dropFirst(docsPath.count + 1)) : nil
+                }
                 guard audio.contains(ext) || extras.contains(ext) else { if !ext.isEmpty { locked { skipped += 1 } }; return }
                 var dst = docs.appendingPathComponent(playlist, isDirectory: true).appendingPathComponent(rel)
-                do { try fm.createDirectory(at: dst.deletingLastPathComponent(), withIntermediateDirectories: true, attributes: nil) } catch { locked { failed += 1 }; return }
+                do { try fm.createDirectory(at: dst.deletingLastPathComponent(), withIntermediateDirectories: true, attributes: nil) } catch { locked { failed += 1; if let r = docsRel(dst) { kept.append(r) } }; return }
                 let srcSize = fileSize(src)
                 var skipThis = false
                 var failThis = false
@@ -5647,13 +5684,8 @@ class AudioEngine: RCTEventEmitter {
                     }
                     if !skipThis && !failThis { reserved.insert(dst.path) }
                 }
-                func docsRel(_ u: URL) -> String? {
-                    let docsPath = docs.standardizedFileURL.path
-                    let p = u.standardizedFileURL.path
-                    return p.hasPrefix(docsPath + "/") ? String(p.dropFirst(docsPath.count + 1)) : nil
-                }
                 if skipThis { locked { skipped += 1; if let r = docsRel(dst) { kept.append(r) } }; return }
-                if failThis { locked { failed += 1 }; return }
+                if failThis { locked { failed += 1; if let r = docsRel(dst) { kept.append(r) } }; return }
                 var ok = false
                 if replaceInPlace {
                     // Copied under a hidden name first, so a copy that fails half way never damages the song that is there.
@@ -5674,30 +5706,64 @@ class AudioEngine: RCTEventEmitter {
                         }
                         if let r = docsRel(dst) { kept.append(r) }
                         touched.insert(playlist)
-                    } else { failed += 1 }
+                    } else {
+                        failed += 1
+                        // A file that could not be copied is still in the chosen folder: sync must not treat the copy already in the app as missing.
+                        if let r = docsRel(dst) { kept.append(r) }
+                    }
                 }
             }
             var jobs: [(URL, String, String)] = []   // (file, playlist, path inside the playlist)
             func walk(_ dir: URL, playlist: String) {
-                guard let en = fm.enumerator(at: dir, includingPropertiesForKeys: [.isDirectoryKey], options: [.skipsHiddenFiles]) else { return }
+                // Hidden entries are NOT skipped by the enumerator: iCloud placeholders are hidden, and dropping them
+                // before they can be seen is exactly what made the scan look complete. They are handled by name below.
+                guard let en = fm.enumerator(at: dir, includingPropertiesForKeys: [.isDirectoryKey], options: [], errorHandler: { _, _ in
+                    // Keep going (other files can still copy), but remember that this scan is not complete.
+                    locked { incomplete = true }
+                    return true
+                }) else {
+                    locked { incomplete = true }
+                    return
+                }
                 let base = dir.standardizedFileURL.path
                 for case let url as URL in en {
-                    let isDir = (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false
+                    let isDir: Bool
+                    do { isDir = try url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory ?? false }
+                    catch { locked { incomplete = true }; continue }
+                    let name = url.lastPathComponent
+                    if isHiddenName(name) {
+                        if isDir { en.skipDescendants() }   // a hidden folder's contents are left out, as before
+                        continue
+                    }
                     if isDir { continue }
                     let full = url.standardizedFileURL.path
                     let rel = full.hasPrefix(base + "/") ? String(full.dropFirst(base.count + 1)) : url.lastPathComponent
+                    // Safety net in case an enumerator ever reports a file from a hidden folder anyway.
+                    if rel.split(separator: "/").contains(where: { $0.hasPrefix(".") }) { continue }
                     jobs.append((url, playlist, rel))
                 }
             }
 
-            let children = (try? fm.contentsOfDirectory(at: root, includingPropertiesForKeys: [.isDirectoryKey], options: [.skipsHiddenFiles])) ?? []
+            let children: [URL]
+            do {
+                // Not .skipsHiddenFiles: see walk() above. Hidden entries are filtered by name so iCloud placeholders
+                // can still be recognised.
+                children = try fm.contentsOfDirectory(at: root, includingPropertiesForKeys: [.isDirectoryKey], options: [])
+            } catch {
+                locked { failed += 1; incomplete = true }
+                children = []
+            }
             for child in children {
-                let isDir = (try? child.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false
+                let isDir: Bool
+                do { isDir = try child.resourceValues(forKeys: [.isDirectoryKey]).isDirectory ?? false }
+                catch { locked { incomplete = true }; continue }
+                let name = child.lastPathComponent
+                if isHiddenName(name) { continue }
                 if isDir {
-                    walk(child, playlist: child.lastPathComponent)
+                    walk(child, playlist: name)
                 } else {
                     // Songs loose in the chosen folder go into a playlist named after that folder.
-                    jobs.append((child, root.lastPathComponent, child.lastPathComponent))
+                    jobs.append((child, root.lastPathComponent, name))
                 }
             }
             let group = DispatchGroup()
@@ -5714,7 +5780,7 @@ class AudioEngine: RCTEventEmitter {
             }
             group.wait()
             added.sort()
-            resolve(["playlists": Array(touched).sorted(), "copied": copied, "skipped": skipped, "failed": failed, "added": added, "kept": kept])
+            resolve(["playlists": Array(touched).sorted(), "copied": copied, "skipped": skipped, "failed": failed, "added": added, "kept": kept, "incomplete": incomplete])
         }
     }
 
