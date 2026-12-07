@@ -1,5 +1,5 @@
 import React, { useEffect, useState, useRef, useCallback, useMemo, startTransition } from 'react';
-import { View, Text, TouchableOpacity, StyleSheet, Dimensions, Animated, Easing, AppState } from 'react-native';
+import { View, Text, TouchableOpacity, StyleSheet, Animated, Easing, AppState, useWindowDimensions } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { playerArtUri } from '../utils/embeddedArt';
 import { getProgressSeed } from '../utils/progressSeed';
@@ -31,12 +31,11 @@ import { getPlayCounts, peekPlayCount, playCountKey, playCountKeyN, subscribePla
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { TOP_PAD } from '../utils/layout';
 
-const { width, height: WIN_H } = Dimensions.get('window');
-// Phones: the cover fills the width (as always). Tablets: COVER would be taller than the room above the
-// controls, so the cover is limited by the screen height, and the info / progress / buttons stay a readable width.
-const COVER = width >= 600 ? Math.round(Math.min(width - 56, WIN_H * 0.42, 560)) : width - 56;
 const CONTENT_MAX = 640;
-const CONTENT_W = Math.min(width, CONTENT_MAX);
+// Widths of the five Player buttons added together (sideBtn 62, skipBtn 70,
+// playBtn 84, skipBtn 70, sideBtn 62). Used only to keep the landscape row
+// on-screen on narrow phones; the buttons themselves never change size.
+const CONTROLS_W = 62 + 70 + 84 + 70 + 62;
 
 // The elapsed time. The player is only asked for its position every half
 // second, so the seconds used to run up to half a second behind the lock
@@ -118,6 +117,33 @@ export default function PlayerScreen() {
     const { playlist } = route.params ?? {};
     const { theme, base } = useTheme();
     const insets = useSafeAreaInsets();
+    const { width: winW, height: winH } = useWindowDimensions();
+    // The portrait width of this device, whatever the current orientation is.
+    // Using the short side means the cover stays exactly the same size when
+    // the Player turns sideways (372 on a 14 Plus), as requested — only the
+    // arrangement changes, never any element's size.
+    const PORTRAIT_W = Math.min(winW, winH);
+    const isLandscape = winW > winH;
+    // Phones: the cover fills the width (as always). Tablets: COVER would be taller than the room above the
+    // controls, so the cover is limited by the screen height, and the info / progress / buttons stay a readable width.
+    const COVER = PORTRAIT_W >= 600 ? Math.round(Math.min(PORTRAIT_W - 56, Math.max(winW, winH) * 0.42, 560)) : PORTRAIT_W - 56;
+    const CONTENT_W = Math.min(PORTRAIT_W, CONTENT_MAX);
+    // Landscape row geometry. The cover keeps its portrait size and is
+    // vertically centred in the area above the bottom inset; the right
+    // column starts one 24 pt gap after it, inside the side safe areas.
+    const landscapeCoverTop = Math.max(insets.top, Math.round((winH - insets.bottom - COVER) / 2));
+    const rightColumnLeft = insets.left + COVER + 24;
+    // The five fixed-size buttons need 348 pt. Wide phones have room after
+    // the 24 pt gap; on the narrowest landscape screens the row slides left
+    // towards the cover's edge instead of pushing the last button off the
+    // right of the screen.
+    const landscapeControlsLeft = isLandscape
+        ? Math.max(insets.left + COVER, Math.min(rightColumnLeft, winW - insets.right - 12 - CONTROLS_W))
+        : rightColumnLeft;
+    // The behind-controls visualizer starts at the cover's vertical middle and
+    // runs to the bottom, but only across the right column so it never paints
+    // over the cover.
+    const landscapeVizTop = Math.round(landscapeCoverTop + COVER / 2);
     const lyricNeutral = isNeutralColor(theme.accent);
     const lyricActiveColor = lyricNeutral ? base.text : theme.accent;
     const lyricIdleColor = lyricNeutral ? base.textFaint : base.textDim;
@@ -1130,6 +1156,41 @@ export default function PlayerScreen() {
         measureDiscArea();
         applyDismissZone();
     }, [showingDisc, djDisc, measureDiscArea, applyDismissZone]);
+    // Rotating mid-song changes where the progress bar sits and where the
+    // controls row is. Re-measure both once the new layout has settled, so
+    // scrubbing and the swipe-down zone keep using live coordinates.
+    useEffect(() => {
+        const t = setTimeout(() => {
+            measureProgress();
+            controlsRef.current?.measureInWindow((x, y) => { if (y > 0) { controlsYRef.current = y; applyDismissZone(); } });
+            measureDiscArea();
+        }, 120);
+        return () => clearTimeout(t);
+    }, [winW, winH]);
+    // The Player is the only screen that may be landscape. Put the app back
+    // to portrait only AFTER the dismiss animation has finished; doing it
+    // first made the closing sheet turn upright midway down. The timer after
+    // beforeRemove is a fallback for when transitionEnd does not arrive, and
+    // unmount is the safety net.
+    useEffect(() => {
+        let closingTimer = null;
+        const resetPortrait = () => { AudioEngine.setPlayerOrientation('portrait').catch(() => { }); };
+        const unBeforeRemove = navigation.addListener('beforeRemove', () => {
+            if (closingTimer) clearTimeout(closingTimer);
+            closingTimer = setTimeout(resetPortrait, 500);
+        });
+        const unTransitionEnd = navigation.addListener('transitionEnd', (e) => {
+            if (!e?.data?.closing) return;
+            if (closingTimer) clearTimeout(closingTimer);
+            resetPortrait();
+        });
+        return () => {
+            unBeforeRemove();
+            unTransitionEnd();
+            if (closingTimer) clearTimeout(closingTimer);
+            resetPortrait();
+        };
+    }, [navigation]);
     useEffect(() => { if (showingLyrics && showingDisc) setShowingDisc(false); }, [showingLyrics, showingDisc]);
     const hasLyricsView = !!lyricsData;
     // The disc only exists when the DJ Disc setting is on.
@@ -1273,6 +1334,10 @@ export default function PlayerScreen() {
         layoutBumpPending.current = true;
         requestAnimationFrame(() => { layoutBumpPending.current = false; setLyricsLayoutVersion(v => v + 1); });
     };
+    // The lyrics box keeps the cover's exact size, but its native rows are
+    // recreated when the portrait/landscape tree changes; re-place the active
+    // line at the new positions instead of waiting for the next line change.
+    useEffect(() => { setLyricsLayoutVersion(v => v + 1); }, [winW, winH]);
     // Manual scroll support: dragging the lyrics view pauses auto-sync;
     // after `lyricsResyncSec` idle seconds (Settings → Lyrics), it resumes
     // and snaps back to the currently-playing line.
@@ -1852,10 +1917,18 @@ export default function PlayerScreen() {
 
     // The top edge is TOP_PAD, the same as the other screens' bars. It used the phone's status bar height + 6, which sat a few points lower on some phones.
     return (
-        <ScreenBackground ownImage style={[s.container, { paddingTop: TOP_PAD }]} viewProps={{ onTouchEndCapture: releaseHoldOnLift, onTouchCancelCapture: releaseHoldOnLift }}>
+        <ScreenBackground ownImage style={[s.container, { paddingTop: isLandscape ? 0 : TOP_PAD }]} viewProps={{ onTouchEndCapture: releaseHoldOnLift, onTouchCancelCapture: releaseHoldOnLift }}>
+            {/* Landscape visualizer: behind everything, only over the right
+                column, from the cover's middle down. Portrait keeps its own
+                copy inside `middle` below. */}
+            {isLandscape && playerVizBehind && !performanceMode ? (
+                <View pointerEvents="none" style={{ position: 'absolute', left: rightColumnLeft, right: insets.right, top: landscapeVizTop, bottom: 0 }}>
+                    <SongVisualizer color={theme.accent} mode="pill" radius={0} />
+                </View>
+            ) : null}
             <GradientCap color={theme.accent} height={68} style={{ borderBottomLeftRadius: 16, borderBottomRightRadius: 16, opacity: 0.5 }} />
 
-            <View style={s.topBar}>
+            <View style={[s.topBar, isLandscape ? { position: 'absolute', top: insets.top + 2, left: rightColumnLeft, right: insets.right, zIndex: 20, paddingHorizontal: 0, marginBottom: 0 } : null]}>
                 {/* no empty slot when the arrow is off, so the title centers between the left edge and the icons.
                     (Keep comments on their own line: text after a } on the same line becomes a stray string in the View and crashes.) */}
                 {playerBtns.back
@@ -1891,10 +1964,11 @@ export default function PlayerScreen() {
             {/* Art, then info+progress kept close together, then controls —
                 evenly spaced across whatever room is left so nothing bunches
                 up on a taller screen, instead of one big empty gap. */}
-            <View style={s.middle}>
+            <View style={[s.middle, isLandscape ? { justifyContent: 'space-between' } : null]}>
                 {/* The visualizer behind the controls: from halfway between the bottom of the cover and the top of
-                    the title, across the whole screen, down to the bottom. Drawn first, so everything else sits on it. */}
-                {playerVizBehind && !performanceMode && vizTop != null ? (
+                    the title, across the whole screen, down to the bottom. Drawn first, so everything else sits on it.
+                    Landscape has its own copy above (right column only, so it never covers the cover). */}
+                {!isLandscape && playerVizBehind && !performanceMode && vizTop != null ? (
                     <View pointerEvents="none" style={{ position: 'absolute', left: 0, right: 0, top: vizTop, bottom: 0 }}>
                         <SongVisualizer color={theme.accent} mode="pill" radius={0} />
                     </View>
@@ -1907,7 +1981,7 @@ export default function PlayerScreen() {
                      read as a raised card of art), which looked wrong for
                      plain text. Lyrics use the screen's own background
                      instead, no shadow. */}
-                <View style={[s.artWrap, { paddingTop: 20 }]} onLayout={(e) => { vizLay.current.artBottom = e.nativeEvent.layout.y + e.nativeEvent.layout.height; recomputeVizTop(); }}>
+                <View style={[s.artWrap, { paddingTop: isLandscape ? 0 : 20 }, isLandscape ? { position: 'absolute', left: insets.left, top: landscapeCoverTop, width: COVER } : null]} onLayout={(e) => { vizLay.current.artBottom = e.nativeEvent.layout.y + e.nativeEvent.layout.height; recomputeVizTop(); }}>
                     <View style={{ width: COVER, height: COVER }}>
                         <Animated.View style={[StyleSheet.absoluteFill, { opacity: coverFade }]} pointerEvents={showingDisc || showingLyrics ? 'none' : 'auto'}>
                         <View style={{ flex: 1 }}>
@@ -1938,14 +2012,14 @@ export default function PlayerScreen() {
                             // own base style already has the correct shadowColor
                             // ('#000'), same idea as the lyrics text using a dark
                             // shadow for legibility, not an accent-colored one.
-                            <Animated.View style={coverShadow ? [s.coverShadowWrap, { borderRadius: squircle(COVER, coverShape) }, ] : null}>
+                            <Animated.View style={coverShadow ? [s.coverShadowWrap, { width: COVER, height: COVER, borderRadius: squircle(COVER, coverShape) }, ] : null}>
                                 {/* Card-style outline, like the playlist cards: a band of card color
                                     behind the cover, same thickness all the way round. */}
                                 {playerOutline && (
                                     <View pointerEvents="none" style={[{ position: 'absolute', top: -3, left: -3, right: -3, bottom: -3, backgroundColor: base.surface, borderRadius: cardRadius(COVER, 3, coverShape) }]} />
                                 )}
                                 <Animated.View
-                                    style={[s.art, { backgroundColor: base.surface, shadowColor: theme.accent, borderRadius: squircle(COVER, coverShape) }, ]}
+                                    style={[s.art, { width: COVER, height: COVER, backgroundColor: base.surface, shadowColor: theme.accent, borderRadius: squircle(COVER, coverShape) }, ]}
                                     pointerEvents={showingLyrics ? 'none' : 'auto'}
                                 >
                                     {artwork
@@ -2095,7 +2169,7 @@ export default function PlayerScreen() {
                      lyrics loads, visibly shifting the title down (or up)
                      depending on whether this song happens to have an .lrc
                      file. The slot's height is fixed regardless. */}
-                <View onLayout={(e) => { vizLay.current.wrapY = e.nativeEvent.layout.y; recomputeVizTop(); }}>
+                <View style={isLandscape ? { paddingTop: insets.top + 48, paddingLeft: rightColumnLeft, paddingRight: insets.right } : null} onLayout={(e) => { vizLay.current.wrapY = e.nativeEvent.layout.y; recomputeVizTop(); }}>
                     {/* Real cause of the toggle looking untouched by the
                          earlier margin tweak: it was a SEPARATE sibling of
                          trackInfoGroup, both direct children of `middle`,
@@ -2108,7 +2182,7 @@ export default function PlayerScreen() {
                          single flex item as the title, so the only thing
                          controlling their distance is the marginBottom set
                          here directly — no more competing flex gap. */}
-                    <View style={[s.trackInfoGroup, { marginTop: 16 }]} onLayout={(e) => { vizLay.current.groupY = e.nativeEvent.layout.y; recomputeVizTop(); }}>
+                    <View style={[s.trackInfoGroup, { marginTop: isLandscape ? 0 : 16 }]} onLayout={(e) => { vizLay.current.groupY = e.nativeEvent.layout.y; recomputeVizTop(); }}>
                     <View style={[s.lyricsToggleSlot, { marginBottom: 14 }, titleLines > 1 ? { transform: [{ translateY: -titleLineH }] } : null]}>
                         {(hasLyricsView || djDisc) && (
                             <TouchableOpacity {...HOLD} onPress={cycleView} style={s.lyricsToggleBtn}>
@@ -2118,7 +2192,7 @@ export default function PlayerScreen() {
                             </TouchableOpacity>
                         )}
                     </View>
-                    <View style={s.info} onLayout={(e) => { vizLay.current.infoY = e.nativeEvent.layout.y; recomputeVizTop(); }}>
+                    <View style={[s.info, isLandscape ? { maxWidth: '100%' } : null]} onLayout={(e) => { vizLay.current.infoY = e.nativeEvent.layout.y; recomputeVizTop(); }}>
                         <View style={{ flex: 1 }}>
                             {/* The slot is always ONE line tall (the invisible sizer
                                 text), so the group's height never changes. The real
@@ -2146,7 +2220,7 @@ export default function PlayerScreen() {
                         )}
                     </View>
 
-                    <View style={s.progressSection}>
+                    <View style={[s.progressSection, isLandscape ? { maxWidth: '100%' } : null]}>
                         <TapGestureHandler ref={tapRef} onHandlerStateChange={onTapStateChange} maxDist={12} simultaneousHandlers={panRef}>
                             <PanGestureHandler
                                 ref={panRef}
@@ -2183,7 +2257,9 @@ export default function PlayerScreen() {
 
                 <View
                     ref={controlsRef}
-                    style={[s.controls, { paddingBottom: insets.bottom + 10 }]}
+                    style={[s.controls, isLandscape
+                        ? { maxWidth: '100%', alignSelf: 'stretch', paddingLeft: landscapeControlsLeft, paddingRight: insets.right + 12, paddingBottom: insets.bottom + 8 }
+                        : { paddingBottom: insets.bottom + 10 }]}
                     onLayout={() => {
                         // Shrinks the swipe-to-dismiss zone (App.js sets
                         // gestureResponseDistance to the full screen height,
@@ -2275,7 +2351,7 @@ const s = StyleSheet.create({
     topLabel: { fontSize: 15, fontWeight: '500', flex: 1, textAlign: 'center' },
     middle: { flex: 1, justifyContent: 'space-evenly' },
     artWrap: { alignItems: 'center' },
-    art: { width: COVER, height: COVER, backgroundColor: '#0f0f0f', justifyContent: 'center', alignItems: 'center', overflow: 'hidden', shadowOffset: { width: 0, height: 4 }, shadowOpacity: 0.18, shadowRadius: 8 },
+    art: { backgroundColor: '#0f0f0f', justifyContent: 'center', alignItems: 'center', overflow: 'hidden', shadowOffset: { width: 0, height: 4 }, shadowOpacity: 0.18, shadowRadius: 8 },
     // shadowOffset/Opacity/Radius above on `art` itself are dead weight —
     // `overflow:'hidden'` on that same view clips its own shadow on iOS, so
     // it was never actually visible. This is the real, visible one, one
@@ -2286,7 +2362,7 @@ const s = StyleSheet.create({
     // than anything else on this screen. Scaled down to roughly match the
     // lyrics' own textShadowRadius:4 glow instead of standing out as its
     // own much bigger effect.
-    coverShadowWrap: { width: COVER, height: COVER, shadowColor: '#000', shadowOffset: { width: 0, height: 2 }, shadowOpacity: 0.38, shadowRadius: 3.5, elevation: 4 },
+    coverShadowWrap: { shadowColor: '#000', shadowOffset: { width: 0, height: 2 }, shadowOpacity: 0.38, shadowRadius: 3.5, elevation: 4 },
     artImg: { width: '100%', height: '100%' },
     artNote: { fontSize: 80 },
     // Small text button matching the sort-label style used elsewhere

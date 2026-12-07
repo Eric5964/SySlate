@@ -26,7 +26,7 @@ export default function MiniPlayer({ withTabBar = true }) {
     const navigation = useNavigation();
     const { currentTrack, playbackRate } = usePlayback();
     const { theme, base } = useTheme();
-    const { coverShape, showSongCovers, artistSeparator, artistDisplayJoin, miniPlayerShadow, vizMode, performanceMode, crossfadeEnabled, crossfadeDuration, crossfadeDurationEndOfTrack } = usePreferences();
+    const { coverShape, showSongCovers, artistSeparator, artistDisplayJoin, miniPlayerShadow, vizMode, performanceMode, crossfadeEnabled, crossfadeDuration, crossfadeDurationEndOfTrack, playerRotation } = usePreferences();
     const showViz = vizMode !== 'off' && !performanceMode;   // same setting and rules as the song lists
     const playbackState = usePlaybackState();
     const isPlaying = playbackState.state === State.Playing;
@@ -196,7 +196,15 @@ export default function MiniPlayer({ withTabBar = true }) {
     const title = currentTrack.ourTitle ?? currentTrack.title ?? '';
     const artwork = listArtUri(currentTrack.artwork);
 
-    const openPlayer = () => navigation.navigate('Player', {});
+    // The Player is the only screen allowed to turn sideways. Ask native to
+    // do it (and wait for the rotation to finish) before navigating, but only
+    // when the setting is Auto; Portrait only goes straight through.
+    const openPlayer = async () => {
+        if (playerRotation === 'auto') {
+            try { await AudioEngine.setPlayerOrientation('player'); } catch (e) { }
+        }
+        navigation.navigate('Player', {});
+    };
     return (
         <>
         {/* The 6 px gap between the pill and the tab bar used to belong to

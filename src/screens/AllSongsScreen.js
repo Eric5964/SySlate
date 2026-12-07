@@ -245,9 +245,11 @@ export default function AllSongsScreen() {
                 Title on the left where the back arrow would be. */}
             {/* Title row + search/sort together: with a transparent top bar this
                 whole block floats over the list (which scrolls behind it). */}
-            <View style={[{ zIndex: 5 }, !topBarColor && OVERLAY_HEADER]} pointerEvents={topBarColor ? 'auto' : 'box-none'} onLayout={onHdrLayout}>
-            <View style={s.topRow}>
+            <View style={[{ zIndex: 5 }, !topBarColor && OVERLAY_HEADER, s.headerBlock]} pointerEvents={topBarColor ? 'auto' : 'box-none'} onLayout={onHdrLayout}>
+                {/* First child of the whole block, so the solid back and its bottom fade cover the
+                    title row, the search row and the sort chips together. */}
                 {topBarColor && <TopBarBack color={base.surface} />}
+            <View style={s.topRow}>
                 <Text style={[s.title, { color: base.text, flex: 1, marginLeft: 16 }]}>All Songs</Text>
                 <View style={{ flexDirection: 'row', marginRight: -3 }}>
                     {ui.as_eq !== false && (
@@ -406,9 +408,13 @@ const SongRow = React.memo(function SongRow({ assigning, checked, onToggle, eqNa
 
 const s = StyleSheet.create({
     container: { flex: 1 },
+    // One block: title row, search row and the sort chips. TOP_FADE is applied once at the bottom of
+    // the whole block (headerBlock), so the fade sits below the search row, or below the chips when
+    // they are open, instead of between the title and the search row.
+    headerBlock: { paddingBottom: TOP_FADE },
     // minHeight keeps the bar and title where they are when every button is switched off.
-    topRow: { flexDirection: 'row', alignItems: 'center', paddingTop: TOP_PAD, paddingHorizontal: 8, paddingBottom: 8 + TOP_FADE, zIndex: 5, minHeight: TOP_PAD + 40 + 8 + TOP_FADE },
-    searchBlock: { paddingHorizontal: 16, paddingBottom: 10 },
+    topRow: { flexDirection: 'row', alignItems: 'center', paddingTop: TOP_PAD, paddingHorizontal: 8, paddingBottom: 4, zIndex: 5, minHeight: TOP_PAD + 40 + 4 },
+    searchBlock: { paddingHorizontal: 16 },
     // Was 'flex-end' — with paddingTop:60 identical to Playlists' own
     // header, this was the actual cause of "All Songs title sits lower
     // than Playlists" — flex-end bottom-aligns the title against the
@@ -417,7 +423,7 @@ const s = StyleSheet.create({
     title: { color: '#e5e5e5', fontSize: 28, fontWeight: '700' },
     sortBtn: { paddingHorizontal: 12, paddingVertical: 8 },
     sortBtnText: { fontSize: 13, fontWeight: '600' },
-    sortRow: { flexDirection: 'row', flexWrap: 'wrap', paddingTop: 10, gap: 8 },
+    sortRow: { flexDirection: 'row', flexWrap: 'wrap', paddingTop: 6, gap: 8 },
     sortChip: { paddingHorizontal: 14, paddingVertical: 8, borderRadius: 20, backgroundColor: '#1a1a1a' },
     sortChipText: { color: '#888', fontSize: 13, fontWeight: '600' },
     searchRow: { flexDirection: 'row', alignItems: 'center', gap: 6 },

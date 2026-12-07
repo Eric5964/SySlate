@@ -1,5 +1,5 @@
 import React, { useRef, useState, useEffect } from 'react';
-import { View, Animated, StyleSheet, Dimensions, Modal, PanResponder } from 'react-native';
+import { View, Animated, StyleSheet, Dimensions, Modal, PanResponder, useWindowDimensions } from 'react-native';
 import { PanGestureHandler, State } from 'react-native-gesture-handler';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useTheme } from '../context/ThemeContext';
@@ -9,6 +9,7 @@ const { height: SCREEN_H } = Dimensions.get('window');
 // One shared height for every half-screen pop-up in the app (Queue, EQ,
 // New EQ Preset, Import Settings, the playlist long-press menu) so they all
 // feel like the same component family.
+export const SHEET_MAX_FRACTION = 0.8;
 export const SHEET_HEIGHT = Math.round(SCREEN_H * (2 / 3));
 
 // Swipe-down-to-close lives ONLY on the small handle strip at the top, not
@@ -43,18 +44,38 @@ export function useSheetGuard() {
     return { guard, contentDragging };
 }
 
-// Sheets whose list pads itself (`selfPadded`) use this as the list's bottom padding: the sheet is laid out full
-// screen and slid down while normal, so the last rows need that much room to be scrollable into view.
-export const sheetBottomPad = (normalHeight = SHEET_HEIGHT) => Math.max(0, SCREEN_H - normalHeight);
+// Sheets whose list pads itself (`selfPadded`) use this as the list's bottom padding: the sheet is laid out
+// full height in portrait (or at up to 80% of the window in landscape) and slid down while normal, so the last
+// rows need the hidden part as extra room to be scrollable into view. Reads the live window size at call time so
+// a sheet opened after rotating has the right padding.
+export const sheetBottomPad = (normalHeight) => {
+    const { width, height: h } = Dimensions.get('window');
+    const nh = normalHeight != null ? normalHeight : Math.round(h * (2 / 3));
+    // The 80% cap only exists in landscape; portrait keeps the old full-window math.
+    const laidOutHeight = width > h ? Math.round(h * SHEET_MAX_FRACTION) : h;
+    return Math.max(0, laidOutHeight - nh);
+};
 
 // selfPadded: the content is NOT squeezed above the visible edge by a padding wrapper. Its list fills the whole
 // sheet and pads its own end (sheetBottomPad), so while the sheet is dragged up the rows below the normal edge are
 // already there instead of appearing only when the finger lifts.
-export default function BottomSheet({ visible, onClose, header, children, height: normalHeight = SHEET_HEIGHT, expandable = false, footer = null, guard = null, selfPadded = false }) {
+export default function BottomSheet({ visible, onClose, header, children, height: normalHeightProp, expandable = false, footer = null, guard = null, selfPadded = false }) {
     const { base } = useTheme();
     const insets = useSafeAreaInsets();
-    const height = expandable ? SCREEN_H : normalHeight;            // laid-out height
-    const collapsedOffset = expandable ? Math.max(0, SCREEN_H - normalHeight) : 0;
+    const { width: winW, height: winH } = useWindowDimensions();
+    const isLandscape = winW > winH;
+    const normalHeight = normalHeightProp != null ? normalHeightProp : Math.round(winH * (2 / 3));
+    // Landscape only: cap the sheet at 80% of the shorter screen so it fits
+    // instead of running off the top. Portrait keeps the exact old height.
+    const maxHeight = Math.round(winH * SHEET_MAX_FRACTION);
+    const height = isLandscape
+        ? Math.min(expandable ? winH : normalHeight, maxHeight)     // laid-out height
+        : (expandable ? winH : normalHeight);
+    const collapsedOffset = expandable ? Math.max(0, height - normalHeight) : 0;
+    // Keep the sheet a readable column on a wide screen instead of stretching
+    // it edge to edge; the backdrop still covers the whole screen.
+    const sheetWidth = Math.min(winW, 560);
+    const sheetLeft = Math.max(0, Math.round((winW - sheetWidth) / 2));
     const backdropOpacity = useRef(new Animated.Value(0)).current;
     const translateY = useRef(new Animated.Value(height)).current;
     const expandNative = useRef(new Animated.Value(collapsedOffset)).current;   // transform
@@ -112,6 +133,15 @@ export default function BottomSheet({ visible, onClose, header, children, height
         }
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [visible]);
+
+    // A rotation while the sheet is open changes its height and resting
+    // offset. Put the sheet back on the new resting place instead of leaving
+    // it floating at the old screen's coordinates.
+    useEffect(() => {
+        if (!mounted || !visible || expandedRef.current) return;
+        expandNative.setValue(collapsedOffset);
+        contentPad.setValue(collapsedOffset);
+    }, [collapsedOffset, height, mounted, visible]);
 
     // One release routine for the handle and for a drag that started on the content. dy: pixels moved (down is
     // positive), vy: pixels per second.
@@ -175,7 +205,13 @@ export default function BottomSheet({ visible, onClose, header, children, height
     if (!mounted) return null;
 
     return (
-        <Modal visible transparent animationType="none" onRequestClose={onClose}>
+        <Modal
+            visible
+            transparent
+            animationType="none"
+            onRequestClose={onClose}
+            supportedOrientations={['portrait', 'landscape', 'landscape-left', 'landscape-right']}
+        >
             <Animated.View
                 style={[s.overlay, { opacity: backdropOpacity }]}
                 onStartShouldSetResponder={() => true}
@@ -186,7 +222,7 @@ export default function BottomSheet({ visible, onClose, header, children, height
                     if (dx < 10 && dy < 10) onClose();
                 }}
             />
-            <Animated.View style={[s.sheet, { height, paddingBottom: footer ? 0 : 34, backgroundColor: base.surface, transform: [{ translateY: sheetY }] }]}>
+            <Animated.View style={[s.sheet, { left: sheetLeft, width: sheetWidth, height, paddingBottom: footer ? 0 : 34, backgroundColor: base.surface, transform: [{ translateY: sheetY }] }]}>
                 <Animated.View style={{ paddingTop: topPad }}>
                     <PanGestureHandler
                         onGestureEvent={onHandleGestureEvent}
@@ -211,7 +247,7 @@ export default function BottomSheet({ visible, onClose, header, children, height
                 // sheet is dragged or expanded and only fades as the sheet leaves (or arrives).
                 <Animated.View
                     onLayout={(e) => setFooterH(e.nativeEvent.layout.height)}
-                    style={[s.footer, { backgroundColor: base.surface, borderTopColor: base.border, paddingBottom: Math.max(insets.bottom, 12) + 6, opacity: footerOpacity }]}
+                    style={[s.footer, { left: sheetLeft, width: sheetWidth, backgroundColor: base.surface, borderTopColor: base.border, paddingBottom: Math.max(insets.bottom, 12) + 6, opacity: footerOpacity }]}
                 >
                     {footer}
                 </Animated.View>
@@ -222,9 +258,9 @@ export default function BottomSheet({ visible, onClose, header, children, height
 
 const s = StyleSheet.create({
     overlay: { ...StyleSheet.absoluteFillObject, backgroundColor: 'rgba(0,0,0,0.65)' },
-    sheet: { position: 'absolute', left: 0, right: 0, bottom: 0, backgroundColor: '#0f0f0f', borderTopLeftRadius: 24, borderTopRightRadius: 24, paddingBottom: 34, overflow: 'hidden' },
+    sheet: { position: 'absolute', bottom: 0, backgroundColor: '#0f0f0f', borderTopLeftRadius: 24, borderTopRightRadius: 24, paddingBottom: 34, overflow: 'hidden' },
     handleZone: { width: '100%', alignItems: 'center', paddingTop: 12, paddingBottom: 14, gap: 8 },
     headerZone: { width: '100%', alignItems: 'flex-start' },
-    footer: { position: 'absolute', left: 0, right: 0, bottom: 0, paddingHorizontal: 20, paddingTop: 10, borderTopWidth: StyleSheet.hairlineWidth },
+    footer: { position: 'absolute', bottom: 0, paddingHorizontal: 20, paddingTop: 10, borderTopWidth: StyleSheet.hairlineWidth },
     handleBar: { width: 36, height: 4, borderRadius: 2, backgroundColor: '#333' },
 });

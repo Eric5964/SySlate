@@ -1,6 +1,6 @@
 import 'react-native-gesture-handler';
 import React, { useEffect, useState, useCallback, useMemo, useRef } from 'react';
-import { View, Text, Dimensions, Image, AppState, Animated, Alert, TouchableOpacity } from 'react-native';
+import { View, Text, Dimensions, Image, AppState, Animated, Alert, TouchableOpacity, useWindowDimensions } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { autoBackupIfDue, listAutoBackups, restoreAutoBackup } from './utils/storage';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
@@ -317,6 +317,7 @@ function BusyOverlay({ info, onSkip }) {
 }
 
 function AppInner() {
+    const { height: winH } = useWindowDimensions();
     const [library, setLibrary] = useState({ playlists: [], allSongs: [], scanPath: '', scanError: null, covers: {} });
     const [playerReady, setPlayerReady] = useState(false);
     // Loading card: `warm` = reading song info after a scan (shown only if it takes a moment),
@@ -657,7 +658,7 @@ function AppInner() {
                                     ...TransitionPresets.ModalSlideFromBottomIOS,
                                     ...(liteMotion.on ? { cardStyleInterpolator: playerSlideLite } : {}),
                                     gestureEnabled: true,
-                                    gestureResponseDistance: Dimensions.get('window').height,
+                                    gestureResponseDistance: winH,
                                     // A quick downward flick closes the Player from a short drag.
                                     gestureVelocityImpact: BACK_GESTURE_VELOCITY_IMPACT,
                                     // Round 47 added a custom `timing`-based

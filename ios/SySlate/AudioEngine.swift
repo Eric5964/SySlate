@@ -325,7 +325,11 @@ class AudioEngine: RCTEventEmitter {
     // see loadAndScheduleCurrentTrack's comment on the bug this fixes.
     private var currentTrailingCutSeconds: Double = 0
     private var currentTailRampSeconds: Double = 0   // the part of the end that is eased out (see scheduleTrimmedSegment)
+    // Mirrors the current file's FileAnalysis.tailIsNaturalFade. When true the end fade must not
+    // stack another volume ramp on top of the song's own fade (see fireEndFade).
+    private var currentTailIsNaturalFade: Bool = false
     private var crossfadeIncomingTailRampSeconds: Double = 0
+    private var crossfadeIncomingTailIsNaturalFade: Bool = false
     // Real bug found here — this is THE reason Match Volume Between Songs
     // doesn't actually work: gainCorrection (the per-track loudness
     // correction from analyzeFile) was only ever a local variable, applied
@@ -1803,6 +1807,10 @@ class AudioEngine: RCTEventEmitter {
         // reading of the song. The gain is worked out from this at play time, so it can take the current EQ and the
         // hearing curve into account. nil in entries saved before this existed (they are measured again when needed).
         let bands: [Float]?
+        // True when the song's own ending is already a fade (the last 1.5 s of audible audio is much
+        // quieter than the song's typical level). Optional so entries saved before this existed still
+        // decode; nil is treated as false.
+        let tailIsNaturalFade: Bool?
         // What is actually played. The cut points are pulled back by the edge ramp so that the ramp sits inside the quiet
         // stretch just before the first sound and just after the last sound: the music itself stays at full level and the
         // audio no longer starts or stops with a hard cut.
@@ -1814,14 +1822,13 @@ class AudioEngine: RCTEventEmitter {
     static let trimEdgeRampSeconds: Double = 0.1
     private static let analysisLock = NSLock()
     private static var analysisCache: [String: FileAnalysis] = {
-        // V2 — bumped so every device abandons whatever it cached under the
+        // V5 — bumped so every device abandons whatever it cached under the
         // old key instead of trusting stale results computed before the
-        // over-trimming clamp fix right above analyzeFile's trailing scan.
-        // Same file, same size, but a materially different (and wrong, for
-        // whichever files hit that bug) trailingCutSeconds — file size
-        // alone as a cache key can't tell the two apart, so the only safe
-        // option is to stop reading the old entries at all.
-        guard let data = UserDefaults.standard.data(forKey: "SySlateFileAnalysisCacheV4"),
+        // finer, more conservative trailing scan and the natural-tail flag.
+        // Same file, same size, but a materially different trailingCutSeconds —
+        // file size alone as a cache key can't tell the two apart, so the
+        // only safe option is to stop reading the old entries at all.
+        guard let data = UserDefaults.standard.data(forKey: "SySlateFileAnalysisCacheV5"),
               let decoded = try? JSONDecoder().decode([String: FileAnalysis].self, from: data) else { return [:] }
         return decoded
     }()
@@ -1835,7 +1842,7 @@ class AudioEngine: RCTEventEmitter {
         AudioEngine.analysisLock.unlock()
         DispatchQueue.global(qos: .utility).async {
             guard let data = try? JSONEncoder().encode(snapshot) else { return }
-            UserDefaults.standard.set(data, forKey: "SySlateFileAnalysisCacheV4")
+            UserDefaults.standard.set(data, forKey: "SySlateFileAnalysisCacheV5")
         }
     }
     // MARK: - Match Volume: hearing-weighted loudness
@@ -2124,6 +2131,10 @@ class AudioEngine: RCTEventEmitter {
         let totalFrames = file.length
         let chunkFrames: AVAudioFrameCount = 4096
         let silenceThreshold: Float = 0.006 // roughly -44 dBFS
+        // The trailing scan is deliberately more sensitive and finer than the leading one: a quiet
+        // reverb tail or a slow decay should count as sound, not be cut as silence.
+        let trailingSilenceThreshold: Float = 0.002 // roughly -54 dBFS
+        let trailingChunkFrames: AVAudioFrameCount = 2048
         let channels = Int(format.channelCount)
 
         func rms(atFrame frame: AVAudioFramePosition, chunkFrames: AVAudioFrameCount = 4096) -> Float? {
@@ -2146,6 +2157,32 @@ class AudioEngine: RCTEventEmitter {
             return sqrtf(sumSquares / Float(count))
         }
 
+        func rmsRange(_ startFrame: AVAudioFramePosition, _ endFrame: AVAudioFramePosition) -> Float? {
+            guard endFrame > startFrame, channels > 0 else { return nil }
+            let window: AVAudioFrameCount = 2048
+            var p = startFrame
+            var sumSquares = 0.0
+            var totalCount = 0
+            while p < endFrame {
+                let want = AVAudioFrameCount(min(AVAudioFramePosition(window), endFrame - p))
+                guard want > 0, let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: want) else { break }
+                file.framePosition = p
+                guard (try? file.read(into: buffer, frameCount: want)) != nil,
+                      buffer.frameLength > 0, let data = buffer.floatChannelData else { break }
+                for ch in 0..<channels {
+                    let ptr = data[ch]
+                    for i in 0..<Int(buffer.frameLength) {
+                        let s = ptr[i]
+                        sumSquares += Double(s * s)
+                    }
+                }
+                totalCount += Int(buffer.frameLength) * channels
+                p += AVAudioFramePosition(buffer.frameLength)
+            }
+            guard totalCount > 0 else { return nil }
+            return Float(sqrt(sumSquares / Double(totalCount)))
+        }
+
         var leadInFrames: AVAudioFramePosition = 0
         var trailingCutFrames: AVAudioFramePosition = 0
         if silenceTrimEnabled, totalFrames > 0 {
@@ -2161,11 +2198,15 @@ class AudioEngine: RCTEventEmitter {
             pos = totalFrames
             trailingCutFrames = totalFrames - trailCap
             while pos > trailCap {
-                let chunkStart = max(0, pos - AVAudioFramePosition(chunkFrames))
-                guard let r = rms(atFrame: chunkStart) else { break }
-                if r > silenceThreshold { trailingCutFrames = totalFrames - pos; break }
+                let chunkStart = max(0, pos - AVAudioFramePosition(trailingChunkFrames))
+                guard let r = rms(atFrame: chunkStart, chunkFrames: trailingChunkFrames) else { break }
+                if r > trailingSilenceThreshold { trailingCutFrames = totalFrames - pos; break }
                 pos = chunkStart
             }
+            // Keep a small safety pad beyond the last sound found. Quiet reverb tails and decays
+            // must survive, so do not cut exactly at the last frame above the threshold.
+            let trailingPadFrames = AVAudioFramePosition(sampleRate * 0.4)
+            trailingCutFrames = max(0, trailingCutFrames - trailingPadFrames)
             // Real bug found here (direct feedback: progress bar "just
             // didn't work at all... may have worked on some songs" — plus
             // "songs sometimes cut off early... make sure it works
@@ -2203,6 +2244,32 @@ class AudioEngine: RCTEventEmitter {
                 let scale = Double(maxCombinedCut) / Double(totalCut)
                 leadInFrames = AVAudioFramePosition(Double(leadInFrames) * scale)
                 trailingCutFrames = AVAudioFramePosition(Double(trailingCutFrames) * scale)
+            }
+        }
+
+        // Does the song already fade out by itself? Compare the last 1.5 s of the audible region
+        // (after the trailing cut) with the song's typical level. Only meaningful while trim is on.
+        var tailNaturalFade: Bool?
+        if silenceTrimEnabled, totalFrames > 0 {
+            let audibleEnd = max(0, totalFrames - trailingCutFrames)
+            let audibleStart = min(audibleEnd, max(0, leadInFrames))
+            if audibleEnd - audibleStart > AVAudioFramePosition(sampleRate * 0.2) {
+                let tailStart = max(audibleStart, audibleEnd - AVAudioFramePosition(sampleRate * 1.5))
+                let tailRms = rmsRange(tailStart, audibleEnd)
+                var levels: [Float] = []
+                let sampleCount = 16
+                let span = audibleEnd - audibleStart
+                for i in 0..<sampleCount {
+                    let framePos = audibleStart + AVAudioFramePosition(Double(span) * (Double(i) + 0.5) / Double(sampleCount))
+                    if let r = rms(atFrame: framePos), r > 0.002 { levels.append(r) }   // ignore near-silent windows
+                }
+                if let tr = tailRms, !levels.isEmpty {
+                    let sorted = levels.sorted()
+                    let med = sorted.count % 2 == 1
+                        ? sorted[sorted.count / 2]
+                        : (sorted[sorted.count / 2 - 1] + sorted[sorted.count / 2]) / 2
+                    tailNaturalFade = med > 0 && tr < med * 0.35
+                }
             }
         }
 
@@ -2280,7 +2347,8 @@ class AudioEngine: RCTEventEmitter {
             gainCorrection: gain,
             hasTrim: wantTrim || (cached?.hasTrim ?? false),
             hasNorm: wantNorm || (cached?.hasNorm ?? false),
-            bands: normBands
+            bands: normBands,
+            tailIsNaturalFade: tailNaturalFade
         )
         AudioEngine.analysisLock.lock()
         AudioEngine.analysisCache[path] = result
@@ -2454,6 +2522,7 @@ class AudioEngine: RCTEventEmitter {
             var trailingCutSeconds: Double = 0
             var headRampSeconds: Double = 0
             var tailRampSeconds: Double = 0
+            var tailIsNaturalFade = false
             var gainCorrection: Float = 1.0
             var usedLoudnessBands: [Float]? = nil
             // Now computed by the caller, off the main thread, before this
@@ -2472,6 +2541,7 @@ class AudioEngine: RCTEventEmitter {
                     if startAtSeconds < fileSeconds - analysis.trailingCutSeconds - 0.25 {
                         trailingCutSeconds = analysis.playTrailingCut
                         tailRampSeconds = analysis.tailRampSeconds
+                        tailIsNaturalFade = analysis.tailIsNaturalFade ?? false
                     }
                 }
                 if betweenTrackNormEnabled {
@@ -2485,6 +2555,7 @@ class AudioEngine: RCTEventEmitter {
             frozenPositionSeconds = nil // new segment: its origin is the truth
             currentTrailingCutSeconds = trailingCutSeconds
             currentTailRampSeconds = tailRampSeconds
+            currentTailIsNaturalFade = silenceTrimEnabled && tailIsNaturalFade
             // Stored so setVolume() keeps applying this correction on every
             // subsequent call, not just the activeNode.volume line below —
             // see currentGainCorrection's declaration for the full bug this
@@ -2609,7 +2680,7 @@ class AudioEngine: RCTEventEmitter {
     // outgoing track is still actually playing when advance() runs for a
     // skip — this gives natural completion that same real head start).
     // The next song's analysis (silence trim, match volume) used to run only when that song was loaded,
-    // 0.3 to 2 s of work for a file not seen before (every file after the V4 cache bump). A crossfade
+    // 0.3 to 2 s of work for a file not seen before (every file after the V5 cache bump). A crossfade
     // then started that much late and the outgoing song ran out partway down its fade; a plain skip or
     // natural advance started late. Measuring it ahead, while the current song plays, avoids both.
     private var prewarmedPaths = Set<String>()
@@ -2637,7 +2708,13 @@ class AudioEngine: RCTEventEmitter {
     // is told with EndFadeStarted so it can ramp the next song in.
     private var endFadeSeconds: Double = 0
     private var endFadeTimer: Timer?
-    private let endFadeMargin: TimeInterval = 0.3
+    private var endFadeArmedAt: Date?
+    // Output latency instead of a fixed 0.3 s: the fade should reach zero about at the audible end,
+    // not 0.3 s of silence before it. Kept within 0.05...0.2 s.
+    private var endFadeMargin: TimeInterval {
+        let latency = AVAudioSession.sharedInstance().outputLatency
+        return min(0.2, max(0.05, latency.isFinite ? latency : 0.05))
+    }
     // True while the end-of-song fade-out ramp is running, with the level it started from. A seek back out of the
     // fade must cancel it and restore that level: the ramp used to carry on to silence under the new position (the song
     // faded out in the middle), and the seek's cut landed on a half-faded node (a click).
@@ -2667,16 +2744,20 @@ class AudioEngine: RCTEventEmitter {
     private func scheduleEndFade() {
         endFadeTimer?.invalidate()
         endFadeTimer = nil
+        endFadeArmedAt = nil
         guard endFadeSeconds > 0.05, !isCrossfading, !scratchActive,
               let idx = currentIndex, idx >= 0, idx < queue.count else { return }
         if crossfadeEnabled && crossfadeDurationEndOfTrackSeconds > 0.05 { return }   // the crossfade owns this transition
         let remaining = endFadeRemainingWall()
         guard remaining > 0.5 else { return }
-        let d = min(endFadeSeconds, remaining - endFadeMargin)
+        let margin = endFadeMargin
+        let d = min(endFadeSeconds, remaining - margin)
         guard d >= 0.2 else { return }
-        let fireIn = max(0.02, remaining - endFadeMargin - d)
+        let fireIn = max(0.02, remaining - margin - d)
         let token = playbackToken
-        debugLog(String(format: "[FADE] end fade armed: starts in %.2fs, lasts %.2fs (dur=%.2fs pos=%.2fs segOff=%.2fs trailingCut=%.2fs token=\(token))", fireIn, d, currentDurationSeconds(), currentPositionSeconds(), segmentStartOffsetSeconds, currentTrailingCutSeconds))
+        let fileSeconds = currentFile.map { Double($0.length) / currentFileSampleRate } ?? 0
+        debugLog(String(format: "[FADE] end fade armed: starts in %.2fs, lasts %.2fs (file=%.2fs dur=%.2fs pos=%.2fs segOff=%.2fs trailingCut=%.2fs naturalTail=%@ token=\(token))", fireIn, d, fileSeconds, currentDurationSeconds(), currentPositionSeconds(), segmentStartOffsetSeconds, currentTrailingCutSeconds, currentTailIsNaturalFade ? "true" : "false"))
+        endFadeArmedAt = Date().addingTimeInterval(fireIn)
         let timer = Timer.scheduledTimer(withTimeInterval: fireIn, repeats: false) { [weak self] _ in
             self?.fireEndFade(token: token)
         }
@@ -2686,14 +2767,28 @@ class AudioEngine: RCTEventEmitter {
 
     private func fireEndFade(token: UInt64) {
         endFadeTimer = nil
+        let armedAt = endFadeArmedAt
+        endFadeArmedAt = nil
         guard state == .playing, !isCrossfading, !scratchActive, token == playbackToken else { return }
         let remaining = endFadeRemainingWall()
+        let margin = endFadeMargin
         // Paused, resumed or sought since it was armed: arm again from the real position.
-        if remaining - endFadeMargin > endFadeSeconds + 0.4 { scheduleEndFade(); return }
-        let d = max(0.2, min(endFadeSeconds, remaining - endFadeMargin))
-        guard remaining > 0.35 else { return }
+        if remaining - margin > endFadeSeconds + 0.4 { scheduleEndFade(); return }
+        let late = armedAt.map { Date().timeIntervalSince($0) } ?? 0
+        if late > 0.5 {
+            debugLog(String(format: "[FADE] end fade fired %.2fs late, using %.2fs left from %.3f", late, remaining, volume))
+        }
+        let d = max(0.2, min(endFadeSeconds, remaining - margin))
+        guard remaining > 0.2 else { return }
         debugLog(String(format: "[FADE] end fade starting now: %.2fs left, fading over %.2fs from %.3f", remaining, d, volume))
         sendEvent(withName: "EndFadeStarted", body: nil)
+        if silenceTrimEnabled, currentTailIsNaturalFade {
+            // The song is already fading itself out. JS only needs the event so it can ramp the next
+            // song in; stacking another ramp here would cut the natural fade short.
+            debugLog("[FADE] natural tail, skipping volume ramp")
+            endFadeRampActive = false
+            return
+        }
         endFadeRestoreVolume = volume
         endFadeRampActive = true
         rampVolume(NSNumber(value: volume), to: NSNumber(value: 0), duration: NSNumber(value: d), resolver: { [weak self] _ in self?.endFadeRampActive = false }, rejecter: { _, _, _ in })
@@ -2838,6 +2933,7 @@ class AudioEngine: RCTEventEmitter {
             }
         }
 
+        debugLog(String(format: "[FADE] natural song end: volume=%.3f endFadeRampActive=%@", volume, endFadeRampActive ? "true" : "false"))
         if repeatMode == .track {
             // RNTP doesn't fire PlaybackTrackChanged for a same-track
             // repeat — PlaybackService.js's natural-end-of-track ramp
@@ -3184,6 +3280,7 @@ class AudioEngine: RCTEventEmitter {
                     let trailingCut = self.silenceTrimEnabled ? (analysis?.playTrailingCut ?? 0) : 0
                     let headRamp = 0.0
                     let tailRamp = self.silenceTrimEnabled ? (analysis?.tailRampSeconds ?? 0) : 0
+                    let tailNatural = self.silenceTrimEnabled ? (analysis?.tailIsNaturalFade ?? false) : false
                     // Same gain as the plain load: the song's tag when it has one, else the hearing-weighted match through the
                     // current EQ. With Match Volume off the gain is 1 (the crossfade used to take a saved gain even then).
                     var xfGain: Float = 1.0
@@ -3192,7 +3289,7 @@ class AudioEngine: RCTEventEmitter {
                         if let tg = self.tagGain(for: track) { xfGain = tg } else { let m = self.matchedGain(for: analysis); xfGain = m.gain; xfBands = m.bands }
                     }
                     self.crossfadeIncomingLoudnessBands = xfBands
-                    self.runCrossfade(file: file, track: track, idx: idx, outgoingNode: outgoingNode, incomingNode: incomingNode, outgoingVolumeStart: outgoingVolumeStart, gainCorrection: xfGain, leadInSeconds: leadIn, trailingCutSeconds: trailingCut, headRampSeconds: headRamp, tailRampSeconds: tailRamp, duration: duration, token: token)
+                    self.runCrossfade(file: file, track: track, idx: idx, outgoingNode: outgoingNode, incomingNode: incomingNode, outgoingVolumeStart: outgoingVolumeStart, gainCorrection: xfGain, leadInSeconds: leadIn, trailingCutSeconds: trailingCut, headRampSeconds: headRamp, tailRampSeconds: tailRamp, tailIsNaturalFade: tailNatural, duration: duration, token: token)
                 }
             } catch {
                 DispatchQueue.main.async {
@@ -3211,7 +3308,7 @@ class AudioEngine: RCTEventEmitter {
         }
     }
 
-    private func runCrossfade(file: AVAudioFile, track: Track, idx: Int, outgoingNode: AVAudioPlayerNode, incomingNode: AVAudioPlayerNode, outgoingVolumeStart: Float, gainCorrection: Float, leadInSeconds: Double, trailingCutSeconds: Double, headRampSeconds: Double, tailRampSeconds: Double, duration requestedDuration: Double, token: UInt64) {
+    private func runCrossfade(file: AVAudioFile, track: Track, idx: Int, outgoingNode: AVAudioPlayerNode, incomingNode: AVAudioPlayerNode, outgoingVolumeStart: Float, gainCorrection: Float, leadInSeconds: Double, trailingCutSeconds: Double, headRampSeconds: Double, tailRampSeconds: Double, tailIsNaturalFade: Bool, duration requestedDuration: Double, token: UInt64) {
         let sampleRate = file.processingFormat.sampleRate
         // A fade must never be longer than what is left of the song it fades out of. A late start (the next file took a moment
         // to open and analyze) used to leave the old song running out of audio in the middle of the fade, which cut it off
@@ -3304,6 +3401,7 @@ class AudioEngine: RCTEventEmitter {
         crossfadeIncomingLeadInSeconds = leadInSeconds
         crossfadeIncomingTrailingCutSeconds = trailingCutSeconds
         crossfadeIncomingTailRampSeconds = tailRampSeconds
+        crossfadeIncomingTailIsNaturalFade = tailIsNaturalFade
         // The lock screen / car draws its progress bar only once it knows the
         // song's length. The incoming song's length used to be learned only
         // when the crossfade finished, so the bar appeared late. Known now,
@@ -3399,6 +3497,7 @@ class AudioEngine: RCTEventEmitter {
                 // equivalent point (loadAndScheduleCurrentTrack).
                 self.currentTrailingCutSeconds = trailingCutSeconds
                 self.currentTailRampSeconds = tailRampSeconds
+                self.currentTailIsNaturalFade = tailIsNaturalFade
                 self.segmentStartOffsetSeconds = leadInSeconds
                 self.frozenPositionSeconds = nil
                 // The incoming node has already been playing for the whole crossfade. Use its own clock as the
@@ -3942,6 +4041,7 @@ class AudioEngine: RCTEventEmitter {
         segmentStartOffsetSeconds = crossfadeIncomingLeadInSeconds
         currentTrailingCutSeconds = crossfadeIncomingTrailingCutSeconds
         currentTailRampSeconds = crossfadeIncomingTailRampSeconds
+        currentTailIsNaturalFade = crossfadeIncomingTailIsNaturalFade
         // Same handoff fallback as runCrossfade: keep the incoming node's already-elapsed position as the reading
         // instead of letting the new segment origin (often 0:00) show for a frame when the node has no render time.
         var incomingNow = crossfadeIncomingLeadInSeconds
@@ -5397,26 +5497,42 @@ class AudioEngine: RCTEventEmitter {
         rampInFlightTarget = toVal
         var start = Date().addingTimeInterval(rampStartDelay)
         let rampCreatedAt = Date()
+        var rampElapsed: TimeInterval = 0
+        var lastTickAt = Date()
         // 1/60s tick — smooth without being any more bridge/CPU traffic
         // than a single scheduled Timer regardless of interval; the actual
         // volume math is trivial.
         let timer = Timer(timeInterval: 1.0 / 120.0, repeats: true) { [weak self] t in
             guard let self = self, self.rampGeneration == myGeneration else { t.invalidate(); return }
+            let now = Date()
             // A skip while playing asks for the fade-in as soon as JS thinks the song has changed, but the
             // new song is still being opened and analysed (a first-time analysis takes a while). The ramp
             // used to run in that gap, so the song then came in partway up the ramp instead of from
             // silence. Now the ramp stays at its start level until the song is loaded and its own start
             // (gain settle, cold wake) has happened. Capped at 6 s so it can never hang.
-            if self.loadIsPending, Date().timeIntervalSince(rampCreatedAt) < 6 {
-                start = Date().addingTimeInterval(0.2)
+            if self.loadIsPending, now.timeIntervalSince(rampCreatedAt) < 6 {
+                start = now.addingTimeInterval(0.2)
+                lastTickAt = now
                 return
             }
             if let planned = self.nodeStartPlannedAt {
                 let earliest = planned.addingTimeInterval(0.06)
                 if start < earliest { start = earliest }
             }
-            let elapsed = Date().timeIntervalSince(start)
-            let progress = max(0.0, min(1.0, dur > 0 ? elapsed / dur : 1.0))
+            guard now >= start else {
+                lastTickAt = now
+                return
+            }
+            // Ramp clock. A main-thread stall (app switched away in Low Power Mode) used to make the next
+            // tick see the whole stall as elapsed time and snap to the target. Count at most 50 ms per
+            // tick instead, so a stall pauses the ramp and it resumes where it was.
+            let realDelta = now.timeIntervalSince(lastTickAt)
+            lastTickAt = now
+            if realDelta > 0.25 {
+                debugLog(String(format: "[RAMP] tick stall %.2fs, ramp held", realDelta))
+            }
+            rampElapsed += min(realDelta, 0.05)
+            let progress = max(0.0, min(1.0, dur > 0 ? rampElapsed / dur : 1.0))
             // Loudness is not linear: the old raised-cosine curve spent its last 15 percent or so below
             // what the ear can hear, so every fade-out seemed to end early, and the start of a fade-in
             // seemed to jump. A power curve (the way down is the way up, played backwards) keeps the
@@ -5970,6 +6086,99 @@ class AudioEngine: RCTEventEmitter {
         }
     }
 
+    // MARK: - Player rotation
+
+    // The Player is the only screen allowed to turn sideways. AppDelegate
+    // reads gSySlateOrientationMask, so setting it here changes what iOS lets
+    // the whole app do; every other screen puts it back to portrait when the
+    // Player closes.
+    //
+    // mode == "player": allow landscape and, if the phone is already held
+    // sideways, request that exact interface orientation now. A flat/unknown
+    // device is left alone (the mask still lets it rotate later).
+    // mode == "portrait": portrait mask and a portrait request.
+    //
+    // Resolves once the rotation animation finishes, with a 0.6 s fallback so
+    // a caller can never hang when there is no transition to wait for.
+    @objc(setPlayerOrientation:resolver:rejecter:)
+    func setPlayerOrientation(_ mode: String, resolver resolve: @escaping RCTPromiseResolveBlock, rejecter reject: RCTPromiseRejectBlock) {
+        DispatchQueue.main.async {
+            let wantsPlayer = (mode == "player")
+            gSySlateOrientationMask = wantsPlayer ? .allButUpsideDown : .portrait
+
+            // UIDevice.orientation only reports a real value once notifications
+            // are being generated. Start them the first time the Player asks,
+            // instead of paying for them on every other screen.
+            if wantsPlayer && !UIDevice.current.isGeneratingDeviceOrientationNotifications {
+                UIDevice.current.beginGeneratingDeviceOrientationNotifications()
+            }
+
+            // Device left/right is the opposite of interface left/right.
+            var target: UIInterfaceOrientation? = nil
+            if wantsPlayer {
+                let device = UIDevice.current.orientation
+                if device.isLandscape {
+                    target = (device == .landscapeLeft) ? .landscapeRight : .landscapeLeft
+                }
+            } else {
+                target = .portrait
+            }
+
+            let window = UIApplication.shared.windows.first(where: { $0.isKeyWindow }) ?? UIApplication.shared.windows.first
+            let root = window?.rootViewController
+
+            var finished = false
+            func finish() {
+                if finished { return }
+                finished = true
+                resolve(nil)
+            }
+
+            if #available(iOS 16.0, *) {
+                if let scene = window?.windowScene {
+                    if let target = target {
+                        scene.requestGeometryUpdate(.iOS(interfaceOrientations: AudioEngine.maskFor(target))) { _ in }
+                    }
+                    root?.setNeedsUpdateOfSupportedInterfaceOrientations()
+                }
+            } else if let target = target {
+                UIDevice.current.setValue(target.rawValue, forKey: "orientation")
+                UIViewController.attemptRotationToDeviceOrientation()
+            }
+
+            // No target means the phone is flat/unknown in player mode: do not
+            // rotate it, just let the new mask take effect for later.
+            guard target != nil else { finish(); return }
+
+            // A transition coordinator only exists once the rotation has
+            // actually started, so retry briefly instead of resolving on the
+            // first nil and racing the system animation.
+            var waits = 0
+            func waitForTransition() {
+                if finished { return }
+                if let coordinator = root?.transitionCoordinator {
+                    _ = coordinator.animate(alongsideTransition: nil) { _ in finish() }
+                    return
+                }
+                waits += 1
+                if waits >= 6 { finish(); return }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { waitForTransition() }
+            }
+            DispatchQueue.main.async { waitForTransition() }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { finish() }
+        }
+    }
+
+    private static func maskFor(_ orientation: UIInterfaceOrientation) -> UIInterfaceOrientationMask {
+        switch orientation {
+        case .portrait: return .portrait
+        case .portraitUpsideDown: return .portraitUpsideDown
+        case .landscapeLeft: return .landscapeLeft
+        case .landscapeRight: return .landscapeRight
+        @unknown default: return .allButUpsideDown
+        }
+    }
+
     private func installVizTap() {
         let mixer = engine.mainMixerNode
         mixer.removeTap(onBus: 0)
@@ -6329,6 +6538,7 @@ class AudioEngine: RCTEventEmitter {
     @objc(setSilenceTrimEnabled:resolver:rejecter:)
     func setSilenceTrimEnabled(_ enabled: NSNumber, resolver resolve: RCTPromiseResolveBlock, rejecter reject: RCTPromiseRejectBlock) {
         silenceTrimEnabled = enabled.boolValue
+        if !enabled.boolValue { currentTailIsNaturalFade = false }
         resolve(nil)
     }
 }

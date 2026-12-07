@@ -4,6 +4,12 @@
 #import <React/RCTRootView.h>
 #import <React/RCTLinkingManager.h>
 
+// The whole app is portrait unless the Player asks for landscape through
+// AudioEngine.setPlayerOrientation. The plist allows both landscape
+// directions, and this global is what the window's supported mask actually
+// reads, so changing it at runtime is enough for iOS to rotate.
+UIInterfaceOrientationMask gSySlateOrientationMask = UIInterfaceOrientationMaskPortrait;
+
 @implementation AppDelegate
 
 - (BOOL)application:(UIApplication *)application didFinishLaunchingWithOptions:(NSDictionary *)launchOptions
@@ -30,11 +36,12 @@
   return YES;
 }
 
-// Portrait only, on iPhone and iPad (the plist says the same; this covers
-// any window or host that asks the app directly).
+// Reads the runtime mask set by AudioEngine.setPlayerOrientation. It starts
+// at portrait, so every screen except the Player stays portrait just as
+// before; the Player opts into landscape for its lifetime.
 - (UIInterfaceOrientationMask)application:(UIApplication *)application supportedInterfaceOrientationsForWindow:(UIWindow *)window
 {
-  return UIInterfaceOrientationMaskPortrait;
+  return gSySlateOrientationMask;
 }
 
 - (BOOL)application:(UIApplication *)application openURL:(NSURL *)url options:(NSDictionary<UIApplicationOpenURLOptionsKey,id> *)options

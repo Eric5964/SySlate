@@ -253,4 +253,8 @@ RCT_EXTERN_METHOD(setCrossfadeDurationEndOfTrack:(nonnull NSNumber *)seconds
 
 RCT_EXTERN_METHOD(setVisualizerEnabled:(nonnull NSNumber *)on)
 
+RCT_EXTERN_METHOD(setPlayerOrientation:(NSString *)mode
+                  resolver:(RCTPromiseResolveBlock)resolve
+                  rejecter:(RCTPromiseRejectBlock)reject)
+
 @end

@@ -9,6 +9,7 @@ import {
     getLyricsMode, setLyricsMode as persistLyricsMode,
     getDjDisc, setDjDisc as persistDjDisc,
     getAutoShow, setAutoShow as persistAutoShow,
+    getPlayerRotation, setPlayerRotation as persistPlayerRotation,
     getVizMode, setVizMode as persistVizMode,
     getPlayerVizCover, setPlayerVizCover as persistPlayerVizCover,
     getPlayerVizBehind, setPlayerVizBehind as persistPlayerVizBehind,
@@ -76,6 +77,7 @@ const Ctx = createContext({
     lyricsMode: 'manual', lyricsOn: true, setLyricsOn: () => { },
     djDisc: false, setDjDisc: () => { },
     autoShow: 'cover', setAutoShow: () => { },
+    playerRotation: 'auto', setPlayerRotation: () => { },
     vizMode: 'off', setVizMode: () => { },
     playerVizCover: false, setPlayerVizCover: () => { },
     playerVizBehind: false, setPlayerVizBehind: () => { },
@@ -138,6 +140,7 @@ export function PreferencesProvider({ children }) {
     const [artistSeparator, setArtistSeparatorState] = useState([';']);
     const [lyricsOn, setLyricsOnState] = useState(true);
     const [autoShow, setAutoShowState] = useState('cover');
+    const [playerRotation, setPlayerRotationState] = useState('auto');
     const [vizMode, setVizModeState] = useState('off');
     const setVizMode = useCallback((v) => { setVizModeState(v); persistVizMode(v); }, []);
     const [playerVizCover, setPlayerVizCoverState] = useState(false);
@@ -219,6 +222,7 @@ export function PreferencesProvider({ children }) {
         getArtistSeparator().then(setArtistSeparatorState);
         getLyricsMode().then(m => setLyricsOnState(m !== 'off'));
         getAutoShow().then(setAutoShowState);
+        getPlayerRotation().then(setPlayerRotationState);
         getVizMode().then(setVizModeState);
         getPlayerVizCover().then(setPlayerVizCoverState);
         getPlayerVizBehind().then(setPlayerVizBehindState);
@@ -334,6 +338,10 @@ export function PreferencesProvider({ children }) {
         setAutoShowState(v); persistAutoShow(v);
         if (v === 'lyrics') { setLyricsOnState(true); persistLyricsMode('manual'); }
         if (v === 'disc') { setDjDiscState(true); persistDjDisc(true); }
+    }, []);
+    const setPlayerRotation = useCallback((v) => {
+        setPlayerRotationState(v === 'portrait' ? 'portrait' : 'auto');
+        persistPlayerRotation(v);
     }, []);
     const setLyricsOn = useCallback((v) => {
         setLyricsOnState(v); persistLyricsMode(v ? 'manual' : 'off');
@@ -472,7 +480,7 @@ export function PreferencesProvider({ children }) {
         showPlayCount, setShowPlayCount,
         showSongCovers, setShowSongCovers,
         artistSeparator, setArtistSeparator,
-        lyricsMode, lyricsOn, setLyricsOn, djDisc, setDjDisc, autoShow, setAutoShow, vizMode, setVizMode, playerVizCover, setPlayerVizCover, playerVizBehind, setPlayerVizBehind, djDiscSpin, setDjDiscSpin, djDiscTouch, setDjDiscTouch, autoShowLyrics, autoShowDisc,
+        lyricsMode, lyricsOn, setLyricsOn, djDisc, setDjDisc, autoShow, setAutoShow, playerRotation, setPlayerRotation, vizMode, setVizMode, playerVizCover, setPlayerVizCover, playerVizBehind, setPlayerVizBehind, djDiscSpin, setDjDiscSpin, djDiscTouch, setDjDiscTouch, autoShowLyrics, autoShowDisc,
         miniPlayerShadow: performanceMode ? false : miniPlayerShadow, setMiniPlayerShadow,
         performanceMode, setPerformanceMode, useVolumeTags, setUseVolumeTags,
         shadowsRaw: { coverShadow, playlistCoverShadow, songPillShadow, miniPlayerShadow },
@@ -510,7 +518,7 @@ export function PreferencesProvider({ children }) {
         playlistArrow, setPlaylistArrow,
         ui, setUiShown,
     }), [
-        showPlayCount, showSongCovers, artistSeparator, lyricsMode, lyricsOn, djDisc, autoShow, vizMode, playerVizCover, playerVizBehind, djDiscSpin, djDiscTouch, autoShowLyrics, autoShowDisc, miniPlayerShadow, performanceMode, useVolumeTags, djDiscType, djDiscAssist, djDiscRpm, playerOutline, detailOutline, songPillShadow, playerBtns,
+        showPlayCount, showSongCovers, artistSeparator, lyricsMode, lyricsOn, djDisc, autoShow, playerRotation, vizMode, playerVizCover, playerVizBehind, djDiscSpin, djDiscTouch, autoShowLyrics, autoShowDisc, miniPlayerShadow, performanceMode, useVolumeTags, djDiscType, djDiscAssist, djDiscRpm, playerOutline, detailOutline, songPillShadow, playerBtns,
         lyricsResyncSec, lyricsOffsetSec, lyricsGapSec, lyricsArrows, keepScreenAwake, coverShape, showPlayerCover, coverShadow,
         backgroundImageEnabled, backgroundImageUri,
         crossfadeEnabled, crossfadeDuration, crossfadeDurationEndOfTrack, withinTrackNorm, preAmp, spatialWidth, spatialBalance, monoAudio, betweenTrackNorm, silenceTrim,

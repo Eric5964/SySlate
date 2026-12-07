@@ -608,6 +608,10 @@ export const getAutoShow = () => safe(async () => {
     return mig;
 }, 'cover');
 export const setAutoShow = (v) => safe(() => AsyncStorage.setItem('auto_show', v), null);
+// Player-only auto-rotation. 'auto' turns the Player sideways when the phone
+// is held sideways; 'portrait' keeps it upright like every other screen.
+export const getPlayerRotation = () => safe(() => AsyncStorage.getItem('player_rotation').then(v => v === 'portrait' ? 'portrait' : 'auto'), 'auto');
+export const setPlayerRotation = (v) => safe(() => AsyncStorage.setItem('player_rotation', v === 'portrait' ? 'portrait' : 'auto'), null);
 // Song-list visualizer: 'off', 'cover' (on the song's cover only) or 'pill' (across the whole row).
 export const getVizMode = () => safe(async () => {
     const v = await AsyncStorage.getItem('viz_mode');
