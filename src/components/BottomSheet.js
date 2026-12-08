@@ -9,8 +9,13 @@ const { height: SCREEN_H } = Dimensions.get('window');
 // One shared height for every half-screen pop-up in the app (Queue, EQ,
 // New EQ Preset, Import Settings, the playlist long-press menu) so they all
 // feel like the same component family.
-export const SHEET_MAX_FRACTION = 0.8;
 export const SHEET_HEIGHT = Math.round(SCREEN_H * (2 / 3));
+// Landscape only: the sheet may never run into the status bar / top edge. The
+// cap leaves the top inset (or 12 pt on devices that report none) plus an 8 pt
+// gap, and is the same rule `sheetBottomPad` uses below.
+const SHEET_TOP_GAP = 12;
+const SHEET_EDGE_GAP = 8;
+const landscapeCap = (h, topInset = SHEET_TOP_GAP) => Math.max(0, Math.round(h - Math.max(topInset, SHEET_TOP_GAP) - SHEET_EDGE_GAP));
 
 // Swipe-down-to-close lives ONLY on the small handle strip at the top, not
 // on the whole sheet, so it never has to arbitrate against scrollable
@@ -45,14 +50,14 @@ export function useSheetGuard() {
 }
 
 // Sheets whose list pads itself (`selfPadded`) use this as the list's bottom padding: the sheet is laid out
-// full height in portrait (or at up to 80% of the window in landscape) and slid down while normal, so the last
+// full height in portrait (or at the landscape cap below) and, in portrait, slid down while normal, so the last
 // rows need the hidden part as extra room to be scrollable into view. Reads the live window size at call time so
-// a sheet opened after rotating has the right padding.
+// a sheet opened after rotating has the right padding. Landscape has no collapsed state: its laid-out height
+// IS the cap.
 export const sheetBottomPad = (normalHeight) => {
     const { width, height: h } = Dimensions.get('window');
     const nh = normalHeight != null ? normalHeight : Math.round(h * (2 / 3));
-    // The 80% cap only exists in landscape; portrait keeps the old full-window math.
-    const laidOutHeight = width > h ? Math.round(h * SHEET_MAX_FRACTION) : h;
+    const laidOutHeight = width > h ? landscapeCap(h) : h;
     return Math.max(0, laidOutHeight - nh);
 };
 
@@ -65,17 +70,28 @@ export default function BottomSheet({ visible, onClose, header, children, height
     const { width: winW, height: winH } = useWindowDimensions();
     const isLandscape = winW > winH;
     const normalHeight = normalHeightProp != null ? normalHeightProp : Math.round(winH * (2 / 3));
-    // Landscape only: cap the sheet at 80% of the shorter screen so it fits
-    // instead of running off the top. Portrait keeps the exact old height.
-    const maxHeight = Math.round(winH * SHEET_MAX_FRACTION);
+    // Landscape only: the sheet is capped below the top edge. An expandable
+    // sheet opens already at that cap and has no collapsed state (there is
+    // nothing more to expand into); a non-expandable one uses its content
+    // height if that is shorter than the cap. Portrait keeps the exact old
+    // height and collapsed behaviour.
+    const cap = landscapeCap(winH, insets.top);
     const height = isLandscape
-        ? Math.min(expandable ? winH : normalHeight, maxHeight)     // laid-out height
+        ? Math.min(expandable ? cap : normalHeight, cap)
         : (expandable ? winH : normalHeight);
-    const collapsedOffset = expandable ? Math.max(0, height - normalHeight) : 0;
+    const collapsedOffset = expandable && !isLandscape ? Math.max(0, height - normalHeight) : 0;
+    // Landscape has no expand step, so the up-drag / release logic is the
+    // ordinary close-only one there.
+    const effectiveExpandable = expandable && !isLandscape;
     // Keep the sheet a readable column on a wide screen instead of stretching
-    // it edge to edge; the backdrop still covers the whole screen.
-    const sheetWidth = Math.min(winW, 560);
-    const sheetLeft = Math.max(0, Math.round((winW - sheetWidth) / 2));
+    // it edge to edge; the backdrop still covers the whole screen. Landscape
+    // stays inside the side safe areas.
+    const sheetWidth = isLandscape
+        ? Math.min(winW - insets.left - insets.right, 640)
+        : Math.min(winW, 560);
+    const sheetLeft = isLandscape
+        ? Math.round(insets.left + Math.max(0, (winW - insets.left - insets.right - sheetWidth) / 2))
+        : Math.max(0, Math.round((winW - sheetWidth) / 2));
     const backdropOpacity = useRef(new Animated.Value(0)).current;
     const translateY = useRef(new Animated.Value(height)).current;
     const expandNative = useRef(new Animated.Value(collapsedOffset)).current;   // transform
@@ -92,7 +108,7 @@ export default function BottomSheet({ visible, onClose, header, children, height
             Animated.timing(topPad, { toValue: flag ? insets.top : 0, duration: 260, useNativeDriver: false }),
         ]).start();
     };
-    api.current.expandable = expandable;
+    api.current.expandable = effectiveExpandable;
     // How far the finger has dragged the sheet from where it rests. Up is allowed only for expandable sheets
     // (limited to the full-screen position); for the others pulling up does nothing.
     const dragY = useRef(new Animated.Value(0)).current;
@@ -227,7 +243,7 @@ export default function BottomSheet({ visible, onClose, header, children, height
                     <PanGestureHandler
                         onGestureEvent={onHandleGestureEvent}
                         onHandlerStateChange={onHandleStateChange}
-                        activeOffsetY={expandable ? [-8, 8] : [-1000, 8]}
+                        activeOffsetY={effectiveExpandable ? [-8, 8] : [-1000, 8]}
                         failOffsetX={[-20, 20]}
                     >
                         <Animated.View style={s.handleZone}>

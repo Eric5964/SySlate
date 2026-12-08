@@ -15,6 +15,7 @@ import { subscribeDurations } from '../utils/durations';
 import useLivePlayCounts from '../hooks/useLivePlayCounts';
 import { getCustomPresets, getEQOverrides, toStablePath, getSongsTotalLength, subscribePlayCount, getPlaylistCovers, setPlaylistCover, persistCoverImage, getPlaylistSort, setPlaylistSort } from '../utils/storage';
 import { squircle, cardRadius } from '../utils/squircle';
+import { useCorners } from '../utils/corners';
 import { PlayIcon, ShuffleIcon, MenuBarsIcon } from '../components/Icons';
 import SwipeableRow from '../components/SwipeableRow';
 import DimPressable from '../components/DimPressable';
@@ -65,6 +66,7 @@ export default function PlaylistDetailScreen() {
         currentTrack, currentPlaylist, songEQMap, assignSongEQ, eqLayer, playlistEQMap,
     } = usePlayback();
     const { theme, base } = useTheme();
+    const corner = useCorners();
 
     const [search, setSearch] = useState('');
     const [sortId, setSortId] = useState(() => sortMemo.get(playlist.path) ?? null);
@@ -298,7 +300,7 @@ export default function PlaylistDetailScreen() {
                 {ui.pd_search !== false ? (
                 <View style={{ flex: 1, marginHorizontal: 4, justifyContent: 'center' }}>
                     <TextInput
-                        style={[s.searchBar, { backgroundColor: base.surface, marginHorizontal: 0, color: base.text }]}
+                        style={[s.searchBar, { borderRadius: corner('search', 10), backgroundColor: base.surface, marginHorizontal: 0, color: base.text }]}
                         value={search}
                         onChangeText={setSearch}
                         placeholder="Search songs or artists"
@@ -380,9 +382,9 @@ export default function PlaylistDetailScreen() {
 
                         <View collapsable={false} style={s.actionRow}>
                             {ui.pd_play !== false && (
-                            <SwipeQueueButton raise onSwipe={() => swipeQueue(false)}>
+                            <SwipeQueueButton raise onSwipe={() => swipeQueue(false)} radius={corner('button', 24)}>
                             {(added) => (
-                            <TouchableOpacity style={[s.playBtn, { backgroundColor: theme.accent }]} onPress={handlePlay}>
+                            <TouchableOpacity style={[s.playBtn, { borderRadius: corner('button', 24), backgroundColor: theme.accent }]} onPress={handlePlay}>
                                 {/* The label swaps for "Added" inside the same pill: same size, same colours. */}
                                 <Animated.View style={[s.btnInner, { opacity: added.interpolate({ inputRange: [0, 1], outputRange: [1, 0] }) }]}>
                                     <PlayIcon size={16} color={theme.onAccent} />
@@ -396,9 +398,9 @@ export default function PlaylistDetailScreen() {
                             </SwipeQueueButton>
                             )}
                             {ui.pd_shuffle !== false && (
-                            <SwipeQueueButton onSwipe={() => swipeQueue(true)}>
+                            <SwipeQueueButton onSwipe={() => swipeQueue(true)} radius={corner('button', 24)}>
                             {(added) => (
-                            <TouchableOpacity style={[s.shuffleBtn, { borderColor: theme.accentDim }]} onPress={handleShuffle}>
+                            <TouchableOpacity style={[s.shuffleBtn, { borderRadius: corner('button', 24), borderColor: theme.accentDim }]} onPress={handleShuffle}>
                                 <Animated.View style={[s.btnInner, { opacity: added.interpolate({ inputRange: [0, 1], outputRange: [1, 0] }) }]}>
                                     <ShuffleIcon size={24} color={theme.accent} style={{ marginVertical: -4 }} />
                                     <Text style={[s.shuffleBtnText, { color: theme.accent }]}>Shuffle</Text>
@@ -417,7 +419,7 @@ export default function PlaylistDetailScreen() {
                                 <Text style={[s.title, { color: showPlaylistTitles !== false ? base.text : 'transparent' }]} numberOfLines={1}>{showPlaylistTitles !== false ? playlist.name : ' '}</Text>
                                 {(showPlaylistTrackCount !== false || (ui.pd_hours !== false && totalLenText)) && <Text style={[s.subtitle, { color: base.textFaint }]}>{[showPlaylistTrackCount !== false ? `${playlist.songs.length} ${playlist.songs.length === 1 ? 'track' : 'tracks'}` : null, ui.pd_hours !== false ? totalLenText : null].filter(Boolean).join(' · ')}</Text>}
                             </View>
-                            <TouchableOpacity style={s.sortBtn} onPress={() => setShowSort(v => !v)}>
+                            <TouchableOpacity style={[s.sortBtn, { borderRadius: corner('button', 10) }]} onPress={() => setShowSort(v => !v)}>
                                 <Text style={[s.sortBtnText, { color: theme.accent }]}>{sortLabel}</Text>
                             </TouchableOpacity>
                         </View>
@@ -427,7 +429,7 @@ export default function PlaylistDetailScreen() {
                                 {SORTS.map(opt => (
                                     <TouchableOpacity
                                         key={opt.id}
-                                        style={[s.sortChip, { backgroundColor: base.border }, sortId === opt.id && { backgroundColor: theme.accent }]}
+                                        style={[s.sortChip, { borderRadius: corner('chip', 20), backgroundColor: base.border }, sortId === opt.id && { backgroundColor: theme.accent }]}
                                         onPress={() => { setSortId(opt.id); sortMemo.set(playlist.path, opt.id); if (playlist.path) setPlaylistSort(playlist.path, opt.id); refreshSort({ cacheKey: playlist.path, source: playingSrcRef.current, force: true }); setShowSort(false); }}
                                     >
                                         <Text style={[s.sortChipText, { color: base.textDim }, sortId === opt.id && { color: theme.onAccent }]}>
@@ -485,10 +487,12 @@ const CELL_HIT = { top: 12, bottom: 12, left: 0, right: 0 };   // sideways touch
 // is what made the sheets stutter when they opened and closed.
 const SongRow = React.memo(function SongRow({ assigning, checked, onToggle, eqName, item, art, count, showSongCovers, showPlayCount, coverShape, artistSeparator, artistDisplayJoin, theme, base, onPlay, onQueue, viz }) {
     const { songPillShadow } = usePreferences();
+    const corner = useCorners();
+    const rowRadius = corner('row', 12);
     return (
-        <SwipeableRow onSwipeRight={() => onQueue(item)} rightColor={theme.accent} edgeExclude={EDGE_SWIPE_WIDTH} dimColor={base.surface}>
-            <DimPressable style={[s.row, { backgroundColor: base.surface }, pillPad(showSongCovers), songPillShadow && COVER_SHADOW, checked && { borderWidth: 1.5, borderColor: theme.accent }]} onPress={() => (assigning ? onToggle(item) : onPlay(item))}>
-                {viz === 'pill' ? <View pointerEvents="none" style={{ position: 'absolute', left: 0, right: 0, top: 0, bottom: 0, borderRadius: 12, overflow: 'hidden' }}><SongVisualizer color={theme.accent} mode="pill" radius={12} /></View> : null}
+        <SwipeableRow onSwipeRight={() => onQueue(item)} rightColor={theme.accent} edgeExclude={EDGE_SWIPE_WIDTH} dimColor={base.surface} radius={rowRadius}>
+            <DimPressable style={[s.row, { backgroundColor: base.surface, borderRadius: rowRadius }, pillPad(showSongCovers), songPillShadow && COVER_SHADOW, checked && { borderWidth: 1.5, borderColor: theme.accent }]} onPress={() => (assigning ? onToggle(item) : onPlay(item))}>
+                {viz === 'pill' ? <View pointerEvents="none" style={{ position: 'absolute', left: 0, right: 0, top: 0, bottom: 0, borderRadius: rowRadius, overflow: 'hidden' }}><SongVisualizer color={theme.accent} mode="pill" radius={rowRadius} /></View> : null}
                 {showSongCovers && (
                     <View style={[s.thumb, { backgroundColor: base.surface, borderRadius: squircle(PILL_COVER, coverShape) }]}>
                         {art

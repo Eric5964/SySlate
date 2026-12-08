@@ -157,6 +157,13 @@ const AudioEngine = {
         try { return NativeAudioEngine.setPlayerOrientation(mode === 'player' ? 'player' : 'portrait'); }
         catch (e) { return Promise.resolve(); }
     },
+    // true when the device itself is currently held sideways. Used before
+    // opening the Player, so the screen underneath can be hidden before the
+    // rotation (only the Player may be landscape).
+    getDeviceLandscape: () => {
+        try { return NativeAudioEngine.getDeviceLandscape(); }
+        catch (e) { return Promise.resolve(false); }
+    },
     scratchPrefetch: (on) => { try { NativeAudioEngine.scratchPrefetch(!!on); } catch (e) { } },
     scratchEnd: () => NativeAudioEngine.scratchEnd(),
     setVolume: (volume) => NativeAudioEngine.setVolume(volume),

@@ -31,6 +31,7 @@ import {
     getLyricsArrows, setLyricsArrows as persistLyricsArrows,
     getKeepScreenAwake, setKeepScreenAwake as persistKeepScreenAwake,
     getCoverShape, setCoverShape as persistCoverShape,
+    getCorners, setCorners as persistCorners,
     getShowPlayerCover, setShowPlayerCover as persistShowPlayerCover,
     getCoverShadow, setCoverShadow as persistCoverShadow,
     getBackgroundImageEnabled, setBackgroundImageEnabled as persistBgImageEnabled,
@@ -101,6 +102,7 @@ const Ctx = createContext({
     lyricsArrows: false, setLyricsArrows: () => { },
     keepScreenAwake: false, setKeepScreenAwake: () => { },
     coverShape: 'rounded', setCoverShape: () => { },
+    corners: 'default', setCorners: () => { },
     showPlayerCover: true, setShowPlayerCover: () => { },
     coverShadow: true, setCoverShadow: () => { },
     backgroundImageEnabled: false, setBackgroundImageEnabled: () => { },
@@ -176,6 +178,7 @@ export function PreferencesProvider({ children }) {
     const [lyricsArrows, setLyricsArrowsState] = useState(false);
     const [keepScreenAwake, setKeepScreenAwakeState] = useState(false);
     const [coverShape, setCoverShapeState] = useState('rounded');
+    const [corners, setCornersState] = useState('default');
     const [showPlayerCover, setShowPlayerCoverState] = useState(true);
     const [coverShadow, setCoverShadowState] = useState(true);
     const [backgroundImageEnabled, setBackgroundImageEnabledState] = useState(false);
@@ -245,6 +248,7 @@ export function PreferencesProvider({ children }) {
         getLyricsArrows().then(setLyricsArrowsState);
         getKeepScreenAwake().then(setKeepScreenAwakeState);
         getCoverShape().then(setCoverShapeState);
+        getCorners().then(setCornersState);
         getShowPlayerCover().then(setShowPlayerCoverState);
         getCoverShadow().then(setCoverShadowState);
         getBackgroundImageEnabled().then(setBackgroundImageEnabledState);
@@ -466,6 +470,7 @@ export function PreferencesProvider({ children }) {
     const setTopBarColor = useCallback((v) => { setTopBarColorState(v); persistTopBarColor(v); }, []);
     const setBottomBarColor = useCallback((v) => { setBottomBarColorState(v); persistBottomBarColor(v); }, []);
     const setPlaylistCoverShape = useCallback((v) => { setPlaylistCoverShapeState(v); persistPlaylistCoverShape(v); }, []);
+    const setCorners = useCallback((v) => { setCornersState(v); persistCorners(v); }, []);
     const setPlaylistCoverShadow = useCallback((v) => { setPlaylistCoverShadowState(v); persistPlaylistCoverShadow(v); }, []);
     const setPlaylistCards = useCallback((v) => { setPlaylistCardsState(v); persistPlaylistCards(v); }, []);
     const setPlaylistArrow = useCallback((v) => { setPlaylistArrowState(v); persistPlaylistArrow(v); }, []);
@@ -494,6 +499,7 @@ export function PreferencesProvider({ children }) {
         lyricsArrows, setLyricsArrows,
         keepScreenAwake, setKeepScreenAwake,
         coverShape, setCoverShape,
+        corners, setCorners,
         showPlayerCover, setShowPlayerCover,
         coverShadow: performanceMode ? false : coverShadow, setCoverShadow,
         backgroundImageEnabled, setBackgroundImageEnabled,
@@ -519,7 +525,7 @@ export function PreferencesProvider({ children }) {
         ui, setUiShown,
     }), [
         showPlayCount, showSongCovers, artistSeparator, lyricsMode, lyricsOn, djDisc, autoShow, playerRotation, vizMode, playerVizCover, playerVizBehind, djDiscSpin, djDiscTouch, autoShowLyrics, autoShowDisc, miniPlayerShadow, performanceMode, useVolumeTags, djDiscType, djDiscAssist, djDiscRpm, playerOutline, detailOutline, songPillShadow, playerBtns,
-        lyricsResyncSec, lyricsOffsetSec, lyricsGapSec, lyricsArrows, keepScreenAwake, coverShape, showPlayerCover, coverShadow,
+        lyricsResyncSec, lyricsOffsetSec, lyricsGapSec, lyricsArrows, keepScreenAwake, coverShape, corners, showPlayerCover, coverShadow,
         backgroundImageEnabled, backgroundImageUri,
         crossfadeEnabled, crossfadeDuration, crossfadeDurationEndOfTrack, withinTrackNorm, preAmp, spatialWidth, spatialBalance, monoAudio, betweenTrackNorm, silenceTrim,
         showPlaylistTrackCount, showPlaylistTitles, lyricsScrollLocked, artistDisplayJoin,

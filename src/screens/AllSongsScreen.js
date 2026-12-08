@@ -23,6 +23,7 @@ import { useVizPending } from '../utils/vizPending';
 import useLivePlayCounts from '../hooks/useLivePlayCounts';
 import { useListArt, setVisibleArtIds } from '../hooks/useListArt';
 import { squircle } from '../utils/squircle';
+import { useCorners } from '../utils/corners';
 import { COVER_SHADOW } from '../utils/shadow';
 import { pillPad, PILL_COVER, TOP_PAD, TOP_FADE, addedClearance, OVERLAY_HEADER, useMeasuredHeight } from '../utils/layout';
 import TopBarBack from '../components/TopBarFade';
@@ -55,6 +56,7 @@ export default function AllSongsScreen() {
     const { allSongs } = useContext(LibraryContext);
     const { playSongFromPlaylist, addToQueue, currentTrack, currentPlaylist, songEQMap, assignSongEQ, eqLayer } = usePlayback();
     const { theme, base } = useTheme();
+    const corner = useCorners();
     const navigation = useNavigation();
     const [search, setSearch] = useState('');
     const [showEQ, setShowEQ] = useState(false);
@@ -268,15 +270,15 @@ export default function AllSongsScreen() {
             {/* Search with Sort right beside it; the sort choices open
                 underneath the search bar. */}
             {true && (
-            <View style={s.searchBlock}>
+            <View style={[s.searchBlock, showSort && { paddingBottom: 0 }]}>
                 <View style={s.searchRow}>
                     {true ? (
                     <View style={{ flex: 1, justifyContent: 'center' }}>
                         <TextInput
-                            style={[s.searchBar, { backgroundColor: base.surface, color: base.text }]}
+                            style={[s.searchBar, { borderRadius: corner('search', 10), backgroundColor: topBarColor ? base.bg : base.surface, color: base.text }]}
                             value={search} onChangeText={setSearch}
                             placeholder="Search songs or artists"
-                            placeholderTextColor="#444"
+                            placeholderTextColor={base.textFaint}
                         />
                         {search.length > 0 && (
                             <TouchableOpacity style={s.clearBtn} onPress={() => { setSearch(''); Keyboard.dismiss(); }} hitSlop={HIT}>
@@ -285,7 +287,7 @@ export default function AllSongsScreen() {
                         )}
                     </View>
                     ) : <View style={{ flex: 1 }} />}
-                    <TouchableOpacity style={s.sortBtn} onPress={() => setShowSort(v => !v)} hitSlop={HIT}>
+                    <TouchableOpacity style={[s.sortBtn, { borderRadius: corner('button', 10) }, topBarColor && { backgroundColor: base.bg }]} onPress={() => setShowSort(v => !v)} hitSlop={HIT}>
                         <Text style={[s.sortBtnText, { color: theme.accent }]} numberOfLines={1}>{sortLabel}</Text>
                     </TouchableOpacity>
                 </View>
@@ -294,7 +296,7 @@ export default function AllSongsScreen() {
                         {SORTS.map(opt => (
                             <TouchableOpacity
                                 key={opt.id}
-                                style={[s.sortChip, { backgroundColor: base.border }, sortId === opt.id && { backgroundColor: theme.accent }]}
+                                style={[s.sortChip, { borderRadius: corner('chip', 20), backgroundColor: base.border }, sortId === opt.id && { backgroundColor: theme.accent }]}
                                 onPress={() => { setSortId(opt.id); allSongsSortMemo.v = opt.id; setPlaylistSort(ALL_SONGS_KEY, opt.id); refreshSort({ cacheKey: ALL_SONGS_KEY, source: playingSrcARef.current, force: true }); setShowSort(false); }}
                             >
                                 <Text style={[s.sortChipText, { color: base.textDim }, sortId === opt.id && { color: theme.onAccent }]}>
@@ -317,11 +319,16 @@ export default function AllSongsScreen() {
                 <FlatList
                     ref={listRef}
                     data={filtered}
+                    // Matches PlaylistsScreen: with a coloured top bar the rows
+                    // slide up under the plate and its shadow (the plate's
+                    // TOP_FADE tail is pulled back onto the list), so they
+                    // disappear behind it instead of stopping below it.
+                    style={topBarColor ? { marginTop: -TOP_FADE } : null}
                     onViewableItemsChanged={onViewable}
                     viewabilityConfig={viewCfg}
                     extraData={vizExtra}
                     keyExtractor={songKey}
-                    contentContainerStyle={{ paddingTop: topBarColor ? 0 : hdrH, paddingBottom: 150 }}
+                    contentContainerStyle={{ paddingTop: topBarColor ? TOP_FADE : hdrH, paddingBottom: 150 }}
                     scrollIndicatorInsets={topBarColor ? undefined : { top: hdrH }}
                     // A smaller first window and a narrower render window keep
                     // the initial mount and each scroll batch cheaper. Rows
@@ -379,10 +386,12 @@ const CELL_HIT = { top: 12, bottom: 12, left: 0, right: 0 };   // sideways touch
 // is what made the sheets stutter when they opened and closed.
 const SongRow = React.memo(function SongRow({ assigning, checked, onToggle, eqName, item, art, count, showSongCovers, showPlayCount, coverShape, artistSeparator, artistDisplayJoin, theme, base, onPlay, onQueue, viz }) {
     const { songPillShadow } = usePreferences();
+    const corner = useCorners();
+    const rowRadius = corner('row', 12);
     return (
-        <SwipeableRow onSwipeRight={() => onQueue(item)} rightColor={theme.accent} dimColor={base.surface}>
-            <DimPressable style={[s.row, { backgroundColor: base.surface, flexDirection: 'row', alignItems: 'center' }, pillPad(showSongCovers), songPillShadow && COVER_SHADOW, checked && { borderWidth: 1.5, borderColor: theme.accent }]} onPress={() => (assigning ? onToggle(item) : onPlay(item))}>
-                {viz === 'pill' ? <View pointerEvents="none" style={{ position: 'absolute', left: 0, right: 0, top: 0, bottom: 0, borderRadius: 12, overflow: 'hidden' }}><SongVisualizer color={theme.accent} mode="pill" radius={12} /></View> : null}
+        <SwipeableRow onSwipeRight={() => onQueue(item)} rightColor={theme.accent} dimColor={base.surface} radius={rowRadius}>
+            <DimPressable style={[s.row, { backgroundColor: base.surface, flexDirection: 'row', alignItems: 'center', borderRadius: rowRadius }, pillPad(showSongCovers), songPillShadow && COVER_SHADOW, checked && { borderWidth: 1.5, borderColor: theme.accent }]} onPress={() => (assigning ? onToggle(item) : onPlay(item))}>
+                {viz === 'pill' ? <View pointerEvents="none" style={{ position: 'absolute', left: 0, right: 0, top: 0, bottom: 0, borderRadius: rowRadius, overflow: 'hidden' }}><SongVisualizer color={theme.accent} mode="pill" radius={rowRadius} /></View> : null}
                 {showSongCovers && (
                     <View style={[s.thumb, { backgroundColor: base.surface, borderRadius: squircle(PILL_COVER, coverShape) }]}>
                         {art
@@ -414,16 +423,16 @@ const s = StyleSheet.create({
     headerBlock: { paddingBottom: TOP_FADE },
     // minHeight keeps the bar and title where they are when every button is switched off.
     topRow: { flexDirection: 'row', alignItems: 'center', paddingTop: TOP_PAD, paddingHorizontal: 8, paddingBottom: 4, zIndex: 5, minHeight: TOP_PAD + 40 + 4 },
-    searchBlock: { paddingHorizontal: 16 },
+    searchBlock: { paddingHorizontal: 16, paddingBottom: 8 },
     // Was 'flex-end' — with paddingTop:60 identical to Playlists' own
     // header, this was the actual cause of "All Songs title sits lower
     // than Playlists" — flex-end bottom-aligns the title against the
     // sortBtn next to it instead of top-aligning it like Playlists' header
     // (flex-start) does.
     title: { color: '#e5e5e5', fontSize: 28, fontWeight: '700' },
-    sortBtn: { paddingHorizontal: 12, paddingVertical: 8 },
+    sortBtn: { paddingHorizontal: 12, paddingVertical: 8, borderRadius: 10 },
     sortBtnText: { fontSize: 13, fontWeight: '600' },
-    sortRow: { flexDirection: 'row', flexWrap: 'wrap', paddingTop: 6, gap: 8 },
+    sortRow: { flexDirection: 'row', flexWrap: 'wrap', paddingTop: 6, paddingBottom: 12, gap: 8 },
     sortChip: { paddingHorizontal: 14, paddingVertical: 8, borderRadius: 20, backgroundColor: '#1a1a1a' },
     sortChipText: { color: '#888', fontSize: 13, fontWeight: '600' },
     searchRow: { flexDirection: 'row', alignItems: 'center', gap: 6 },

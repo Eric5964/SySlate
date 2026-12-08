@@ -49,6 +49,12 @@ export default function SwipeableRow({
     const rightGlow = useRef(new Animated.Value(0)).current;
     const leftGlow = useRef(new Animated.Value(0)).current;
     const addedTextOpacity = useRef(new Animated.Value(0)).current;
+    // The icon + label INSIDE the coloured swipe underlay. Once a swipe
+    // commits, the row springs back over that underlay: leaving its content
+    // visible made it slide out from under the returning row (the "flash").
+    // It is hidden in the same instant as the commit and shown again as soon
+    // as the next gesture begins.
+    const underlayContentOpacity = useRef(new Animated.Value(1)).current;
     const onSwipeRightRef = useRef(onSwipeRight);
     const onSwipeLeftRef = useRef(onSwipeLeft);
     useEffect(() => { onSwipeRightRef.current = onSwipeRight; onSwipeLeftRef.current = onSwipeLeft; });
@@ -81,9 +87,11 @@ export default function SwipeableRow({
     };
 
     const showAddedText = () => {
-        addedTextOpacity.setValue(0);
+        // Full opacity in the same frame as the commit (the old 120 ms fade-in
+        // read as a flash of the normal row before the badge appeared); the
+        // hold and the fade-out afterwards are unchanged.
+        addedTextOpacity.setValue(1);
         Animated.sequence([
-            Animated.timing(addedTextOpacity, { toValue: 1, duration: 120, useNativeDriver: true }),
             Animated.delay(500),
             Animated.timing(addedTextOpacity, { toValue: 0, duration: 300, useNativeDriver: true }),
         ]).start();
@@ -92,6 +100,7 @@ export default function SwipeableRow({
     const onHandlerStateChange = useRef((e) => {
         if (e.nativeEvent.state === State.BEGAN) {
             hasFiredRef.current = false;
+            underlayContentOpacity.setValue(1);
             return;
         }
         if (e.nativeEvent.oldState !== State.ACTIVE) return;
@@ -105,6 +114,9 @@ export default function SwipeableRow({
         const dx = e.nativeEvent.translationX;
         if (dx > COMMIT_DISTANCE && onSwipeRightRef.current) {
             hasFiredRef.current = true;
+            // Hide the underlay's icon/label in the same instant the action
+            // commits; the row then springs back over a clean colour.
+            underlayContentOpacity.setValue(0);
             // Fire immediately, animate the row back with a quick spring
             // instead of teleporting it via setValue(0).
             onSwipeRightRef.current();
@@ -115,6 +127,9 @@ export default function SwipeableRow({
         }
         if (dx < -COMMIT_DISTANCE && onSwipeLeftRef.current) {
             hasFiredRef.current = true;
+            // Same clean hand-over on the remove side: the label disappears
+            // the moment the row starts sliding away.
+            underlayContentOpacity.setValue(0);
             // Fires immediately now too (was waiting for the slide-off
             // animation to finish first, which made it feel slower to
             // respond than the add side). The actual list-removal round
@@ -193,18 +208,18 @@ export default function SwipeableRow({
         <View style={styles.wrap}>
             {onSwipeRight && (
                 <Animated.View style={[styles.underlay, { left: insetX, right: insetX, top: insetY, bottom: insetY, backgroundColor: rightColor, borderRadius: radius, opacity: rightOpacity }]}>
-                    <View style={[styles.underlayContent, styles.underlayContentLeft]}>
+                    <Animated.View style={[styles.underlayContent, styles.underlayContentLeft, { opacity: underlayContentOpacity }]}>
                         <AddQueueIcon size={15} color="#fff" />
                         <Text style={styles.underlayText}>Next</Text>
-                    </View>
+                    </Animated.View>
                 </Animated.View>
             )}
             {onSwipeLeft && (
                 <Animated.View style={[styles.underlay, { left: insetX, right: insetX, top: insetY, bottom: insetY, backgroundColor: leftColor, borderRadius: radius, opacity: leftOpacity }]}>
-                    <View style={[styles.underlayContent, styles.underlayContentRight]}>
+                    <Animated.View style={[styles.underlayContent, styles.underlayContentRight, { opacity: underlayContentOpacity }]}>
                         <Text style={styles.underlayText}>Remove</Text>
                         <TrashIcon size={15} color="#fff" />
-                    </View>
+                    </Animated.View>
                 </Animated.View>
             )}
             <PanGestureHandler

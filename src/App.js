@@ -58,6 +58,7 @@ import { getPlaylistCovers } from './utils/storage';
 import { subscribeLibraryDirty } from './utils/mirrorSync';
 import { fillSongDurations } from './utils/durations';
 import { BACK_GESTURE_VELOCITY_IMPACT } from './utils/layout';
+import { useUnderlayHidden } from './utils/underlay';
 
 // Real cause of "background is a mixture of all screens" (torn/overlapping
 // content from two different tabs painting at once, e.g. Playlists' grid
@@ -256,6 +257,10 @@ function Tabs() {
 function MainLayout() {
     const { base } = useTheme();
     const { backgroundImageEnabled, backgroundImageUri } = usePreferences();
+    // The tabs + mini player are hidden as one while the Player rotates in or
+    // out (only the Player may be landscape — see utils/underlay.js). The
+    // wrapper's own background is the app background, revealed by the fade.
+    const underlay = useUnderlayHidden();
     // Real cause of "custom background only shows on the Player, not on
     // Settings/Playlists/All Songs" (confirmed from a screen recording:
     // toggle ON, image visible on Player, plain black everywhere else):
@@ -267,8 +272,15 @@ function MainLayout() {
     const hasImage = !!(backgroundImageEnabled && backgroundImageUri);
     return (
         <View style={{ flex: 1, backgroundColor: hasImage ? 'transparent' : base.bg }}>
-            <Tabs />
-            <MiniPlayer />
+            <Animated.View
+                style={{ flex: 1, opacity: underlay.opacity }}
+                pointerEvents={underlay.hidden ? 'none' : 'auto'}
+                accessibilityElementsHidden={underlay.hidden}
+                importantForAccessibility={underlay.hidden ? 'no-hide-descendants' : 'auto'}
+            >
+                <Tabs />
+                <MiniPlayer />
+            </Animated.View>
         </View>
     );
 }

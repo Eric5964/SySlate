@@ -15,6 +15,7 @@ import { clearLyricsCache } from '../utils/lyrics';
 import { useTheme, THEMES, BASE_COLORS } from '../context/ThemeContext';
 import { usePreferences } from '../context/PreferencesContext';
 import { squircle } from '../utils/squircle';
+import { useCorners } from '../utils/corners';
 import { MODE_PARTS, modeId } from '../utils/shuffle';
 import PureSlider from '../components/PureSlider';
 import EQGraph from '../components/EQGraph';
@@ -285,9 +286,9 @@ export default function SettingsScreen() {
     const { changeShuffleMode, eqPresetId, changeEQPreset, deviceEQOn, deviceEQMap, outputRoute, forgetDeviceEQ, holdPlaybackForReplace, releasePlaybackHold, replaceSongsInPlayback, dropSongsFromPlayback } = usePlayback();
     const { reload, scanPath, scanError, withBusy } = useLibrary();
     const { themeId, setTheme, theme, baseId, setBase, base, isLight, toggleLightMode } = useTheme();
-    const s = useMemo(() => makeStyles(base), [base]);
-    const scrollRef = useRef(null);
-    useScrollToTop(scrollRef);
+    const corner = useCorners();
+    const s = useMemo(() => makeStyles(base, corner), [base, corner]);
+    const scrollRef = useRef(null);    useScrollToTop(scrollRef);
 
     const [eotRamp, setEotRampState] = useState(3.0);
     const [skipRamp, setSkipRampState] = useState(0.5);
@@ -338,11 +339,11 @@ export default function SettingsScreen() {
     // comment above for why (this grid is the editor, not the picker;
     // EQModal.js's picker is what actually respects hiddenPresets).
     // The four EQ buttons: same height, rounded corners like the song cards (not a pill).
-    const eqPill = { flex: 1, height: 50, borderRadius: 14, borderWidth: 1.5, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 10, marginHorizontal: 7, marginVertical: 7 };
+    const eqPill = { flex: 1, height: 50, borderRadius: corner('button', 14), borderWidth: 1.5, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 10, marginHorizontal: 7, marginVertical: 7 };
     const displayPresets = useMemo(() => mergePresetsForDisplay(customPresets, eqOverrides, presetOrder), [customPresets, eqOverrides, presetOrder]);
     const [showImport, setShowImport] = useState(false);
     const [importText, setImportText] = useState('');
-    const { showPlayCount, setShowPlayCount, showSongCovers, setShowSongCovers, artistSeparator, setArtistSeparator, lyricsOn, setLyricsOn, djDisc, setDjDisc, autoShow, setAutoShow, playerRotation, setPlayerRotation, vizMode, setVizMode, playerVizCover, setPlayerVizCover, playerVizBehind, setPlayerVizBehind, djDiscSpin, setDjDiscSpin, djDiscTouch, setDjDiscTouch, setMiniPlayerShadow, performanceMode, setPerformanceMode, useVolumeTags, setUseVolumeTags, shadowsRaw, djDiscRpm, setDjDiscRpm, djDiscType, setDjDiscType, djDiscAssist, setDjDiscAssist, playerOutline, setPlayerOutline, detailOutline, setDetailOutline, setSongPillShadow, playerBtns, setPlayerBtnShown, lyricsResyncSec, setLyricsResyncSec, lyricsOffsetSec, setLyricsOffsetSec, lyricsGapSec, setLyricsGapSec, lyricsArrows, setLyricsArrows, keepScreenAwake, setKeepScreenAwake, coverShape, setCoverShape, showPlayerCover, setShowPlayerCover, setCoverShadow, backgroundImageEnabled, setBackgroundImageEnabled, backgroundImageUri, setBackgroundImageUri, crossfadeEnabled, setCrossfadeEnabled, crossfadeDuration, setCrossfadeDuration, crossfadeDurationEndOfTrack, setCrossfadeDurationEndOfTrack, withinTrackNorm, setWithinTrackNorm, betweenTrackNorm, setBetweenTrackNorm, silenceTrim, setSilenceTrim, preAmp, spatialWidth, setSpatialWidth, spatialBalance, setSpatialBalance, monoAudio, setMonoAudio, showPlaylistTrackCount, setShowPlaylistTrackCount, showPlaylistTitles, setShowPlaylistTitles, lyricsScrollLocked, setLyricsScrollLocked, artistDisplayJoin, setArtistDisplayJoin, topBarColor, setTopBarColor, bottomBarColor, setBottomBarColor, setPlaylistCoverShape, setPlaylistCoverShadow, playlistCards, setPlaylistCards, playlistArrow, setPlaylistArrow, ui, setUiShown } = usePreferences();
+    const { showPlayCount, setShowPlayCount, showSongCovers, setShowSongCovers, artistSeparator, setArtistSeparator, lyricsOn, setLyricsOn, djDisc, setDjDisc, autoShow, setAutoShow, playerRotation, setPlayerRotation, vizMode, setVizMode, playerVizCover, setPlayerVizCover, playerVizBehind, setPlayerVizBehind, djDiscSpin, setDjDiscSpin, djDiscTouch, setDjDiscTouch, setMiniPlayerShadow, performanceMode, setPerformanceMode, useVolumeTags, setUseVolumeTags, shadowsRaw, djDiscRpm, setDjDiscRpm, djDiscType, setDjDiscType, djDiscAssist, setDjDiscAssist, playerOutline, setPlayerOutline, detailOutline, setDetailOutline, setSongPillShadow, playerBtns, setPlayerBtnShown, lyricsResyncSec, setLyricsResyncSec, lyricsOffsetSec, setLyricsOffsetSec, lyricsGapSec, setLyricsGapSec, lyricsArrows, setLyricsArrows, keepScreenAwake, setKeepScreenAwake, coverShape, setCoverShape, corners, setCorners, showPlayerCover, setShowPlayerCover, setCoverShadow, backgroundImageEnabled, setBackgroundImageEnabled, backgroundImageUri, setBackgroundImageUri, crossfadeEnabled, setCrossfadeEnabled, crossfadeDuration, setCrossfadeDuration, crossfadeDurationEndOfTrack, setCrossfadeDurationEndOfTrack, withinTrackNorm, setWithinTrackNorm, betweenTrackNorm, setBetweenTrackNorm, silenceTrim, setSilenceTrim, preAmp, spatialWidth, setSpatialWidth, spatialBalance, setSpatialBalance, monoAudio, setMonoAudio, showPlaylistTrackCount, setShowPlaylistTrackCount, showPlaylistTitles, setShowPlaylistTitles, lyricsScrollLocked, setLyricsScrollLocked, artistDisplayJoin, setArtistDisplayJoin, topBarColor, setTopBarColor, bottomBarColor, setBottomBarColor, setPlaylistCoverShape, setPlaylistCoverShadow, playlistCards, setPlaylistCards, playlistArrow, setPlaylistArrow, ui, setUiShown } = usePreferences();
     const [hdrH, onHdrLayout] = useMeasuredHeight(TOP_PAD + 48 + TOP_FADE);
 
     const [loaded, setLoaded] = useState(false);
@@ -1019,12 +1020,18 @@ export default function SettingsScreen() {
         setPlayerOutline(L.po); setDetailOutline(L.dout);
     };
     const LOOK_CHIPS = [{ id: 'minimal', label: 'Minimal' }, { id: 'soft', label: 'Soft' }, { id: 'sharp', label: 'Sharp' }, { id: 'bold', label: 'Bold' }];
+    const CORNER_CHIPS = [{ id: 'sharp', label: 'Sharp' }, { id: 'default', label: 'Default' }, { id: 'round', label: 'Round' }];
     const lookOn = (id) => sameLook(currentLook(), LOOKS[id]);
     const looksUi = (
         <>
             {chipRow(LOOK_CHIPS, lookOn, (id) => applyLook(LOOKS[id]))}
             <Text style={s.chipNote}>Minimal: no shadows nor outlines.{'\n'}Soft: shadows only.{'\n'}Sharp: outlines only.{'\n'}Bold: shadows and outlines.</Text>
             {toggle('Rounded Covers', 'Rounded covers round song and playlist covers', coverShape === 'rounded', setRoundedCovers)}
+            <View style={[s.settingHeader, { borderTopWidth: 1, borderTopColor: base.border }]}>
+                <Text style={s.toggleLabel}>Corners</Text>
+                <Text style={s.toggleSub}>Song rows, buttons, chips, search boxes and Settings sections</Text>
+            </View>
+            {chipRow(CORNER_CHIPS, (id) => corners === id, setCorners, { paddingTop: 0 })}
         </>
     );
     const performanceToggle = toggle('Performance Mode', 'For older devices. Turns off shadows, loads lists slower, saves less stuff during your listening', performanceMode, setPerformanceMode, true);
@@ -2141,17 +2148,18 @@ export default function SettingsScreen() {
 function GroupHeader({ title, onReset, hidden, onToggleHidden }) {
     const view = useContext(SettingsViewCtx);
     const { base, theme } = useTheme();
+    const corner = useCorners();
     if (view.q || view.mode === 'simple') return null;
     return (
         <View style={{ marginTop: 26, marginBottom: 12, marginHorizontal: 20, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
             {/* Tap the name to fold the whole group up or open it again. */}
             <TouchableOpacity onPress={onToggleHidden} activeOpacity={0.6} hitSlop={{ top: 10, bottom: 10, left: 6, right: 20 }}
-                style={{ paddingHorizontal: 12, paddingVertical: 8, borderRadius: 12, backgroundColor: base.surface, opacity: hidden ? 0.6 : 1 }}>
+                style={{ paddingHorizontal: 12, paddingVertical: 8, borderRadius: corner('button', 12), backgroundColor: base.surface, opacity: hidden ? 0.6 : 1 }}>
                 <Text style={{ color: base.text, fontSize: 22, fontWeight: '700' }}>{title}</Text>
             </TouchableOpacity>
             {onReset && (
                 <TouchableOpacity onPress={onReset} activeOpacity={0.6} hitSlop={{ top: 10, bottom: 10, left: 6, right: 6 }}
-                    style={{ paddingHorizontal: 12, paddingVertical: 8, borderRadius: 12, backgroundColor: base.surface }}>
+                    style={{ paddingHorizontal: 12, paddingVertical: 8, borderRadius: corner('button', 12), backgroundColor: base.surface }}>
                     <Text style={{ color: theme.accent, fontSize: 13, fontWeight: '700' }}>Reset</Text>
                 </TouchableOpacity>
             )}
@@ -2203,7 +2211,8 @@ function SubGroup({ children }) {
 function Section({ title, children, simple, only }) {
     const { base } = useTheme();
     const { mode, q } = useContext(SettingsViewCtx);
-    const s = useMemo(() => makeStyles(base), [base]);
+    const corner = useCorners();
+    const s = useMemo(() => makeStyles(base, corner), [base, corner]);
     if (q) { if (only === 'simple' || !sectionMatches(title, q)) return null; }
     else if (only === 'simple') { if (mode !== 'simple') return null; }
     else if (mode === 'simple' && !simple) return null;
@@ -2225,12 +2234,12 @@ function Section({ title, children, simple, only }) {
 
 const HIT = { top: 12, bottom: 12, left: 12, right: 12 };
 
-const makeStyles = (base) => StyleSheet.create({
+const makeStyles = (base, corner = (_kind, fallback) => fallback) => StyleSheet.create({
     container: { flex: 1 },
-    modeBar: { flexDirection: 'row', marginHorizontal: 20, marginTop: 14, marginBottom: 10, padding: 4, borderRadius: 14, backgroundColor: base.surface },
-    modeBtn: { flex: 1, alignItems: 'center', paddingVertical: 9, borderRadius: 11 },
+    modeBar: { flexDirection: 'row', marginHorizontal: 20, marginTop: 14, marginBottom: 10, padding: 4, borderRadius: corner('group', 14), backgroundColor: base.surface },
+    modeBtn: { flex: 1, alignItems: 'center', paddingVertical: 9, borderRadius: corner('button', 11) },
     modeBtnText: { color: base.text, fontSize: 14, fontWeight: '700' },
-    searchBox: { marginHorizontal: 20, marginBottom: 16, borderRadius: 12, backgroundColor: base.surface, paddingHorizontal: 14 },
+    searchBox: { marginHorizontal: 20, marginBottom: 16, borderRadius: corner('search', 12), backgroundColor: base.surface, paddingHorizontal: 14 },
     searchInput: { color: base.text, fontSize: 15, paddingVertical: 11 },
     noMatch: { color: base.textFaint, textAlign: 'center', marginTop: 20, fontSize: 14 },
     resetRow: { borderTopWidth: 1, paddingVertical: 14, paddingHorizontal: 16, alignItems: 'center' },
@@ -2241,9 +2250,9 @@ const makeStyles = (base) => StyleSheet.create({
     titleBox: { height: 40, marginLeft: 16, justifyContent: 'center' },
     title: { color: base.text, fontSize: 28, fontWeight: '700' },
     section: { marginBottom: 24 },
-    sectionLabelWrap: { alignSelf: 'flex-start', marginLeft: 24, marginBottom: 6, paddingHorizontal: 10, paddingVertical: 3, borderRadius: 6 },
+    sectionLabelWrap: { alignSelf: 'flex-start', marginLeft: 24, marginBottom: 6, paddingHorizontal: 10, paddingVertical: 3, borderRadius: corner('chip', 6) },
     sectionLabel: { color: base.textDim, fontSize: 11, fontWeight: '600', letterSpacing: 1, textTransform: 'uppercase' },
-    sectionBody: { backgroundColor: base.surface, borderTopWidth: 1, borderBottomWidth: 1, borderColor: base.border },
+    sectionBody: { backgroundColor: base.surface, borderTopWidth: 1, borderBottomWidth: 1, borderColor: base.border, borderRadius: corner('group', 0), overflow: 'hidden' },
     row: { paddingVertical: 16, paddingHorizontal: 24, borderBottomWidth: 1, borderBottomColor: base.border },
     rowLabel: { color: base.text, fontSize: 15, fontWeight: '500' },
     rowSub: { color: base.textFaint, fontSize: 12, marginTop: 3 },
@@ -2273,7 +2282,7 @@ const makeStyles = (base) => StyleSheet.create({
     // few options" control.
     sortRow: { flexDirection: 'row', flexWrap: 'wrap', paddingHorizontal: 24, paddingTop: 14, paddingBottom: 16, gap: 8 },
     chipNote: { color: base.textFaint, fontSize: 12, paddingHorizontal: 24, marginTop: -6, paddingBottom: 14, lineHeight: 17 },
-    sortChip: { paddingHorizontal: 14, paddingVertical: 8, borderRadius: 20, backgroundColor: base.border },
+    sortChip: { paddingHorizontal: 14, paddingVertical: 8, borderRadius: corner('chip', 20), backgroundColor: base.border },
     sortChipText: { color: base.textDim, fontSize: 13, fontWeight: '600' },
     swatch: { justifyContent: 'center', alignItems: 'center' },
     swatchActive: { borderWidth: 3, borderColor: base.text },
@@ -2294,7 +2303,7 @@ const makeStyles = (base) => StyleSheet.create({
     checkbox: { width: 22, height: 22, borderRadius: 6, borderWidth: 2, justifyContent: 'center', alignItems: 'center' },
     eqDelWrap: { width: 22, alignItems: 'center' },
     eqDel: { color: base.textFaint, fontSize: 15 },
-    addBtn: { margin: 14, padding: 16, borderRadius: 12, borderWidth: 1.5, alignItems: 'center' },
+    addBtn: { margin: 14, padding: 16, borderRadius: corner('button', 12), borderWidth: 1.5, alignItems: 'center' },
     addBtnText: { fontSize: 15, fontWeight: '600' },
     eqButtonRow: { flexDirection: 'row' },
     eqButtonHalf: { flex: 1, margin: 7 },
@@ -2304,12 +2313,12 @@ const makeStyles = (base) => StyleSheet.create({
     locPath: { fontSize: 11, marginTop: 4, lineHeight: 16 },
     locNote: { color: base.textFaint, fontSize: 11, marginTop: 8, lineHeight: 16 },
     sheetTitle: { color: base.text, fontSize: 16, fontWeight: '700', marginBottom: 4 },
-    nameInput: { backgroundColor: base.border, borderRadius: 10, padding: 14, color: base.text, fontSize: 15, borderWidth: 1, marginBottom: 12 },
+    nameInput: { backgroundColor: base.border, borderRadius: corner('search', 10), padding: 14, color: base.text, fontSize: 15, borderWidth: 1, marginBottom: 12 },
     bandRow: { flexDirection: 'row', alignItems: 'center', marginVertical: 2 },
     bandHz: { color: base.textFaint, fontSize: 11, width: 36, textAlign: 'right', marginRight: 4 },
     bandVal: { color: base.textDim, fontSize: 11, width: 40, textAlign: 'right' },
-    saveBtn: { borderRadius: 14, padding: 16, alignItems: 'center', marginTop: 14 },
+    saveBtn: { borderRadius: corner('button', 14), padding: 16, alignItems: 'center', marginTop: 14 },
     saveBtnText: { fontSize: 16, fontWeight: '700' },
-    resetBtn: { borderRadius: 14, padding: 14, alignItems: 'center', marginTop: 10, borderWidth: 1 },
+    resetBtn: { borderRadius: corner('button', 14), padding: 14, alignItems: 'center', marginTop: 10, borderWidth: 1 },
     resetBtnText: { fontSize: 14, fontWeight: '600' },
 });

@@ -14,6 +14,7 @@ import { useListArt } from '../hooks/useListArt';
 import { listArtUri } from '../utils/embeddedArt';
 import { perf } from '../utils/perf';
 import { usePreferences } from '../context/PreferencesContext';
+import { useCorners } from '../utils/corners';
 import ArtistText from './ArtistText';
 import { getPlayCounts, playCountKey, playCountKeyN, subscribePlayCount } from '../utils/storage';
 
@@ -195,6 +196,8 @@ function ShiftBox({ shift, live, children }) {
 // without this every visible row re-rendered on each of those.
 const QueueRow = React.memo(function QueueRow({ row, isNew, removing, art, playCount, showSongCovers, showPlayCount, coverShape, artistSeparator, artistDisplayJoin, theme, base, actions, editing, dragging, shift, live, dragY }) {
     const { songPillShadow } = usePreferences();
+    const corner = useCorners();
+    const rowRadius = corner('row', 12);
     const { song, realIndex, isPriority, stableKey } = row;
     // Rows between the dragged one and its target slide out of the way.
     const shiftAnim = useRef(new Animated.Value(0)).current;
@@ -215,8 +218,9 @@ const QueueRow = React.memo(function QueueRow({ row, isNew, removing, art, playC
                     rightColor={theme.accent}
                     leftColor="#dc2626"
                     dimColor={base.border}
+                    radius={rowRadius}
                 >
-                    <DimPressable disabledDim={dragging} style={[s.qRow, { backgroundColor: base.border }, pillPad(showSongCovers), songPillShadow && COVER_SHADOW]} onPress={() => actions.jump(realIndex)} onPressIn={(e) => actions.pressIn(stableKey, e && e.nativeEvent ? e.nativeEvent.identifier : null)} onPressOut={() => actions.pressOut()}>
+                    <DimPressable disabledDim={dragging} style={[s.qRow, { backgroundColor: base.border, borderRadius: rowRadius }, pillPad(showSongCovers), songPillShadow && COVER_SHADOW]} onPress={() => actions.jump(realIndex)} onPressIn={(e) => actions.pressIn(stableKey, e && e.nativeEvent ? e.nativeEvent.identifier : null)} onPressOut={() => actions.pressOut()}>
                         {showSongCovers && (
                             <View style={[s.thumb, { backgroundColor: base.surface, borderRadius: squircle(PILL_COVER, coverShape) }]}>
                                 {art
@@ -253,6 +257,8 @@ export default function QueueModal({ visible, onClose }) {
     const { theme, base } = useTheme();
     const { priorityQueue, jumpToQueueIndex, removeFromQueue, promoteToQueue, moveInQueue, currentTrack, addToQueue, libraryFor, queueFrozenRef, queueEpoch } = usePlayback();
     const { showSongCovers, showPlayCount, artistSeparator, coverShape, artistDisplayJoin, songPillShadow, vizMode, performanceMode } = usePreferences();
+    const corner = useCorners();
+    const rowRadius = corner('row', 12);
     const showViz = vizMode !== 'off' && !performanceMode;   // the visualizer on the Now Playing row, as on the song lists
     // allRows is the whole upcoming queue; only the first `visibleCount` are
     // ever turned into list items, cover lookups and row components. A queue
@@ -1204,9 +1210,9 @@ export default function QueueModal({ visible, onClose }) {
                                 setTimeout(() => listRef.current?.scrollToOffset({ offset: 0, animated: false }), 80);
                             }
                         })();
-                    }} rightColor={theme.accent} dimColor={base.border}>
-                        <View style={[s.qRow, { backgroundColor: base.border }, pillPad(showSongCovers), songPillShadow && COVER_SHADOW]}>
-                            {showViz && vizMode === 'pill' ? <View pointerEvents="none" style={{ position: 'absolute', left: 0, right: 0, top: 0, bottom: 0, borderRadius: 12, overflow: 'hidden' }}><SongVisualizer color={theme.accent} mode="pill" radius={12} /></View> : null}
+                    }} rightColor={theme.accent} dimColor={base.border} radius={rowRadius}>
+                        <View style={[s.qRow, { backgroundColor: base.border, borderRadius: rowRadius }, pillPad(showSongCovers), songPillShadow && COVER_SHADOW]}>
+                            {showViz && vizMode === 'pill' ? <View pointerEvents="none" style={{ position: 'absolute', left: 0, right: 0, top: 0, bottom: 0, borderRadius: rowRadius, overflow: 'hidden' }}><SongVisualizer color={theme.accent} mode="pill" radius={rowRadius} /></View> : null}
                             {showSongCovers && (
                                 <View style={[s.thumb, { backgroundColor: base.surface, borderRadius: squircle(PILL_COVER, coverShape) }]}>
                                     {currentTrack.artwork

@@ -33,9 +33,10 @@ export default function SwipeQueueButton({ onSwipe, edgeExclude = 0, badgeColor 
         extrapolate: 'clamp',
     });
     const showAdded = () => {
-        addedOpacity.setValue(0);
+        // Instant, like the song rows: no fade-in, only the unchanged hold
+        // and fade-out.
+        addedOpacity.setValue(1);
         Animated.sequence([
-            Animated.timing(addedOpacity, { toValue: 1, duration: 160, useNativeDriver: true }),
             Animated.delay(650),
             Animated.timing(addedOpacity, { toValue: 0, duration: 260, useNativeDriver: true }),
         ]).start();

@@ -30,12 +30,9 @@ import { mixHex } from '../utils/color';
 import { getPlayCounts, peekPlayCount, playCountKey, playCountKeyN, subscribePlayCount } from '../utils/storage';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { TOP_PAD } from '../utils/layout';
+import { setUnderlayHidden } from '../utils/underlay';
 
 const CONTENT_MAX = 640;
-// Widths of the five Player buttons added together (sideBtn 62, skipBtn 70,
-// playBtn 84, skipBtn 70, sideBtn 62). Used only to keep the landscape row
-// on-screen on narrow phones; the buttons themselves never change size.
-const CONTROLS_W = 62 + 70 + 84 + 70 + 62;
 
 // The elapsed time. The player is only asked for its position every half
 // second, so the seconds used to run up to half a second behind the lock
@@ -133,16 +130,14 @@ export default function PlayerScreen() {
     // column starts one 24 pt gap after it, inside the side safe areas.
     const landscapeCoverTop = Math.max(insets.top, Math.round((winH - insets.bottom - COVER) / 2));
     const rightColumnLeft = insets.left + COVER + 24;
-    // The five fixed-size buttons need 348 pt. Wide phones have room after
-    // the 24 pt gap; on the narrowest landscape screens the row slides left
-    // towards the cover's edge instead of pushing the last button off the
-    // right of the screen.
-    const landscapeControlsLeft = isLandscape
-        ? Math.max(insets.left + COVER, Math.min(rightColumnLeft, winW - insets.right - 12 - CONTROLS_W))
-        : rightColumnLeft;
-    // The behind-controls visualizer starts at the cover's vertical middle and
-    // runs to the bottom, but only across the right column so it never paints
-    // over the cover.
+    // The landscape right column shares one set of edges: the top buttons,
+    // the title/artist, the progress bar and the controls all use
+    // rightColumnLeft / winW - insets.right - 16, with the top buttons at
+    // the cover's top and the controls at the cover's bottom. No per-block
+    // left or right padding is used anywhere in it.
+    // (The behind-controls visualizer starts at the cover's vertical middle
+    // and runs to the bottom, but only across the right column so it never
+    // paints over the cover.)
     const landscapeVizTop = Math.round(landscapeCoverTop + COVER / 2);
     const lyricNeutral = isNeutralColor(theme.accent);
     const lyricActiveColor = lyricNeutral ? base.text : theme.accent;
@@ -1167,6 +1162,23 @@ export default function PlayerScreen() {
         }, 120);
         return () => clearTimeout(t);
     }, [winW, winH]);
+    // Rotation veil: whenever the screen really flips orientation (never on
+    // the first mount), cover it with the app background for one beat, then
+    // fade that away. The window size, safe-area insets and layout settle a
+    // frame or two apart while turning, so without this the Player shows a
+    // short mix of the two arrangements.
+    const rotationVeil = useRef(new Animated.Value(0)).current;
+    const firstOrientationRef = useRef(true);
+    useEffect(() => {
+        if (firstOrientationRef.current) { firstOrientationRef.current = false; return undefined; }
+        rotationVeil.stopAnimation();
+        rotationVeil.setValue(1);
+        const anim = Animated.timing(rotationVeil, {
+            toValue: 0, duration: 200, delay: 150, useNativeDriver: true,
+        });
+        anim.start();
+        return () => { anim.stop(); };
+    }, [isLandscape, rotationVeil]);
     // The Player is the only screen that may be landscape. Put the app back
     // to portrait only AFTER the dismiss animation has finished; doing it
     // first made the closing sheet turn upright midway down. The timer after
@@ -1174,7 +1186,15 @@ export default function PlayerScreen() {
     // unmount is the safety net.
     useEffect(() => {
         let closingTimer = null;
-        const resetPortrait = () => { AudioEngine.setPlayerOrientation('portrait').catch(() => { }); };
+        // Once the reset to portrait has really finished, reveal the tabs and
+        // mini player again (they were hidden before the rotation INTO the
+        // Player). Keeping them hidden until now means the portrait screen
+        // never appears sideways underneath the closing sheet.
+        const resetPortrait = () => {
+            AudioEngine.setPlayerOrientation('portrait')
+                .catch(() => { })
+                .then(() => { setUnderlayHidden(false); });
+        };
         const unBeforeRemove = navigation.addListener('beforeRemove', () => {
             if (closingTimer) clearTimeout(closingTimer);
             closingTimer = setTimeout(resetPortrait, 500);
@@ -1928,7 +1948,7 @@ export default function PlayerScreen() {
             ) : null}
             <GradientCap color={theme.accent} height={68} style={{ borderBottomLeftRadius: 16, borderBottomRightRadius: 16, opacity: 0.5 }} />
 
-            <View style={[s.topBar, isLandscape ? { position: 'absolute', top: insets.top + 2, left: rightColumnLeft, right: insets.right, zIndex: 20, paddingHorizontal: 0, marginBottom: 0 } : null]}>
+            <View style={[s.topBar, isLandscape ? { position: 'absolute', left: rightColumnLeft, right: winW - insets.right - 16, top: landscapeCoverTop, height: 40, zIndex: 20, paddingHorizontal: 0, marginBottom: 0 } : null]}>
                 {/* no empty slot when the arrow is off, so the title centers between the left edge and the icons.
                     (Keep comments on their own line: text after a } on the same line becomes a stray string in the View and crashes.) */}
                 {playerBtns.back
@@ -2169,7 +2189,7 @@ export default function PlayerScreen() {
                      lyrics loads, visibly shifting the title down (or up)
                      depending on whether this song happens to have an .lrc
                      file. The slot's height is fixed regardless. */}
-                <View style={isLandscape ? { paddingTop: insets.top + 48, paddingLeft: rightColumnLeft, paddingRight: insets.right } : null} onLayout={(e) => { vizLay.current.wrapY = e.nativeEvent.layout.y; recomputeVizTop(); }}>
+                <View style={isLandscape ? { position: 'absolute', left: rightColumnLeft, right: winW - insets.right - 16, top: landscapeCoverTop + 50 } : null} onLayout={(e) => { vizLay.current.wrapY = e.nativeEvent.layout.y; recomputeVizTop(); }}>
                     {/* Real cause of the toggle looking untouched by the
                          earlier margin tweak: it was a SEPARATE sibling of
                          trackInfoGroup, both direct children of `middle`,
@@ -2192,7 +2212,7 @@ export default function PlayerScreen() {
                             </TouchableOpacity>
                         )}
                     </View>
-                    <View style={[s.info, isLandscape ? { maxWidth: '100%' } : null]} onLayout={(e) => { vizLay.current.infoY = e.nativeEvent.layout.y; recomputeVizTop(); }}>
+                    <View style={[s.info, isLandscape ? { maxWidth: '100%', paddingHorizontal: 0 } : null]} onLayout={(e) => { vizLay.current.infoY = e.nativeEvent.layout.y; recomputeVizTop(); }}>
                         <View style={{ flex: 1 }}>
                             {/* The slot is always ONE line tall (the invisible sizer
                                 text), so the group's height never changes. The real
@@ -2220,7 +2240,7 @@ export default function PlayerScreen() {
                         )}
                     </View>
 
-                    <View style={[s.progressSection, isLandscape ? { maxWidth: '100%' } : null]}>
+                    <View style={[s.progressSection, isLandscape ? { maxWidth: '100%', paddingHorizontal: 0 } : null]}>
                         <TapGestureHandler ref={tapRef} onHandlerStateChange={onTapStateChange} maxDist={12} simultaneousHandlers={panRef}>
                             <PanGestureHandler
                                 ref={panRef}
@@ -2258,7 +2278,14 @@ export default function PlayerScreen() {
                 <View
                     ref={controlsRef}
                     style={[s.controls, isLandscape
-                        ? { maxWidth: '100%', alignSelf: 'stretch', paddingLeft: landscapeControlsLeft, paddingRight: insets.right + 12, paddingBottom: insets.bottom + 8 }
+                        ? {
+                            position: 'absolute',
+                            left: rightColumnLeft,
+                            width: Math.max(0, winW - insets.right - 16 - rightColumnLeft),
+                            bottom: Math.max(0, winH - landscapeCoverTop - COVER),
+                            maxWidth: '100%',
+                            paddingLeft: 0, paddingRight: 0, paddingBottom: 0,
+                        }
                         : { paddingBottom: insets.bottom + 10 }]}
                     onLayout={() => {
                         // Shrinks the swipe-to-dismiss zone (App.js sets
@@ -2314,6 +2341,11 @@ export default function PlayerScreen() {
                     </TouchableOpacity>
                 </View>
             </View>
+
+            {/* Rotation veil: filled with the app background while the two
+                arrangements swap, then faded out (see the effect above). It
+                never intercepts touches. */}
+            <Animated.View pointerEvents="none" style={[StyleSheet.absoluteFill, { backgroundColor: base.bg, opacity: rotationVeil, zIndex: 200 }]} />
 
             <EQModal visible={showEQ} onClose={() => setShowEQ(false)} />
             <QueueModal visible={showQueue} onClose={() => setShowQueue(false)} />

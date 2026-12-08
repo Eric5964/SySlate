@@ -17,6 +17,7 @@ import { squircle } from '../utils/squircle';
 import ArtistText from './ArtistText';
 import { PILL_H, PILL_COVER, PILL_COVER_PAD } from '../utils/layout';
 import { getProgressSeed } from '../utils/progressSeed';
+import { setUnderlayHidden } from '../utils/underlay';
 
 const TAB_BAR_HEIGHT = 49;
 const ART_SIZE = PILL_COVER;   // same cover size as the song pills
@@ -196,10 +197,17 @@ export default function MiniPlayer({ withTabBar = true }) {
     const title = currentTrack.ourTitle ?? currentTrack.title ?? '';
     const artwork = listArtUri(currentTrack.artwork);
 
-    // The Player is the only screen allowed to turn sideways. Ask native to
-    // do it (and wait for the rotation to finish) before navigating, but only
-    // when the setting is Auto; Portrait only goes straight through.
+    // The Player is the only screen allowed to turn sideways. Hide the tabs
+    // and mini player BEFORE navigating when the phone is already sideways
+    // (otherwise the portrait layout is visible for a beat while it rotates),
+    // then wait for the rotation itself. Portrait goes straight through.
     const openPlayer = async () => {
+        let landscape = false;
+        try { landscape = !!(await AudioEngine.getDeviceLandscape()); } catch (e) { }
+        if (landscape) {
+            setUnderlayHidden(true);
+            await new Promise(r => setTimeout(r, 150));
+        }
         if (playerRotation === 'auto') {
             try { await AudioEngine.setPlayerOrientation('player'); } catch (e) { }
         }

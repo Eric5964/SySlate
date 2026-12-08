@@ -1822,13 +1822,14 @@ class AudioEngine: RCTEventEmitter {
     static let trimEdgeRampSeconds: Double = 0.1
     private static let analysisLock = NSLock()
     private static var analysisCache: [String: FileAnalysis] = {
-        // V5 — bumped so every device abandons whatever it cached under the
+        // V6 — bumped so every device abandons whatever it cached under the
         // old key instead of trusting stale results computed before the
-        // finer, more conservative trailing scan and the natural-tail flag.
-        // Same file, same size, but a materially different trailingCutSeconds —
+        // stricter natural-tail test (the last 0.25 s must now also be at
+        // most half the level of the -1.5 s...-0.75 s window).
+        // Same file, same size, but a different tailIsNaturalFade —
         // file size alone as a cache key can't tell the two apart, so the
         // only safe option is to stop reading the old entries at all.
-        guard let data = UserDefaults.standard.data(forKey: "SySlateFileAnalysisCacheV5"),
+        guard let data = UserDefaults.standard.data(forKey: "SySlateFileAnalysisCacheV6"),
               let decoded = try? JSONDecoder().decode([String: FileAnalysis].self, from: data) else { return [:] }
         return decoded
     }()
@@ -1842,7 +1843,7 @@ class AudioEngine: RCTEventEmitter {
         AudioEngine.analysisLock.unlock()
         DispatchQueue.global(qos: .utility).async {
             guard let data = try? JSONEncoder().encode(snapshot) else { return }
-            UserDefaults.standard.set(data, forKey: "SySlateFileAnalysisCacheV5")
+            UserDefaults.standard.set(data, forKey: "SySlateFileAnalysisCacheV6")
         }
     }
     // MARK: - Match Volume: hearing-weighted loudness
@@ -2074,7 +2075,12 @@ class AudioEngine: RCTEventEmitter {
     // The head buffer, the untouched middle (still read straight from the file) and the tail buffer are queued back to back,
     // so the node's clock and the position maths are unchanged. `completion` fires after the last piece, as before.
     private func scheduleTrimmedSegment(on node: AVAudioPlayerNode, file: AVAudioFile, startFrame: AVAudioFramePosition, frameCount: AVAudioFrameCount, headFrames: AVAudioFrameCount, tailFrames: AVAudioFrameCount, completion: @escaping () -> Void) {
-        func plain() { node.scheduleSegment(file, startingFrame: startFrame, frameCount: frameCount, at: nil, completionHandler: completion) }
+        // Completion only counts once the audio has actually played through
+        // the device (not when it was merely consumed into the render
+        // queue), so a natural song end is never handled early.
+        func plain() {
+            node.scheduleSegment(file, startingFrame: startFrame, frameCount: frameCount, at: nil, completionCallbackType: .dataPlayedBack) { _ in completion() }
+        }
         let format = file.processingFormat
         guard (headFrames > 0 || tailFrames > 0), frameCount > headFrames + tailFrames + 16, !format.isInterleaved,
               let reader = try? AVAudioFile(forReading: file.url), reader.processingFormat == format else { plain(); return }
@@ -2109,9 +2115,9 @@ class AudioEngine: RCTEventEmitter {
         let midCount = frameCount - head - tail
         if let tb = tailBuf {
             node.scheduleSegment(file, startingFrame: midStart, frameCount: midCount, at: nil, completionHandler: nil)
-            node.scheduleBuffer(tb, at: nil, options: [], completionCallbackType: .dataConsumed) { _ in completion() }
+            node.scheduleBuffer(tb, at: nil, options: [], completionCallbackType: .dataPlayedBack) { _ in completion() }
         } else {
-            node.scheduleSegment(file, startingFrame: midStart, frameCount: midCount, at: nil, completionHandler: completion)
+            node.scheduleSegment(file, startingFrame: midStart, frameCount: midCount, at: nil, completionCallbackType: .dataPlayedBack) { _ in completion() }
         }
     }
 
@@ -2256,6 +2262,17 @@ class AudioEngine: RCTEventEmitter {
             if audibleEnd - audibleStart > AVAudioFramePosition(sampleRate * 0.2) {
                 let tailStart = max(audibleStart, audibleEnd - AVAudioFramePosition(sampleRate * 1.5))
                 let tailRms = rmsRange(tailStart, audibleEnd)
+                // The very end must itself be dying away, not merely quieter
+                // than the song overall: compare the last 0.25 s with the
+                // -1.5 s...-0.75 s window just before it. A quiet-but-steady
+                // outro (or one loud hit at the very end) is not a natural
+                // fade, and stacking the end-fade on it would cut it short.
+                let lastQuarterStart = max(audibleStart, audibleEnd - AVAudioFramePosition(sampleRate * 0.25))
+                let windowStart = max(audibleStart, audibleEnd - AVAudioFramePosition(sampleRate * 1.5))
+                let windowEnd = max(windowStart, audibleEnd - AVAudioFramePosition(sampleRate * 0.75))
+                let lastQuarterRms = rmsRange(lastQuarterStart, audibleEnd)
+                let beforeWindowRms = rmsRange(windowStart, windowEnd)
+                let decaysToSilence = (lastQuarterRms ?? .greatestFiniteMagnitude) < (beforeWindowRms ?? 0) * 0.5
                 var levels: [Float] = []
                 let sampleCount = 16
                 let span = audibleEnd - audibleStart
@@ -2263,7 +2280,7 @@ class AudioEngine: RCTEventEmitter {
                     let framePos = audibleStart + AVAudioFramePosition(Double(span) * (Double(i) + 0.5) / Double(sampleCount))
                     if let r = rms(atFrame: framePos), r > 0.002 { levels.append(r) }   // ignore near-silent windows
                 }
-                if let tr = tailRms, !levels.isEmpty {
+                if let tr = tailRms, !levels.isEmpty, decaysToSilence {
                     let sorted = levels.sorted()
                     let med = sorted.count % 2 == 1
                         ? sorted[sorted.count / 2]
@@ -2680,7 +2697,7 @@ class AudioEngine: RCTEventEmitter {
     // outgoing track is still actually playing when advance() runs for a
     // skip — this gives natural completion that same real head start).
     // The next song's analysis (silence trim, match volume) used to run only when that song was loaded,
-    // 0.3 to 2 s of work for a file not seen before (every file after the V5 cache bump). A crossfade
+    // 0.3 to 2 s of work for a file not seen before (every file after the V6 cache bump). A crossfade
     // then started that much late and the outgoing song ran out partway down its fade; a plain skip or
     // natural advance started late. Measuring it ahead, while the current song plays, avoids both.
     private var prewarmedPaths = Set<String>()
@@ -2933,7 +2950,9 @@ class AudioEngine: RCTEventEmitter {
             }
         }
 
-        debugLog(String(format: "[FADE] natural song end: volume=%.3f endFadeRampActive=%@", volume, endFadeRampActive ? "true" : "false"))
+        let endPos = currentPositionSeconds()
+        let endAudible = currentFile.map { Double($0.length) / currentFileSampleRate - max(0, currentTrailingCutSeconds) } ?? currentDurationSeconds()
+        debugLog(String(format: "[FADE] natural song end: volume=%.3f endFadeRampActive=%@ pos=%.3fs audibleEnd=%.3fs diff=%.3fs", volume, endFadeRampActive ? "true" : "false", endPos, endAudible, endAudible - endPos))
         if repeatMode == .track {
             // RNTP doesn't fire PlaybackTrackChanged for a same-track
             // repeat — PlaybackService.js's natural-end-of-track ramp
@@ -2944,6 +2963,17 @@ class AudioEngine: RCTEventEmitter {
             return
         }
 
+        // Natural song end (not a manual skip, not a crossfade — those
+        // transitions have their own volume handling — and not the
+        // single-track repeat branch above). If an end fade is configured,
+        // drop the LOGICAL volume to zero BEFORE advance() loads the next
+        // track, so JS's ramp-in starts from silence. The outgoing node is
+        // deliberately not touched here: it has already finished playing,
+        // and the fade (when it ran) owns its own last ramp.
+        if endFadeSeconds > 0.05 {
+            volume = 0
+            debugLog("[FADE] natural end: logical volume set to 0 before advance (node untouched)")
+        }
         advance(direction: 1, wrap: repeatMode == .queue, autoPlay: true, isManualSkip: false)
     }
 
@@ -5040,88 +5070,133 @@ class AudioEngine: RCTEventEmitter {
             let restoreVol = self.volume * self.currentGainCorrection
             let fileRate = self.scratchFileRate
             if carryOn {
-                core.target = 1
-                // The normal player is started at the exact spot the disc is at right
-                // now. (It used to start 40 ms AHEAD of the disc and only fade in 40 ms
-                // later, so the two copies of the song were 40 ms apart while they
-                // swapped: a skip in the waveform, heard as a pop.) Both copies are
-                // then crossed over with complementary curves: the disc's sound dies
-                // away as e^(-t/tau) and the player's comes up as 1 - e^(-t/tau), so
-                // two copies of the same sound always add up to the same level (the
-                // old curves dipped to about 65% in the middle of the swap).
-                let finalSec = max(0, core.windowStart + core.pos / fileRate)
-                self.scratchActive = false
-                self.stopScratchRefillTimer()
-                self.timePitchNode.bypass = abs(self.playbackRate - 1) < 0.001
-                self.activeNode.volume = 0
-                let lead = self.scratchHandoverLead
-                self.seekWithinCurrentTrack(startAtSeconds: finalSec + lead, autoPlay: true)
-                self.activeNode.volume = 0
-                // Until the player is really rendering, positions are read from here: the spot the disc left
-                // the song at (the old reading was from BEFORE the scratch, so the bar jumped).
-                self.frozenPositionSeconds = nil
-                self.lastLivePositionSeconds = finalSec
-                self.lastLivePositionAt = Date()
-                let sr = max(8000.0, Double(self.scratchFormat?.sampleRate ?? 44100))
-                let gr: Float = 0.002
-                let tau = 1.0 / (Double(gr) * sr)   // time constant of the disc's fade-out, seconds
-                let stepSec = 0.004
-                let steps = 16                         // 64 ms, about 5.6 time constants
-                // The normal player needs a moment before it really sounds (it is started, then
-                // the engine takes a few tens of ms). The disc keeps playing at normal speed
-                // until then and only starts to fade once the player is rendering, so the swap
-                // never passes through a hole. After that both are crossed along complementary
-                // curves, worked out from the real elapsed time (a step that runs late lands on
-                // the right value).
-                let waitT0 = Date()
-                var swapT0: Date? = nil
-                var measured = false
-                func tickSwap() {
-                    guard !self.scratchActive else { return }
-                    if swapT0 == nil {
-                        // "Rendering" used to mean only that the player had been switched on. A player whose first audio
-                        // is still being read from the file also renders (silence), so the disc could start fading
-                        // into a hole: the small pause heard when a scratch is let go. Now the player must really
-                        // have moved 20 ms into the song first; the disc keeps playing at normal speed until then.
-                        var rendering = false
-                        if let nt = self.activeNode.lastRenderTime, let pt = self.activeNode.playerTime(forNodeTime: nt), pt.sampleTime >= 0 {
-                            let sr0 = pt.sampleRate > 0 ? pt.sampleRate : self.currentFileSampleRate
-                            rendering = Double(pt.sampleTime) / max(8000.0, sr0) >= 0.02
+                // Settle the disc to the speed the normal player will run at
+                // before the two copies are mixed. The release ease targets
+                // 1x, but the smooth speed follower can still be a little
+                // behind it — and at a playback speed other than 1x the
+                // player itself runs at `playbackRate`. Starting the player
+                // while the disc is still at another speed makes the overlap
+                // two copies at different pitches/speeds (the remaining
+                // hand-over artefact), so wait the few ms it takes (capped).
+                let handoverRate = Float(max(0.25, self.playbackRate))
+                core.target = handoverRate
+                let settleT0 = Date()
+                func handOver() {
+                    let finalSec = max(0, core.windowStart + core.pos / fileRate)
+                    self.scratchActive = false
+                    self.stopScratchRefillTimer()
+                    // During the overlap both copies must be raw: the disc's
+                    // scratch audio never runs through timePitchNode, so
+                    // leaving the player's stretch on at a non-1x speed makes
+                    // the two copies beat against each other. tickSwap
+                    // restores the correct bypass once the disc is silent.
+                    self.timePitchNode.bypass = true
+                    self.activeNode.volume = 0
+                    let lead = self.scratchHandoverLead
+                    // Already silent from the line above, so this seek's own
+                    // click-free dip is skipped and cannot fight tickSwap.
+                    self.seekWithinCurrentTrack(startAtSeconds: finalSec + lead, autoPlay: true)
+                    self.activeNode.volume = 0
+                    // Until the player is really rendering, positions are read from here: the spot the disc left
+                    // the song at (the old reading was from BEFORE the scratch, so the bar jumped).
+                    self.frozenPositionSeconds = nil
+                    self.lastLivePositionSeconds = finalSec
+                    self.lastLivePositionAt = Date()
+                    let sr = max(8000.0, Double(self.scratchFormat?.sampleRate ?? 44100))
+                    let gr: Float = 0.002
+                    let tau = 1.0 / (Double(gr) * sr)   // time constant of the disc's fade-out, seconds
+                    let stepSec = 0.004
+                    let steps = 16                         // 64 ms, about 5.6 time constants
+                    // The normal player needs a moment before it really sounds (it is started, then
+                    // the engine takes a few tens of ms). The disc keeps playing at normal speed
+                    // until then and only starts to fade once the player is rendering, so the swap
+                    // never passes through a hole. After that both are crossed along complementary
+                    // curves, worked out from the real elapsed time (a step that runs late lands on
+                    // the right value).
+                    let waitT0 = Date()
+                    var swapT0: Date? = nil
+                    var measured = false
+                    func tickSwap() {
+                        guard !self.scratchActive else { return }
+                        if swapT0 == nil {
+                            // "Rendering" used to mean only that the player had been switched on. A player whose first audio
+                            // is still being read from the file also renders (silence), so the disc could start fading
+                            // into a hole: the small pause heard when a scratch is let go. Now the player must really
+                            // have moved 20 ms into the song first; the disc keeps playing at normal speed until then.
+                            var rendering = false
+                            if self.activeNode.isPlaying, let nt = self.activeNode.lastRenderTime, let pt = self.activeNode.playerTime(forNodeTime: nt), pt.sampleTime >= 0 {
+                                let sr0 = pt.sampleRate > 0 ? pt.sampleRate : self.currentFileSampleRate
+                                rendering = Double(pt.sampleTime) / max(8000.0, sr0) >= 0.02
+                            }
+                            // The old 0.2 s timeout fell back to fading the
+                            // disc while the player still rendered silence
+                            // (a hole at the release). Give the player longer,
+                            // and say so when the fallback is used.
+                            let waited = Date().timeIntervalSince(waitT0)
+                            if rendering || waited > 0.45 {
+                                if !rendering {
+                                    self.debugLog(String(format: "[SCRATCH] handover: player never rendered within %.0f ms, swapping anyway (disc still sounding)", waited * 1000))
+                                }
+                                swapT0 = Date()
+                                core.gainRate = gr
+                                core.gainTarget = 0
+                            } else {
+                                DispatchQueue.main.asyncAfter(deadline: .now() + 0.002) { tickSwap() }
+                                return
+                            }
                         }
-                        if rendering || Date().timeIntervalSince(waitT0) > 0.2 {
-                            swapT0 = Date()
-                            core.gainRate = gr
-                            core.gainTarget = 0
+                        let el = Date().timeIntervalSince(swapT0!)
+                        // Measure how far the player really is from the disc (both are still sounding) and
+                        // correct the lead for the next release.
+                        if !measured, el >= 0.048 {
+                            measured = true
+                            if let nt = self.activeNode.lastRenderTime, let pt = self.activeNode.playerTime(forNodeTime: nt), pt.sampleTime >= 0 {
+                                let sr2 = pt.sampleRate > 0 ? pt.sampleRate : self.currentFileSampleRate
+                                let pPlayer = self.segmentStartOffsetSeconds + Double(pt.sampleTime) / sr2
+                                let pDisc = core.windowStart + core.pos / fileRate
+                                let off = pDisc - pPlayer   // > 0: the player is behind the disc
+                                // Small deadband and a bounded step: the old
+                                // 0.6 x error could overshoot on a noisy
+                                // reading and the lead then drifted release
+                                // after release.
+                                var applied: Double = 0
+                                if abs(off) < 0.4, abs(off) > 0.005 {
+                                    applied = max(-0.03, min(0.03, 0.6 * off))
+                                    self.scratchHandoverLead = max(0, min(0.3, self.scratchHandoverLead + applied))
+                                }
+                                self.debugLog(String(format: "[SCRATCH] handover: player was %.0f ms behind the disc, lead %.0f ms -> %.0f ms (+%.0f ms), swap began %.0f ms after the release", off * 1000, lead * 1000, self.scratchHandoverLead * 1000, applied * 1000, swapT0!.timeIntervalSince(waitT0) * 1000))
+                            }
+                        }
+                        let done = el >= stepSec * Double(steps)
+                        let up: Float = done ? 1 : Float(1 - exp(-el / tau))
+                        self.activeNode.volume = restoreVol * up
+                        if done {
+                            // The disc is silent: the normal player can have
+                            // its time-stretch back (at 1x bypass stays on).
+                            self.timePitchNode.bypass = abs(self.playbackRate - 1) < 0.001
                         } else {
-                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.002) { tickSwap() }
-                            return
+                            DispatchQueue.main.asyncAfter(deadline: .now() + stepSec) { tickSwap() }
                         }
                     }
-                    let el = Date().timeIntervalSince(swapT0!)
-                    // Measure how far the player really is from the disc (both are still sounding) and
-                    // correct the lead for the next release.
-                    if !measured, el >= 0.048 {
-                        measured = true
-                        if let nt = self.activeNode.lastRenderTime, let pt = self.activeNode.playerTime(forNodeTime: nt), pt.sampleTime >= 0 {
-                            let sr2 = pt.sampleRate > 0 ? pt.sampleRate : self.currentFileSampleRate
-                            let pPlayer = self.segmentStartOffsetSeconds + Double(pt.sampleTime) / sr2
-                            let pDisc = core.windowStart + core.pos / fileRate
-                            let off = pDisc - pPlayer   // > 0: the player is behind the disc
-                            if abs(off) < 0.4 { self.scratchHandoverLead = max(0, min(0.3, self.scratchHandoverLead + 0.6 * off)) }
-                            self.debugLog(String(format: "[SCRATCH] handover: player was %.0f ms behind the disc, lead %.0f ms -> %.0f ms (swap began %.0f ms after the release)", off * 1000, lead * 1000, self.scratchHandoverLead * 1000, swapT0!.timeIntervalSince(waitT0) * 1000))
-                        }
+                    tickSwap()
+                    DispatchQueue.main.asyncAfter(deadline: .now() + stepSec * Double(steps) + 0.45) { [weak self] in
+                        if self?.scratchActive == false { core.release() }
                     }
-                    let done = el >= stepSec * Double(steps)
-                    let up: Float = done ? 1 : Float(1 - exp(-el / tau))
-                    self.activeNode.volume = restoreVol * up
-                    if !done { DispatchQueue.main.asyncAfter(deadline: .now() + stepSec) { tickSwap() } }
+                    self.debugLog(String(format: "[SCRATCH] end at %.2fs resume=play (handover at rate %.2f -> %.2f, lead %.0f ms)", finalSec, core.cur, handoverRate, lead * 1000))
+                    resolve(finalSec)
                 }
-                tickSwap()
-                DispatchQueue.main.asyncAfter(deadline: .now() + stepSec * Double(steps) + 0.45) { [weak self] in
-                    if self?.scratchActive == false { core.release() }
+                func settleAndHandOver() {
+                    let off = abs(core.cur - handoverRate)
+                    if off > 0.02, Date().timeIntervalSince(settleT0) < 0.12 {
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.005) { settleAndHandOver() }
+                        return
+                    }
+                    if off > 0.02 {
+                        self.debugLog(String(format: "[SCRATCH] handover: disc only reached %.3fx of %.3fx, swapping anyway", core.cur, handoverRate))
+                    }
+                    handOver()
                 }
-                self.debugLog(String(format: "[SCRATCH] end at %.2fs resume=play (handover at rate %.2f)", finalSec, core.cur))
-                resolve(finalSec)
+                settleAndHandOver()
                 return
             }
             // Paused and only touched: fade out and stay paused.
@@ -6086,6 +6161,26 @@ class AudioEngine: RCTEventEmitter {
         }
     }
 
+    // JS asks this before opening the Player: only landscape needs the
+    // screen underneath hidden while the Player rotates into place. Flat /
+    // unknown devices fall back to the window's own proportions.
+    @objc(getDeviceLandscape:rejecter:)
+    func getDeviceLandscape(_ resolve: @escaping RCTPromiseResolveBlock, rejecter reject: @escaping RCTPromiseRejectBlock) {
+        if !UIDevice.current.isGeneratingDeviceOrientationNotifications {
+            UIDevice.current.beginGeneratingDeviceOrientationNotifications()
+        }
+        let o = UIDevice.current.orientation
+        if o.isLandscape {
+            resolve(true)
+            return
+        }
+        if o == .unknown, let w = UIApplication.shared.windows.first(where: { $0.isKeyWindow })?.bounds {
+            resolve(w.width > w.height)
+            return
+        }
+        resolve(false)
+    }
+
     // MARK: - Player rotation
 
     // The Player is the only screen allowed to turn sideways. AppDelegate
@@ -6502,9 +6597,44 @@ class AudioEngine: RCTEventEmitter {
         rampNormalizerMix(to: bypassed ? 0 : 1, token: token)
     }
 
+    // A crossfade setting changed while a song is already playing. Further
+    // than 6 s before the end there is still time to apply the new rule now:
+    // re-arm the lead-in (crossfade on) or replace it with the ordinary end
+    // fade (crossfade off / zero length). Closer than that the transition
+    // that is already armed is left exactly as it is, so switching a setting
+    // can never start a second fade on top of the one about to run.
+    private func rearmBoundaryAfterCrossfadeSettings(_ what: String) {
+        guard state == .playing, !isCrossfading, !scratchActive, currentFile != nil,
+              let idx = currentIndex, idx >= 0, idx < queue.count else {
+            debugLog("[XFADE] \(what): no live track loaded, nothing re-armed")
+            return
+        }
+        _ = idx
+        let remaining = endFadeRemainingWall()
+        guard remaining >= 6.0 else {
+            debugLog(String(format: "[XFADE] %@: %.2fs left (< 6.0 s), kept the transition already armed", what, remaining))
+            return
+        }
+        if crossfadeEnabled && crossfadeDurationEndOfTrackSeconds > 0.05 {
+            scheduleCrossfadeLeadIn()
+            debugLog(String(format: "[XFADE] %@: applied, crossfade lead-in re-armed with %.2fs left", what, remaining))
+        } else {
+            // scheduleCrossfadeLeadIn() is the only path that arms both, so
+            // cancel its timer explicitly before handing the boundary back
+            // to the end fade. A crossfade and an end fade must never both
+            // be live.
+            crossfadeLeadTimer?.invalidate()
+            crossfadeLeadTimer = nil
+            scheduleEndFade()
+            debugLog(String(format: "[XFADE] %@: applied, crossfade off, end fade re-armed with %.2fs left", what, remaining))
+        }
+    }
+
     @objc(setCrossfadeEnabled:resolver:rejecter:)
     func setCrossfadeEnabled(_ enabled: NSNumber, resolver resolve: RCTPromiseResolveBlock, rejecter reject: RCTPromiseRejectBlock) {
+        let old = crossfadeEnabled
         crossfadeEnabled = enabled.boolValue
+        if old != crossfadeEnabled { rearmBoundaryAfterCrossfadeSettings("crossfade enabled changed") }
         resolve(nil)
     }
 
@@ -6516,7 +6646,10 @@ class AudioEngine: RCTEventEmitter {
 
     @objc(setCrossfadeDurationEndOfTrack:resolver:rejecter:)
     func setCrossfadeDurationEndOfTrack(_ seconds: NSNumber, resolver resolve: RCTPromiseResolveBlock, rejecter reject: RCTPromiseRejectBlock) {
-        crossfadeDurationEndOfTrackSeconds = max(0, seconds.doubleValue)
+        let v = max(0, seconds.doubleValue)
+        let changed = abs(v - crossfadeDurationEndOfTrackSeconds) > 0.001
+        crossfadeDurationEndOfTrackSeconds = v
+        if changed { rearmBoundaryAfterCrossfadeSettings("end-of-track crossfade duration changed") }
         resolve(nil)
     }
 
