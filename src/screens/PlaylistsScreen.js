@@ -9,6 +9,7 @@ import { LibraryContext } from '../context/LibraryContext';
 import { useTheme } from '../context/ThemeContext';
 import { usePreferences } from '../context/PreferencesContext';
 import { squircle, cardRadius } from '../utils/squircle';
+import { useCorners } from '../utils/corners';
 import DimPressable, { DIM_COLOR } from '../components/DimPressable';
 import { pillPad, PILL_COVER, TOP_PAD, TOP_FADE, OVERLAY_HEADER, useMeasuredHeight } from '../utils/layout';
 import TopBarBack from '../components/TopBarFade';
@@ -102,6 +103,8 @@ const PlaylistRow = memo(function PlaylistRow({ item, index, format, numCols, co
     // is a pure sine (same distance each way, smooth at both ends, no
     // bounce), and each playlist starts at its own point in the cycle.
     // `phase` runs 0 to 1 forever; `on` fades the wiggle in and out.
+    const corner = useCorners();
+    const rowRadius = corner('row', 14);
     const phase = useRef(new Animated.Value(0)).current;
     const on = useRef(new Animated.Value(0)).current;
     const jiggling = !!editing && !isActive;
@@ -193,7 +196,7 @@ const PlaylistRow = memo(function PlaylistRow({ item, index, format, numCols, co
             <DimPressable
                 fade={!cardOn}
                 disabledDim={isActive}
-                style={[s.row, { backgroundColor: cardOn ? base.surface : 'transparent' }, pillPad(format === 'list_art'), format === 'list_art' && { paddingRight: 12 }, cardOn && shadowOn && COVER_SHADOW]}
+                style={[s.row, { backgroundColor: cardOn ? base.surface : 'transparent', borderRadius: rowRadius }, pillPad(format === 'list_art'), format === 'list_art' && { paddingRight: 12 }, cardOn && shadowOn && COVER_SHADOW]}
                 {...handlers}
             >
                 {format === 'list_art' && (
@@ -222,6 +225,7 @@ const MAX_SCROLL = 14;      // px per frame at the very edge
 export default function PlaylistsScreen() {
     const { playlists, covers: initialCovers, reload, reorderPlaylists } = useContext(LibraryContext);
     const { theme, base } = useTheme();
+    const corner = useCorners();
     const { playlistCoverShape, playlistCoverShadow, playlistCards, playlistArrow, topBarColor, ui, showPlaylistTrackCount, showPlaylistTitles } = usePreferences();
     const [hdrH, onHdrLayout] = useMeasuredHeight(TOP_PAD + 48 + TOP_FADE);
     const navigation = useNavigation();
@@ -645,18 +649,18 @@ export default function PlaylistsScreen() {
                 {editMode ? <Pressable style={StyleSheet.absoluteFill} onPress={exitEdit} /> : null}
                 <Text style={[s.title, { color: base.text, flex: 1, marginLeft: 16 }]}>Playlists</Text>
                 {editMode ? (
-                    <TouchableOpacity onPress={exitEdit} style={s.doneBtn} hitSlop={HIT}>
+                    <TouchableOpacity onPress={exitEdit} style={[s.doneBtn, { borderRadius: corner('button', 0) }]} hitSlop={HIT}>
                         <Text style={[s.doneText, { color: theme.accent }]}>Done</Text>
                     </TouchableOpacity>
                 ) : (
                     <View style={{ flexDirection: 'row', gap: 6 }}>
                         {ui.pl_layout !== false && (
-                            <TouchableOpacity onPress={cycleFormat} style={s.btn} hitSlop={HIT}>
+                            <TouchableOpacity onPress={cycleFormat} style={[s.btn, { borderRadius: corner('button', 0) }]} hitSlop={HIT}>
                                 <FormatIcon id={format} color={theme.accent} />
                             </TouchableOpacity>
                         )}
                         {ui.pl_reload !== false && (
-                            <TouchableOpacity onPress={reload} style={s.btn} hitSlop={HIT}>
+                            <TouchableOpacity onPress={reload} style={[s.btn, { borderRadius: corner('button', 0) }]} hitSlop={HIT}>
                                 <Text style={[s.btnText, { color: theme.accent }]}>↻</Text>
                             </TouchableOpacity>
                         )}

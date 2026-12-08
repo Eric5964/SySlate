@@ -5085,12 +5085,13 @@ class AudioEngine: RCTEventEmitter {
                     let finalSec = max(0, core.windowStart + core.pos / fileRate)
                     self.scratchActive = false
                     self.stopScratchRefillTimer()
-                    // During the overlap both copies must be raw: the disc's
-                    // scratch audio never runs through timePitchNode, so
-                    // leaving the player's stretch on at a non-1x speed makes
-                    // the two copies beat against each other. tickSwap
-                    // restores the correct bypass once the disc is silent.
-                    self.timePitchNode.bypass = true
+                    // During the overlap both copies must run at the same
+                    // rate. At 1x the player is raw (bypass on); at any other
+                    // speed its stretch stays ON, so the player plays at
+                    // playbackRate and matches the disc, which was just
+                    // settled to that same rate. tickSwap keeps this state
+                    // once the disc is silent.
+                    self.timePitchNode.bypass = abs(self.playbackRate - 1) < 0.001
                     self.activeNode.volume = 0
                     let lead = self.scratchHandoverLead
                     // Already silent from the line above, so this seek's own

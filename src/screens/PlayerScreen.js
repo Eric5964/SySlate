@@ -1179,6 +1179,23 @@ export default function PlayerScreen() {
         anim.start();
         return () => { anim.stop(); };
     }, [isLandscape, rotationVeil]);
+    // The screens underneath must not show while the Player is landscape,
+    // whether it was opened sideways or turned sideways afterwards. On the way
+    // back to portrait keep them hidden until the rotation has settled, then
+    // reveal. An initial portrait mount does neither, so the ordinary portrait
+    // slide-down still reveals the screens underneath.
+    const prevLandscapeRef = useRef(isLandscape);
+    useEffect(() => {
+        const wasLandscape = prevLandscapeRef.current;
+        prevLandscapeRef.current = isLandscape;
+        if (isLandscape) {
+            setUnderlayHidden(true);
+            return undefined;
+        }
+        if (!wasLandscape) return undefined;
+        const t = setTimeout(() => setUnderlayHidden(false), 450);
+        return () => clearTimeout(t);
+    }, [isLandscape]);
     // The Player is the only screen that may be landscape. Put the app back
     // to portrait only AFTER the dismiss animation has finished; doing it
     // first made the closing sheet turn upright midway down. The timer after

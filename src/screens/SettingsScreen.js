@@ -166,6 +166,7 @@ const HOLD_MS = 450;
 // The EQ preset chips: two columns, hold one and drag it to a new spot (like the playlists).
 // Every chip sits at an absolute slot, so the others slide out of the way smoothly.
 function EQChipGrid({ presets, onReorder, scrollRef, base, renderChip }) {
+    const corner = useCorners();
     const [width, setWidth] = useState(0);
     const [dragId, setDragId] = useState(null);
     const [dragOrder, setDragOrder] = useState([]);
@@ -271,7 +272,7 @@ function EQChipGrid({ presets, onReorder, scrollRef, base, renderChip }) {
                 return (
                     <Animated.View key={p.id} style={[
                         { position: 'absolute', left: 0, top: 0, width: colW, height: CHIP_H, transform: [...v.getTranslateTransform(), { scale: lifted ? 1.04 : 1 }] },
-                        lifted && { zIndex: 10, backgroundColor: base.border, borderRadius: 10, opacity: 0.95 },
+                        lifted && { zIndex: 10, backgroundColor: base.border, borderRadius: corner('chip', 10), opacity: 0.95 },
                     ]}>
                         {renderChip(p, guard)}
                     </Animated.View>
@@ -2252,7 +2253,7 @@ const makeStyles = (base, corner = (_kind, fallback) => fallback) => StyleSheet.
     section: { marginBottom: 24 },
     sectionLabelWrap: { alignSelf: 'flex-start', marginLeft: 24, marginBottom: 6, paddingHorizontal: 10, paddingVertical: 3, borderRadius: corner('chip', 6) },
     sectionLabel: { color: base.textDim, fontSize: 11, fontWeight: '600', letterSpacing: 1, textTransform: 'uppercase' },
-    sectionBody: { backgroundColor: base.surface, borderTopWidth: 1, borderBottomWidth: 1, borderColor: base.border, borderRadius: corner('group', 0), overflow: 'hidden' },
+    sectionBody: { backgroundColor: base.surface, borderTopWidth: 1, borderBottomWidth: 1, borderColor: base.border, borderRadius: corner('group', 0), ...(corner('group', 0) > 0 ? { overflow: 'hidden' } : {}) },
     row: { paddingVertical: 16, paddingHorizontal: 24, borderBottomWidth: 1, borderBottomColor: base.border },
     rowLabel: { color: base.text, fontSize: 15, fontWeight: '500' },
     rowSub: { color: base.textFaint, fontSize: 12, marginTop: 3 },
