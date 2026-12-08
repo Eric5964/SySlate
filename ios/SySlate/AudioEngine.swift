@@ -1613,6 +1613,18 @@ class AudioEngine: RCTEventEmitter {
         }
     }
 
+    // AVAudioPlayerNode.playerTime(forNodeTime:) raises an ObjC exception
+    // ("required condition is false: nodeTime == nil ||
+    // nodeTime.sampleTimeValid || nodeTime.hostTimeValid") when the render
+    // time it is handed is not valid yet. lastRenderTime can return a
+    // non-nil AVAudioTime whose sample/host time is still invalid for a
+    // frame right after play() starts, so validate it first and let each
+    // caller keep its existing nil handling.
+    private func safePlayerTime(_ node: AVAudioPlayerNode) -> AVAudioTime? {
+        guard let nt = node.lastRenderTime, nt.isSampleTimeValid || nt.isHostTimeValid else { return nil }
+        return node.playerTime(forNodeTime: nt)
+    }
+
     // Where the song shown on the lock screen / Control Center is. During a
     // crossfade the shown song is already the incoming one (title, cover and
     // length switch the moment it starts), so its elapsed time has to come
@@ -1621,7 +1633,7 @@ class AudioEngine: RCTEventEmitter {
     // position until then.
     private func nowPlayingElapsedSeconds() -> Double {
         if isCrossfading, crossfadeAnnouncedIncoming, let node = crossfadeIncomingNode, crossfadeIncomingSampleRate > 0 {
-            if let nt = node.lastRenderTime, let pt = node.playerTime(forNodeTime: nt) {
+            if let pt = safePlayerTime(node) {
                 return max(0, crossfadeIncomingLeadInSeconds + Double(pt.sampleTime) / (pt.sampleRate > 0 ? pt.sampleRate : crossfadeIncomingSampleRate))
             }
             return crossfadeIncomingLeadInSeconds
@@ -2387,7 +2399,7 @@ class AudioEngine: RCTEventEmitter {
         // is that same offset, playing the same role segmentStartOffsetSeconds
         // plays for activeNode's calculation just below.
         if isCrossfading, crossfadeAnnouncedIncoming, let incoming = crossfadeIncomingNode,
-           let nodeTime = incoming.lastRenderTime, let playerTime = incoming.playerTime(forNodeTime: nodeTime) {
+           let playerTime = safePlayerTime(incoming) {
             // sampleTime is counted in the node's own rate (playerTime.sampleRate), which is not always the
             // file's rate: dividing by the file's rate made the clock run slow after a crossfade (seen in a
             // log: about half speed). Use the rate the count is really in.
@@ -2396,8 +2408,7 @@ class AudioEngine: RCTEventEmitter {
         }
         // While paused, always report the frozen snapshot.
         if state != .playing, let frozen = frozenPositionSeconds { return frozen }
-        guard let nodeTime = activeNode.lastRenderTime,
-              let playerTime = activeNode.playerTime(forNodeTime: nodeTime) else {
+        guard let playerTime = safePlayerTime(activeNode) else {
             // The node has no render time for a moment after every play()
             // (more so now that a start is delayed ~80ms and the engine is
             // restarted after a pause). This used to fall back to the
@@ -3487,7 +3498,7 @@ class AudioEngine: RCTEventEmitter {
                 if !self.crossfadeSelfLoop {
                     // The incoming song's own position, from its render clock (never the outgoing song's).
                     var incomingPos = leadInSeconds + max(0, Date().timeIntervalSince(fadeClockStart)) * Double(max(0.25, self.playbackRate))
-                    if let nt = incomingNode.lastRenderTime, let pt = incomingNode.playerTime(forNodeTime: nt), pt.sampleRate > 0 {
+                    if let pt = self.safePlayerTime(incomingNode), pt.sampleRate > 0 {
                         incomingPos = leadInSeconds + Double(pt.sampleTime) / pt.sampleRate
                     }
                     self.sendEvent(withName: "PlaybackTrackChanged", body: self.trackChangedBody(index: self.liveIndex(for: track, hint: idx), track: track, position: incomingPos, duration: Double(file.length) / sampleRate - trailingCutSeconds))
@@ -3534,7 +3545,7 @@ class AudioEngine: RCTEventEmitter {
                 // fallback if it stops reporting a render time for a frame right at the handoff — otherwise
                 // getProgress answers 0:00 for that frame and the bar visibly snaps back at the end of a song.
                 var incomingNow = leadInSeconds + duration * Double(max(0.25, self.playbackRate))
-                if let nt = incomingNode.lastRenderTime, let pt = incomingNode.playerTime(forNodeTime: nt), pt.sampleRate > 0 {
+                if let pt = self.safePlayerTime(incomingNode), pt.sampleRate > 0 {
                     incomingNow = leadInSeconds + Double(pt.sampleTime) / pt.sampleRate
                 }
                 self.lastLivePositionSeconds = incomingNow
@@ -4075,7 +4086,7 @@ class AudioEngine: RCTEventEmitter {
         // Same handoff fallback as runCrossfade: keep the incoming node's already-elapsed position as the reading
         // instead of letting the new segment origin (often 0:00) show for a frame when the node has no render time.
         var incomingNow = crossfadeIncomingLeadInSeconds
-        if let nt = incomingNode.lastRenderTime, let pt = incomingNode.playerTime(forNodeTime: nt), pt.sampleRate > 0 {
+        if let pt = safePlayerTime(incomingNode), pt.sampleRate > 0 {
             incomingNow = crossfadeIncomingLeadInSeconds + Double(pt.sampleTime) / pt.sampleRate
         }
         lastLivePositionSeconds = incomingNow
@@ -5125,7 +5136,7 @@ class AudioEngine: RCTEventEmitter {
                             // into a hole: the small pause heard when a scratch is let go. Now the player must really
                             // have moved 20 ms into the song first; the disc keeps playing at normal speed until then.
                             var rendering = false
-                            if self.activeNode.isPlaying, let nt = self.activeNode.lastRenderTime, let pt = self.activeNode.playerTime(forNodeTime: nt), pt.sampleTime >= 0 {
+                            if self.activeNode.isPlaying, let pt = self.safePlayerTime(self.activeNode), pt.sampleTime >= 0 {
                                 let sr0 = pt.sampleRate > 0 ? pt.sampleRate : self.currentFileSampleRate
                                 rendering = Double(pt.sampleTime) / max(8000.0, sr0) >= 0.02
                             }
@@ -5151,7 +5162,7 @@ class AudioEngine: RCTEventEmitter {
                         // correct the lead for the next release.
                         if !measured, el >= 0.048 {
                             measured = true
-                            if let nt = self.activeNode.lastRenderTime, let pt = self.activeNode.playerTime(forNodeTime: nt), pt.sampleTime >= 0 {
+                            if let pt = self.safePlayerTime(self.activeNode), pt.sampleTime >= 0 {
                                 let sr2 = pt.sampleRate > 0 ? pt.sampleRate : self.currentFileSampleRate
                                 let pPlayer = self.segmentStartOffsetSeconds + Double(pt.sampleTime) / sr2
                                 let pDisc = core.windowStart + core.pos / fileRate
