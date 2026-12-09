@@ -253,11 +253,10 @@ RCT_EXTERN_METHOD(setCrossfadeDurationEndOfTrack:(nonnull NSNumber *)seconds
 
 RCT_EXTERN_METHOD(setVisualizerEnabled:(nonnull NSNumber *)on)
 
-RCT_EXTERN_METHOD(setPlayerOrientation:(NSString *)mode
-                  resolver:(RCTPromiseResolveBlock)resolve
-                  rejecter:(RCTPromiseRejectBlock)reject)
-
-RCT_EXTERN_METHOD(getDeviceLandscape:(RCTPromiseResolveBlock)resolve
+// Physical device orientation (portrait / landscapeLeft / landscapeRight).
+// The app is portrait-only; the Player draws its content rotated in place
+// instead of asking iOS to rotate. See AudioEngine.swift.
+RCT_EXTERN_METHOD(getDeviceOrientation:(RCTPromiseResolveBlock)resolve
                   rejecter:(RCTPromiseRejectBlock)reject)
 
 @end

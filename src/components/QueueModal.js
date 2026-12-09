@@ -9,7 +9,8 @@ import { squircle } from '../utils/squircle';
 import { COVER_SHADOW } from '../utils/shadow';
 import { pillPad, PILL_COVER, addedClearance } from '../utils/layout';
 import SwipeableRow from './SwipeableRow';
-import BottomSheet, { useSheetGuard, sheetBottomPad } from './BottomSheet';
+import BottomSheet, { useSheetGuard, useSheetBottomPad } from './BottomSheet';
+import { usePlayerFrame } from '../context/PlayerFrameContext';
 import { useListArt } from '../hooks/useListArt';
 import { listArtUri } from '../utils/embeddedArt';
 import { perf } from '../utils/perf';
@@ -255,6 +256,8 @@ const QueueRow = React.memo(function QueueRow({ row, isNew, removing, art, playC
 
 export default function QueueModal({ visible, onClose }) {
     const { theme, base } = useTheme();
+    const bottomPad = useSheetBottomPad();
+    const playerFrame = usePlayerFrame();
     const { priorityQueue, jumpToQueueIndex, removeFromQueue, promoteToQueue, moveInQueue, currentTrack, addToQueue, libraryFor, queueFrozenRef, queueEpoch } = usePlayback();
     const { showSongCovers, showPlayCount, artistSeparator, coverShape, artistDisplayJoin, songPillShadow, vizMode, performanceMode } = usePreferences();
     const corner = useCorners();
@@ -667,6 +670,44 @@ export default function QueueModal({ visible, onClose }) {
     const viewH = useRef(0);
     const contentH = useRef(0);
     const listTop = useRef(0);
+    // Inside the rotated Player frame the sheet is drawn sideways, so every
+    // screen coordinate the queue drag used to read directly (finger, list
+    // rect) has to be turned back into the frame's logical Y. Outside the
+    // rotated frame this is the identity.
+    const playerFrameRef = useRef(playerFrame);
+    playerFrameRef.current = playerFrame;
+    const screenYToLogical = (px, py) => {
+        const f = playerFrameRef.current;
+        if (!f?.rotated) return py;
+        return f.deg === '-90deg' ? px : f.height - px;
+    };
+    // Screen-axis translation -> logical vertical translation.
+    const screenToLogicalDy = (dx, dy) => {
+        const f = playerFrameRef.current;
+        if (!f?.rotated) return dy;
+        return f.deg === '-90deg' ? dx : -dx;
+    };
+    const frameLogicalHeight = () => {
+        const f = playerFrameRef.current;
+        return f?.rotated ? f.height : Dimensions.get('window').height;
+    };
+    // The list box in logical coordinates. measureInWindow reports the box's
+    // screen rectangle, which for a quarter turn is the same rectangle with
+    // width/height swapped: its logical top and height come from the screen
+    // x/width, not y/height.
+    const measureBox = useCallback(() => {
+        if (!boxRef.current) return;
+        boxRef.current.measureInWindow((x, y, w, h) => {
+            const f = playerFrameRef.current;
+            if (f?.rotated && w > 0) {
+                listTop.current = f.deg === '-90deg' ? x : Math.max(0, f.height - (x + w));
+                viewH.current = Math.max(1, w);
+                return;
+            }
+            if (y > 0) listTop.current = y;
+            if (h > 0) viewH.current = Math.min(h, Math.max(1, frameLogicalHeight() - (y > 0 ? y : listTop.current)));
+        });
+    }, []);
     const drag = useRef({ dy: 0, scroll0: 0, fingerY: -1 });
     const primaryTouch = useRef(null);   // the finger that picked the row up; any other finger is ignored
     // The identifier of the finger that held the row down (recorded on press
@@ -806,7 +847,7 @@ export default function QueueModal({ visible, onClose }) {
         endPriRef.current = false; setDragEndPri(false); topUNRef.current = false; setDragTopUN(false);
         dragY.setValue(0);
         editRef.current = true;
-        if (boxRef.current) boxRef.current.measureInWindow((x, y, w, h) => { if (y > 0) listTop.current = y; if (h > 0) viewH.current = Math.min(h, Math.max(1, Dimensions.get('window').height - (y > 0 ? y : listTop.current))); });
+        measureBox();
         // More rows are built while a row is held, so there is always list
         // below to scroll into (rows are only ever appended, so the held
         // row and the slots measured so far keep their places).
@@ -923,18 +964,19 @@ export default function QueueModal({ visible, onClose }) {
     const dragPan = useRef(PanResponder.create({
         onStartShouldSetPanResponder: () => false,
         // Only once a row has been picked up, and the finger has moved a little.
-        onMoveShouldSetPanResponderCapture: (_e, g) => armedKey.current != null && Math.abs(g.dy) > DRAG_SLOP,
+        onMoveShouldSetPanResponderCapture: (_e, g) => armedKey.current != null
+            && Math.abs(screenToLogicalDy(g.dx || 0, g.dy || 0)) > DRAG_SLOP,
         onPanResponderTerminationRequest: () => false,
         onPanResponderGrant: (e, g) => {
             dragging.current = true;
             const idx = rowsRef.current.findIndex(r => r.stableKey === armedKey.current);
             if (idx >= 0) { startIdx.current = idx; toIdx.current = idx; }
-            drag.current = { dy: 0, scroll0: scrollY.current, fingerY: e.nativeEvent.pageY };
+            drag.current = { dy: 0, scroll0: scrollY.current, fingerY: screenYToLogical(e.nativeEvent.pageX, e.nativeEvent.pageY) };
             { const l0 = layoutOfRow(startIdx.current); if (l0) drag.current.cell0 = l0.y; }
             edgeSince.current = 0;
             // The sheet may still have been sliding in when it was measured
             // (open the queue and grab a row straight away): measure again now.
-            if (boxRef.current) boxRef.current.measureInWindow((x, y, w, h) => { if (y > 0) listTop.current = y; if (h > 0) viewH.current = Math.min(h, Math.max(1, Dimensions.get('window').height - (y > 0 ? y : listTop.current))); });
+            measureBox();
             const touches0 = e.nativeEvent.touches || [];
             primaryTouch.current = pressTouchId.current != null
                 ? pressTouchId.current
@@ -942,7 +984,9 @@ export default function QueueModal({ visible, onClose }) {
             // Where THIS finger was at the start. g.y0 is the average of every finger on the glass, so a
             // second finger down at that moment used to shift the row away from the finger holding it.
             const mine0 = primaryTouch.current != null ? touches0.find(t => t.identifier === primaryTouch.current) : null;
-            drag.current.startY = mine0 ? mine0.pageY : (g && typeof g.y0 === 'number' ? g.y0 : e.nativeEvent.pageY);
+            drag.current.startY = mine0
+                ? screenYToLogical(mine0.pageX, mine0.pageY)
+                : screenYToLogical(g?.x0 ?? 0, (g && typeof g.y0 === 'number') ? g.y0 : e.nativeEvent.pageY);
             console.log('[QUEUE] drag start: touch=' + primaryTouch.current + ' of ' + touches0.length
                 + ' listTop=' + Math.round(listTop.current) + ' viewH=' + Math.round(viewH.current)
                 + ' contentH=' + Math.round(contentH.current) + ' fingerY=' + Math.round(drag.current.fingerY));
@@ -962,11 +1006,11 @@ export default function QueueModal({ visible, onClose }) {
                 // viewH=0 all through a drag), so there was no scrolling. The sheet
                 // is bottom-anchored with 34 px of padding under the list, so the
                 // height can be worked out from where the list starts.
-                if (!(viewH.current > 0) && listTop.current > 0) viewH.current = Math.max(0, Dimensions.get('window').height - listTop.current - 34);
+                if (!(viewH.current > 0) && listTop.current > 0) viewH.current = Math.max(0, frameLogicalHeight() - listTop.current - 34);
                 if (!(listTop.current > 0) || !(viewH.current > 0)) {
                     // Not measured yet (or the measurement came back as 0): measure again
                     // instead of never scrolling, and say so once in the log.
-                    if (boxRef.current) boxRef.current.measureInWindow((x, y, w, h) => { if (y > 0) listTop.current = y; if (h > 0) viewH.current = Math.min(h, Math.max(1, Dimensions.get('window').height - (y > 0 ? y : listTop.current))); });
+                    measureBox();
                     if (now - lastScrollLog.current > 1500) { lastScrollLog.current = now; console.log('[QUEUE] autoscroll waiting: listTop=' + Math.round(listTop.current) + ' viewH=' + Math.round(viewH.current)); }
                     return;
                 }
@@ -1017,8 +1061,8 @@ export default function QueueModal({ visible, onClose }) {
             const mine = primaryTouch.current != null ? touches.find(t => t.identifier === primaryTouch.current) : null;
             const use = mine || (touches.length === 1 ? touches[0] : null);
             if (use) {
-                drag.current.fingerY = use.pageY;
-                drag.current.dy = use.pageY - (typeof drag.current.startY === 'number' ? drag.current.startY : g.y0);
+                drag.current.fingerY = screenYToLogical(use.pageX, use.pageY);
+                drag.current.dy = drag.current.fingerY - (typeof drag.current.startY === 'number' ? drag.current.startY : screenYToLogical(g.x0 || 0, g.y0 || 0));
             }
             refreshDrag();
         },
@@ -1261,7 +1305,7 @@ export default function QueueModal({ visible, onClose }) {
                 // from asserting something false for that first stretch.
                 <View style={{ flex: 1 }} />
             ) : (
-                <View ref={boxRef} style={{ flex: 1 }} onLayout={(e) => { viewH.current = Math.min(e.nativeEvent.layout.height, Math.max(1, Dimensions.get('window').height - (listTop.current > 0 ? listTop.current : 0))); if (boxRef.current) boxRef.current.measureInWindow((x, y, w, h) => { if (y > 0) listTop.current = y; if (h > 0) viewH.current = Math.min(h, Math.max(1, Dimensions.get('window').height - (y > 0 ? y : listTop.current))); }); }} {...dragPan.panHandlers}>
+                <View ref={boxRef} style={{ flex: 1 }} onLayout={(e) => { viewH.current = Math.min(e.nativeEvent.layout.height, Math.max(1, frameLogicalHeight() - (listTop.current > 0 ? listTop.current : 0))); measureBox(); }} {...dragPan.panHandlers}>
                 <FlatList
                     ref={listRef}
                     scrollEventThrottle={16}
@@ -1280,7 +1324,7 @@ export default function QueueModal({ visible, onClose }) {
                     renderItem={renderItem}
                     showsVerticalScrollIndicator={false}
                     style={{ flex: 1 }}
-                    contentContainerStyle={{ paddingBottom: sheetBottomPad() }}
+                    contentContainerStyle={{ paddingBottom: bottomPad }}
                     // Same fix as before, FlatList supports the same prop —
                     // keeps whatever's currently on screen anchored in place
                     // when a promote/remove changes content above it,

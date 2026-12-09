@@ -423,6 +423,10 @@ class AudioEngine: RCTEventEmitter {
             // In-app debug log viewer (no Xcode/console access on a
             // sideloaded/GH-Actions build) — see debugLog()'s own comment.
             "DebugLog",
+            // Physical device orientation. The app is portrait-only; the
+            // Player draws its own content sideways instead of rotating the
+            // interface. See beginDeviceOrientationTrackingIfNeeded().
+            "DeviceOrientationChanged",
         ]
     }
 
@@ -447,8 +451,61 @@ class AudioEngine: RCTEventEmitter {
         sendEvent(withName: "DebugLog", body: ["message": message, "at": Date().timeIntervalSince1970])
     }
 
+    // The app is portrait-only now. The Player still needs to know when the
+    // phone itself is held sideways, so it can draw its content rotated in
+    // place without asking iOS to rotate anything. Started once, here, and
+    // the notification only reports the three stable orientations (portrait /
+    // landscape left / landscape right); face-up, face-down, unknown and
+    // upside-down keep the last stable value.
+    private var lastStableDeviceOrientation = "portrait"
+    private var deviceOrientationObserver: NSObjectProtocol?
+
+    private func beginDeviceOrientationTrackingIfNeeded() {
+        if !Thread.isMainThread {
+            DispatchQueue.main.async { [weak self] in self?.beginDeviceOrientationTrackingIfNeeded() }
+            return
+        }
+        if !UIDevice.current.isGeneratingDeviceOrientationNotifications {
+            UIDevice.current.beginGeneratingDeviceOrientationNotifications()
+        }
+        if let current = AudioEngine.stableOrientationName(UIDevice.current.orientation) {
+            lastStableDeviceOrientation = current
+        }
+        guard deviceOrientationObserver == nil else { return }
+        deviceOrientationObserver = NotificationCenter.default.addObserver(
+            forName: UIDevice.orientationDidChangeNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            guard let self = self else { return }
+            guard let value = AudioEngine.stableOrientationName(UIDevice.current.orientation),
+                  value != self.lastStableDeviceOrientation else { return }
+            self.lastStableDeviceOrientation = value
+            // Always safe: the JS AudioEngine module keeps permanent
+            // listeners (PlaybackState and friends) on this emitter, so the
+            // value is cached even when no Player is listening to it.
+            self.sendEvent(withName: "DeviceOrientationChanged", body: ["orientation": value])
+        }
+    }
+
+    private static func stableOrientationName(_ orientation: UIDeviceOrientation) -> String? {
+        switch orientation {
+        case .portrait: return "portrait"
+        case .landscapeLeft: return "landscapeLeft"
+        case .landscapeRight: return "landscapeRight"
+        default: return nil
+        }
+    }
+
+    deinit {
+        if let observer = deviceOrientationObserver {
+            NotificationCenter.default.removeObserver(observer)
+        }
+    }
+
     override init() {
         super.init()
+        beginDeviceOrientationTrackingIfNeeded()
         activeNode = nodeA
 
         var normalizerDesc = AudioComponentDescription()
@@ -6173,116 +6230,21 @@ class AudioEngine: RCTEventEmitter {
         }
     }
 
-    // JS asks this before opening the Player: only landscape needs the
-    // screen underneath hidden while the Player rotates into place. Flat /
-    // unknown devices fall back to the window's own proportions.
-    @objc(getDeviceLandscape:rejecter:)
-    func getDeviceLandscape(_ resolve: @escaping RCTPromiseResolveBlock, rejecter reject: @escaping RCTPromiseRejectBlock) {
-        if !UIDevice.current.isGeneratingDeviceOrientationNotifications {
-            UIDevice.current.beginGeneratingDeviceOrientationNotifications()
-        }
-        let o = UIDevice.current.orientation
-        if o.isLandscape {
-            resolve(true)
-            return
-        }
-        if o == .unknown, let w = UIApplication.shared.windows.first(where: { $0.isKeyWindow })?.bounds {
-            resolve(w.width > w.height)
-            return
-        }
-        resolve(false)
-    }
-
-    // MARK: - Player rotation
-
-    // The Player is the only screen allowed to turn sideways. AppDelegate
-    // reads gSySlateOrientationMask, so setting it here changes what iOS lets
-    // the whole app do; every other screen puts it back to portrait when the
-    // Player closes.
-    //
-    // mode == "player": allow landscape and, if the phone is already held
-    // sideways, request that exact interface orientation now. A flat/unknown
-    // device is left alone (the mask still lets it rotate later).
-    // mode == "portrait": portrait mask and a portrait request.
-    //
-    // Resolves once the rotation animation finishes, with a 0.6 s fallback so
-    // a caller can never hang when there is no transition to wait for.
-    @objc(setPlayerOrientation:resolver:rejecter:)
-    func setPlayerOrientation(_ mode: String, resolver resolve: @escaping RCTPromiseResolveBlock, rejecter reject: RCTPromiseRejectBlock) {
+    // The physical orientation of the phone, independent of the app's fixed
+    // portrait interface. JS reads this before opening the Player (to pick the
+    // open animation) and keeps listening for changes (so the Player can draw
+    // its content rotated). Flat/unknown/upside-down are ignored; the last
+    // stable value is returned instead.
+    @objc(getDeviceOrientation:rejecter:)
+    func getDeviceOrientation(_ resolve: @escaping RCTPromiseResolveBlock, rejecter reject: @escaping RCTPromiseRejectBlock) {
+        // Do the setup and the read on the main thread: that is where UIKit
+        // reports a meaningful orientation right after notifications start.
         DispatchQueue.main.async {
-            let wantsPlayer = (mode == "player")
-            gSySlateOrientationMask = wantsPlayer ? .allButUpsideDown : .portrait
-
-            // UIDevice.orientation only reports a real value once notifications
-            // are being generated. Start them the first time the Player asks,
-            // instead of paying for them on every other screen.
-            if wantsPlayer && !UIDevice.current.isGeneratingDeviceOrientationNotifications {
-                UIDevice.current.beginGeneratingDeviceOrientationNotifications()
+            self.beginDeviceOrientationTrackingIfNeeded()
+            if let current = AudioEngine.stableOrientationName(UIDevice.current.orientation) {
+                self.lastStableDeviceOrientation = current
             }
-
-            // Device left/right is the opposite of interface left/right.
-            var target: UIInterfaceOrientation? = nil
-            if wantsPlayer {
-                let device = UIDevice.current.orientation
-                if device.isLandscape {
-                    target = (device == .landscapeLeft) ? .landscapeRight : .landscapeLeft
-                }
-            } else {
-                target = .portrait
-            }
-
-            let window = UIApplication.shared.windows.first(where: { $0.isKeyWindow }) ?? UIApplication.shared.windows.first
-            let root = window?.rootViewController
-
-            var finished = false
-            func finish() {
-                if finished { return }
-                finished = true
-                resolve(nil)
-            }
-
-            if #available(iOS 16.0, *) {
-                if let scene = window?.windowScene {
-                    if let target = target {
-                        scene.requestGeometryUpdate(.iOS(interfaceOrientations: AudioEngine.maskFor(target))) { _ in }
-                    }
-                    root?.setNeedsUpdateOfSupportedInterfaceOrientations()
-                }
-            } else if let target = target {
-                UIDevice.current.setValue(target.rawValue, forKey: "orientation")
-                UIViewController.attemptRotationToDeviceOrientation()
-            }
-
-            // No target means the phone is flat/unknown in player mode: do not
-            // rotate it, just let the new mask take effect for later.
-            guard target != nil else { finish(); return }
-
-            // A transition coordinator only exists once the rotation has
-            // actually started, so retry briefly instead of resolving on the
-            // first nil and racing the system animation.
-            var waits = 0
-            func waitForTransition() {
-                if finished { return }
-                if let coordinator = root?.transitionCoordinator {
-                    _ = coordinator.animate(alongsideTransition: nil) { _ in finish() }
-                    return
-                }
-                waits += 1
-                if waits >= 6 { finish(); return }
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { waitForTransition() }
-            }
-            DispatchQueue.main.async { waitForTransition() }
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { finish() }
-        }
-    }
-
-    private static func maskFor(_ orientation: UIInterfaceOrientation) -> UIInterfaceOrientationMask {
-        switch orientation {
-        case .portrait: return .portrait
-        case .portraitUpsideDown: return .portraitUpsideDown
-        case .landscapeLeft: return .landscapeLeft
-        case .landscapeRight: return .landscapeRight
-        @unknown default: return .allButUpsideDown
+            resolve(self.lastStableDeviceOrientation)
         }
     }
 

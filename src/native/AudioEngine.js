@@ -150,20 +150,6 @@ const AudioEngine = {
     // Stereo width (0 to 2, 1 = as recorded) and balance (-1 left to 1 right, 0 = centre).
     setSpatial: (width, balance) => { try { NativeAudioEngine.setSpatial(width, balance); } catch (e) { } },
     setVisualizerEnabled: (on) => { try { NativeAudioEngine.setVisualizerEnabled(!!on); } catch (e) { } },
-    // Only the Player screen uses this. 'player' allows landscape (and, if
-    // the phone is already sideways, rotates to it); 'portrait' puts the
-    // whole app back to portrait. Resolves after the rotation finishes.
-    setPlayerOrientation: (mode) => {
-        try { return NativeAudioEngine.setPlayerOrientation(mode === 'player' ? 'player' : 'portrait'); }
-        catch (e) { return Promise.resolve(); }
-    },
-    // true when the device itself is currently held sideways. Used before
-    // opening the Player, so the screen underneath can be hidden before the
-    // rotation (only the Player may be landscape).
-    getDeviceLandscape: () => {
-        try { return NativeAudioEngine.getDeviceLandscape(); }
-        catch (e) { return Promise.resolve(false); }
-    },
     scratchPrefetch: (on) => { try { NativeAudioEngine.scratchPrefetch(!!on); } catch (e) { } },
     scratchEnd: () => NativeAudioEngine.scratchEnd(),
     setVolume: (volume) => NativeAudioEngine.setVolume(volume),

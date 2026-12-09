@@ -4,7 +4,7 @@ import { usePlayback } from '../context/PlaybackContext';
 import { useTheme } from '../context/ThemeContext';
 import { BUILT_IN_PRESETS, sortByOrder } from '../utils/eq';
 import { getCustomPresets, getHiddenPresets, getPresetOrder, toStablePath } from '../utils/storage';
-import BottomSheet, { useSheetGuard, sheetBottomPad } from './BottomSheet';
+import BottomSheet, { useSheetGuard, useSheetBottomPad } from './BottomSheet';
 
 // Picking a preset changes your CURRENT EQ (the one that plays unless a song or playlist has its own).
 // With "EQ per playlist and song" on, the footer also lets you give a preset to this playlist or to songs;
@@ -15,6 +15,7 @@ export default function EQModal({ visible, onClose, playlistPath, pickMode = fal
     const { theme, base } = useTheme();
     const { eqPresetId, changeEQPreset, deviceEQOn, outputRoute, eqLayer, eqOverride, playlistEQMap, assignPlaylistEQ, assignSongEQ, currentTrack, currentPlaylist } = usePlayback();
     const { guard, contentDragging } = useSheetGuard();
+    const bottomPad = useSheetBottomPad();
     const [eqPresets, setEqPresets] = useState(BUILT_IN_PRESETS);
     const [allPresets, setAllPresets] = useState(BUILT_IN_PRESETS);
 
@@ -107,7 +108,7 @@ export default function EQModal({ visible, onClose, playlistPath, pickMode = fal
                     <Text style={[s.overrideText, { color: base.textFaint, paddingHorizontal: 24, marginBottom: 4 }]}>{outputRoute.name}</Text>
                 ) : null}
             </View>}>
-            <ScrollView style={{ flex: 1 }} showsVerticalScrollIndicator={false} scrollEventThrottle={16} scrollEnabled={!contentDragging} contentContainerStyle={{ paddingBottom: sheetBottomPad() }}
+            <ScrollView style={{ flex: 1 }} showsVerticalScrollIndicator={false} scrollEventThrottle={16} scrollEnabled={!contentDragging} contentContainerStyle={{ paddingBottom: bottomPad }}
                 onScroll={(e) => { guard.current.atTop = e.nativeEvent.contentOffset.y <= 2; }}>
                 {eqPresets.length === 0
                     ? <Text style={[s.empty, { color: base.textFaint }]}>No presets visible — manage in Settings</Text>

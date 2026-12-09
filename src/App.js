@@ -58,7 +58,6 @@ import { getPlaylistCovers } from './utils/storage';
 import { subscribeLibraryDirty } from './utils/mirrorSync';
 import { fillSongDurations } from './utils/durations';
 import { BACK_GESTURE_VELOCITY_IMPACT } from './utils/layout';
-import { useUnderlayHidden } from './utils/underlay';
 
 // Real cause of "background is a mixture of all screens" (torn/overlapping
 // content from two different tabs painting at once, e.g. Playlists' grid
@@ -138,6 +137,18 @@ const playerSlideLite = ({ current, inverted, layouts: { screen } }) => ({
         transform: [{ translateY: Animated.multiply(current.progress.interpolate({ inputRange: [0, 1], outputRange: [screen.height, 0], extrapolate: 'clamp' }), inverted) }],
     },
 });
+
+// The Player opened while the phone is already sideways. The app itself stays
+// portrait and the Player draws its content rotated in place, so a slide-up
+// would move sideways; a short fade in/out is the only movement. No overlay
+// or dimming of the screen underneath.
+const playerFade = ({ current }) => ({
+    cardStyle: { opacity: current.progress },
+});
+const playerFadeSpec = {
+    open: { animation: 'timing', config: { duration: 160 } },
+    close: { animation: 'timing', config: { duration: 160 } },
+};
 
 // Nesting these two inside their own stack (instead of PlaylistDetail living
 // at the top-level Root stack) keeps the tab bar visible while viewing a
@@ -257,10 +268,6 @@ function Tabs() {
 function MainLayout() {
     const { base } = useTheme();
     const { backgroundImageEnabled, backgroundImageUri } = usePreferences();
-    // The tabs + mini player are hidden as one while the Player rotates in or
-    // out (only the Player may be landscape — see utils/underlay.js). The
-    // wrapper's own background is the app background, revealed by the fade.
-    const underlay = useUnderlayHidden();
     // Real cause of "custom background only shows on the Player, not on
     // Settings/Playlists/All Songs" (confirmed from a screen recording:
     // toggle ON, image visible on Player, plain black everywhere else):
@@ -272,15 +279,8 @@ function MainLayout() {
     const hasImage = !!(backgroundImageEnabled && backgroundImageUri);
     return (
         <View style={{ flex: 1, backgroundColor: hasImage ? 'transparent' : base.bg }}>
-            <Animated.View
-                style={{ flex: 1, opacity: underlay.opacity }}
-                pointerEvents={underlay.hidden ? 'none' : 'auto'}
-                accessibilityElementsHidden={underlay.hidden}
-                importantForAccessibility={underlay.hidden ? 'no-hide-descendants' : 'auto'}
-            >
-                <Tabs />
-                <MiniPlayer />
-            </Animated.View>
+            <Tabs />
+            <MiniPlayer />
         </View>
     );
 }
@@ -666,7 +666,16 @@ function AppInner() {
                             <Root.Screen
                                 name="Player"
                                 component={PlayerScreen}
-                                options={() => ({
+                                options={({ route }) => (route.params?.openedLandscape ? {
+                                    // Opened while the phone was sideways: short fade, no
+                                    // slide (a slide would move across the physical screen).
+                                    // The Player adds its own logical-down dismiss gesture;
+                                    // the navigator's screen-axis gesture is off.
+                                    cardStyleInterpolator: playerFade,
+                                    transitionSpec: playerFadeSpec,
+                                    gestureEnabled: false,
+                                    gestureResponseDistance: winH,
+                                } : {
                                     ...TransitionPresets.ModalSlideFromBottomIOS,
                                     ...(liteMotion.on ? { cardStyleInterpolator: playerSlideLite } : {}),
                                     gestureEnabled: true,

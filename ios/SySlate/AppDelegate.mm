@@ -4,12 +4,9 @@
 #import <React/RCTRootView.h>
 #import <React/RCTLinkingManager.h>
 
-// The whole app is portrait unless the Player asks for landscape through
-// AudioEngine.setPlayerOrientation. The plist allows both landscape
-// directions, and this global is what the window's supported mask actually
-// reads, so changing it at runtime is enough for iOS to rotate.
-UIInterfaceOrientationMask gSySlateOrientationMask = UIInterfaceOrientationMaskPortrait;
-
+// The app is portrait-only. The Player draws its own content rotated when the
+// phone is held sideways (see AudioEngine's physical-orientation bridge), so
+// iOS never rotates the interface at all.
 @implementation AppDelegate
 
 - (BOOL)application:(UIApplication *)application didFinishLaunchingWithOptions:(NSDictionary *)launchOptions
@@ -36,12 +33,11 @@ UIInterfaceOrientationMask gSySlateOrientationMask = UIInterfaceOrientationMaskP
   return YES;
 }
 
-// Reads the runtime mask set by AudioEngine.setPlayerOrientation. It starts
-// at portrait, so every screen except the Player stays portrait just as
-// before; the Player opts into landscape for its lifetime.
+// Portrait only, always. The Player's sideways view is a rotation of its own
+// content, not an interface orientation.
 - (UIInterfaceOrientationMask)application:(UIApplication *)application supportedInterfaceOrientationsForWindow:(UIWindow *)window
 {
-  return gSySlateOrientationMask;
+  return UIInterfaceOrientationMaskPortrait;
 }
 
 - (BOOL)application:(UIApplication *)application openURL:(NSURL *)url options:(NSDictionary<UIApplicationOpenURLOptionsKey,id> *)options

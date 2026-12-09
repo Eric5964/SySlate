@@ -1,5 +1,5 @@
 import React, { useEffect, useState, useRef, useCallback, useMemo, startTransition } from 'react';
-import { View, Text, TouchableOpacity, StyleSheet, Animated, Easing, AppState, useWindowDimensions } from 'react-native';
+import { View, Text, TouchableOpacity, StyleSheet, Animated, Easing, AppState, useWindowDimensions, PanResponder } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { playerArtUri } from '../utils/embeddedArt';
 import { getProgressSeed } from '../utils/progressSeed';
@@ -8,6 +8,8 @@ import MaskedView from '@react-native-masked-view/masked-view';
 import { LinearGradient } from 'expo-linear-gradient';
 import AudioEngine, { useProgress, usePlaybackState, matchProgress, peekLastProgress, peekDisplayFlip, State } from '../native/AudioEngine';
 import { useNavigation, useRoute } from '@react-navigation/native';
+import { TransitionPresets } from '@react-navigation/stack';
+import { liteMotion } from '../utils/liteMotion';
 import { usePlayback } from '../context/PlaybackContext';
 import { useLibrary } from '../context/LibraryContext';
 import { usePreferences } from '../context/PreferencesContext';
@@ -29,10 +31,27 @@ import SongVisualizer from '../components/SongVisualizer';
 import { mixHex } from '../utils/color';
 import { getPlayCounts, peekPlayCount, playCountKey, playCountKeyN, subscribePlayCount } from '../utils/storage';
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { TOP_PAD } from '../utils/layout';
-import { setUnderlayHidden } from '../utils/underlay';
+import { TOP_PAD, BACK_GESTURE_VELOCITY_IMPACT } from '../utils/layout';
+import useDeviceOrientation from '../hooks/useDeviceOrientation';
+import { isLandscapeOrientation } from '../native/deviceOrientation';
+import { PlayerFrameContext } from '../context/PlayerFrameContext';
 
 const CONTENT_MAX = 640;
+
+// Opening/closing the Player while it is drawn sideway: a short fade, never a
+// slide (a slide would move across the physical screen). These mirror the ones
+// App.js uses for the same route, so the screen can put the normal portrait
+// transition back when the frame returns to portrait while it is open.
+const playerFade = ({ current }) => ({ cardStyle: { opacity: current.progress } });
+const playerFadeSpec = {
+    open: { animation: 'timing', config: { duration: 160 } },
+    close: { animation: 'timing', config: { duration: 160 } },
+};
+const playerSlideLite = ({ current, inverted, layouts: { screen } }) => ({
+    cardStyle: {
+        transform: [{ translateY: Animated.multiply(current.progress.interpolate({ inputRange: [0, 1], outputRange: [screen.height, 0], extrapolate: 'clamp' }), inverted) }],
+    },
+});
 
 // The elapsed time. The player is only asked for its position every half
 // second, so the seconds used to run up to half a second behind the lock
@@ -115,30 +134,16 @@ export default function PlayerScreen() {
     const { theme, base } = useTheme();
     const insets = useSafeAreaInsets();
     const { width: winW, height: winH } = useWindowDimensions();
-    // The portrait width of this device, whatever the current orientation is.
-    // Using the short side means the cover stays exactly the same size when
-    // the Player turns sideways (372 on a 14 Plus), as requested — only the
-    // arrangement changes, never any element's size.
-    const PORTRAIT_W = Math.min(winW, winH);
-    const isLandscape = winW > winH;
+    // The app is portrait-only now: P_W/P_H are the device's portrait width
+    // and height and never change while the Player is open. The cover keeps
+    // the same size in both arrangements (a rotated Player doesn't resize
+    // anything, it only draws the content sideways).
+    const P_W = Math.min(winW, winH);
+    const P_H = Math.max(winW, winH);
     // Phones: the cover fills the width (as always). Tablets: COVER would be taller than the room above the
     // controls, so the cover is limited by the screen height, and the info / progress / buttons stay a readable width.
-    const COVER = PORTRAIT_W >= 600 ? Math.round(Math.min(PORTRAIT_W - 56, Math.max(winW, winH) * 0.42, 560)) : PORTRAIT_W - 56;
-    const CONTENT_W = Math.min(PORTRAIT_W, CONTENT_MAX);
-    // Landscape row geometry. The cover keeps its portrait size and is
-    // vertically centred in the area above the bottom inset; the right
-    // column starts one 24 pt gap after it, inside the side safe areas.
-    const landscapeCoverTop = Math.max(insets.top, Math.round((winH - insets.bottom - COVER) / 2));
-    const rightColumnLeft = insets.left + COVER + 24;
-    // The landscape right column shares one set of edges: the top buttons,
-    // the title/artist, the progress bar and the controls all use
-    // rightColumnLeft / winW - insets.right - 16, with the top buttons at
-    // the cover's top and the controls at the cover's bottom. No per-block
-    // left or right padding is used anywhere in it.
-    // (The behind-controls visualizer starts at the cover's vertical middle
-    // and runs to the bottom, but only across the right column so it never
-    // paints over the cover.)
-    const landscapeVizTop = Math.round(landscapeCoverTop + COVER / 2);
+    const COVER = P_W >= 600 ? Math.round(Math.min(P_W - 56, P_H * 0.42, 560)) : P_W - 56;
+    const CONTENT_W = Math.min(P_W, CONTENT_MAX);
     const lyricNeutral = isNeutralColor(theme.accent);
     const lyricActiveColor = lyricNeutral ? base.text : theme.accent;
     const lyricIdleColor = lyricNeutral ? base.textFaint : base.textDim;
@@ -247,7 +252,85 @@ export default function PlayerScreen() {
     // Player tends to stay mounted for the whole session, this is likely
     // why play count looked "off" here even after confirming the actual
     // preference was on.
-    const { playerVizCover, playerVizBehind, performanceMode, showPlayCount, artistSeparator, lyricsResyncSec, lyricsOffsetSec, lyricsGapSec, lyricsArrows, coverShape, showPlayerCover, coverShadow, lyricsScrollLocked, artistDisplayJoin, lyricsMode, djDisc, djDiscType, djDiscAssist, djDiscSpin, djDiscTouch, autoShowLyrics, autoShowDisc, discRpmValue, playerOutline, playerBtns, crossfadeEnabled, crossfadeDuration, crossfadeDurationEndOfTrack } = usePreferences();
+    const { playerVizCover, playerVizBehind, performanceMode, showPlayCount, artistSeparator, lyricsResyncSec, lyricsOffsetSec, lyricsGapSec, lyricsArrows, coverShape, showPlayerCover, coverShadow, lyricsScrollLocked, artistDisplayJoin, lyricsMode, djDisc, djDiscType, djDiscAssist, djDiscSpin, djDiscTouch, autoShowLyrics, autoShowDisc, discRpmValue, playerOutline, playerBtns, crossfadeEnabled, crossfadeDuration, crossfadeDurationEndOfTrack, playerRotation } = usePreferences();
+
+    // The app never rotates. When the phone is physically sideways and the
+    // Player's rotation setting is Auto, the Player draws its content rotated
+    // 90 degrees inside a frame whose logical width/height are swapped. The
+    // frame flip happens under a short veil; nothing outside the Player
+    // changes, moves, dims or fades.
+    const deviceOrientation = useDeviceOrientation();
+    const wantRotated = playerRotation === 'auto' && isLandscapeOrientation(deviceOrientation);
+    const wantDeg = deviceOrientation === 'landscapeRight' ? '-90deg' : '90deg';
+    const [frameRotated, setFrameRotated] = useState(wantRotated);
+    const [frameDeg, setFrameDeg] = useState(wantDeg);
+    const frameRotatedRef = useRef(frameRotated);
+    frameRotatedRef.current = frameRotated;
+    const frameDegRef = useRef(frameDeg);
+    frameDegRef.current = frameDeg;
+    const P_WRef = useRef(P_W);
+    P_WRef.current = P_W;
+    // The veil is inside the Player frame: fade it in (~90 ms), swap the
+    // arrangement underneath, fade it out (~160 ms). Never outside the Player.
+    const rotationVeil = useRef(new Animated.Value(0)).current;
+    useEffect(() => {
+        if (frameRotatedRef.current === wantRotated && frameDegRef.current === wantDeg) return undefined;
+        rotationVeil.stopAnimation();
+        let cancelled = false;
+        Animated.timing(rotationVeil, { toValue: 1, duration: 90, useNativeDriver: true }).start(({ finished }) => {
+            if (!finished || cancelled) return;
+            setFrameRotated(wantRotated);
+            setFrameDeg(wantDeg);
+            Animated.timing(rotationVeil, { toValue: 0, duration: 160, useNativeDriver: true }).start();
+        });
+        return () => { cancelled = true; };
+    }, [wantRotated, wantDeg, rotationVeil]);
+    // Virtual insets of the rotated frame: the notch/home area moves to the
+    // logical left/right sides, while the logical top/bottom get a small
+    // fixed breathing room.
+    const fInset = frameRotated
+        ? { top: 16, bottom: 16, left: insets.top, right: insets.top }
+        : insets;
+    const frameW = frameRotated ? P_H : P_W;
+    const frameH = frameRotated ? P_W : P_H;
+    // The cover keeps its portrait size and is vertically centred in the
+    // logical frame; the right column starts one 24 pt gap after it and is
+    // one single absolutely-positioned column (top buttons / info+progress /
+    // controls) exactly as tall as the cover.
+    const landscapeCoverTop = Math.max(fInset.top, Math.round((frameH - fInset.bottom - COVER) / 2));
+    const rightColumnLeft = fInset.left + COVER + 24;
+    const rightColumnRight = fInset.right + 16;
+    const landscapeVizTop = Math.round(landscapeCoverTop + COVER / 2);
+    const frameValue = useMemo(() => ({
+        rotated: frameRotated,
+        width: frameW,
+        height: frameH,
+        insets: fInset,
+        deg: frameDeg,
+    }), [frameRotated, frameW, frameH, fInset.top, fInset.bottom, fInset.left, fInset.right, frameDeg]);
+    // A sideways frame never uses the navigator's screen-axis dismiss gesture,
+    // and enters/leaves with the short fade instead of a slide. Back in
+    // portrait the ordinary transition is restored, so closing while upright
+    // still slides down as it always has.
+    useEffect(() => {
+        if (frameRotated) {
+            navigation.setOptions({
+                gestureEnabled: false,
+                cardStyleInterpolator: playerFade,
+                transitionSpec: playerFadeSpec,
+            });
+            return;
+        }
+        navigation.setOptions({
+            ...TransitionPresets.ModalSlideFromBottomIOS,
+            cardStyleInterpolator: liteMotion.on
+                ? playerSlideLite
+                : TransitionPresets.ModalSlideFromBottomIOS.cardStyleInterpolator,
+            gestureEnabled: !showQueueRef.current,
+            gestureResponseDistance: P_H,
+            gestureVelocityImpact: BACK_GESTURE_VELOCITY_IMPACT,
+        });
+    }, [frameRotated, navigation, P_H]);
 
     // The count is credited once a song passes half way, so the shown count is read again
     // at that moment (it used to stay stale until the next song). The `cancelled` flag stops a
@@ -293,7 +376,12 @@ export default function PlayerScreen() {
     const shownCount = pc.id === currentTrack?.id ? pc.n : (peekPlayCount(currentTrack?.id) ?? 0);
     const progressRef = useRef(null);
     const controlsRef = useRef(null);
-    const progressLayout = useRef({ pageX: 28, width: CONTENT_W - 56 });
+    // The rotated Player content lives inside this frame. Measuring relative
+    // to it gives logical (unrotated) coordinates for the progress bar and
+    // the controls row, which is what the sideways layout needs.
+    const frameRef = useRef(null);
+    const controlsTopLogicalRef = useRef(0);
+    const progressLayout = useRef({ x: 28, width: CONTENT_W - 56 });
     const [dragRatio, setDragRatio] = useState(null);
     const [barW, setBarW] = useState(CONTENT_W - 56);
     const seekChainRef = useRef(Promise.resolve());
@@ -349,7 +437,9 @@ export default function PlayerScreen() {
     // True from the first scrub move until its release is committed. A position reading that landed in that gap used to
     // restart the bar at the song's real spot for one frame (the "jump back" flash right after grabbing the bar).
     const scrubHoldRef = useRef(false);
-    const lastTouchX = useRef(0);
+    const lastTouchPoint = useRef({ x: 0, y: 0 });
+    const P_HRef = useRef(P_H);
+    P_HRef.current = P_H;
 
     // One continuous animation running at the song's actual real-time rate,
     // instead of a new mini-animation restarted on every progress hook tick.
@@ -398,19 +488,42 @@ export default function PlayerScreen() {
     };
 
     const measureProgress = () => {
-        progressRef.current?.measure((_x, _y, w, _h, pageX) => {
-            if (w > 0) progressLayout.current = { pageX, width: w };
+        const node = progressRef.current;
+        if (!node) return;
+        if (frameRotatedRef.current && frameRef.current) {
+            node.measureLayout(frameRef.current, (x, y, w) => {
+                if (w > 0) {
+                    progressLayout.current = { x, width: w };
+                    // Anything above the progress block can start the dismiss
+                    // swipe (same zone the upright Player allows).
+                    dismissLimitRef.current = Math.max(0, y - 6);
+                }
+            }, () => { });
+            return;
+        }
+        node.measure((_x, _y, w, _h, pageX) => {
+            if (w > 0) progressLayout.current = { x: pageX, width: w };
         });
     };
 
-    const touchToRatio = (pageX) => Math.max(0.002, Math.min(0.99,
-        (pageX - progressLayout.current.pageX) / progressLayout.current.width
+    // RN reports absolute screen coordinates. Inside the rotated frame the
+    // logical bar runs along the physical screen's other axis, so the touch
+    // is mapped back into the frame before it is turned into a ratio:
+    //   90deg:  logicalX = screenY
+    //  -90deg:  logicalX = frameWidth - screenY   (frameWidth = portrait height)
+    const screenToLogicalX = (sx, sy) => {
+        if (!frameRotatedRef.current) return sx;
+        return frameDegRef.current === '-90deg' ? P_HRef.current - sy : sy;
+    };
+
+    const touchToRatio = (absoluteX, absoluteY) => Math.max(0.002, Math.min(0.99,
+        (screenToLogicalX(absoluteX, absoluteY) - progressLayout.current.x) / progressLayout.current.width
     ));
 
     // A gesture that was taken over (a vertical swipe starting on the bar closes the screen instead) must not seek: since the
     // scrub only starts once the pan has really moved sideways, such a gesture never touches dragRatio in the first place.
 
-    const onScrub = (absoluteX, commit, src) => {
+    const onScrub = (absoluteX, absoluteY, commit, src) => {
         if (commit) scrubHoldRef.current = false;
         // Already committed this gesture (the safety timer, or the tap handler): a second commit leaves the bar alone
         // (it used to stop the bar at the touch spot until the next poll).
@@ -422,7 +535,7 @@ export default function PlayerScreen() {
         if (commit && (src === 'timer' || src === 'end')) {
             const lastSeek = lastNativeSeekRef.current;
             const repeatId = currentTrack?._qid ?? currentTrack?.id ?? null;
-            if (Math.abs(touchToRatio(absoluteX) - lastSeek.ratio) < 0.005 && lastSeek.id === repeatId && Date.now() - lastSeek.at < 4000) {
+            if (Math.abs(touchToRatio(absoluteX, absoluteY) - lastSeek.ratio) < 0.005 && lastSeek.id === repeatId && Date.now() - lastSeek.at < 4000) {
                 console.log('[SEEK-DEBUG] commit skipped: same spot as the seek just made', { src });
                 committedRef.current = true;
                 clearTimeout(stuckSafetyTimer.current);
@@ -430,8 +543,8 @@ export default function PlayerScreen() {
                 return;
             }
         }
-        lastTouchX.current = absoluteX;
-        const ratio = touchToRatio(absoluteX);
+        lastTouchPoint.current = { x: absoluteX, y: absoluteY };
+        const ratio = touchToRatio(absoluteX, absoluteY);
         scrubHoldRef.current = !commit;
         setDragRatio(ratio);
         stopAnim();
@@ -449,7 +562,7 @@ export default function PlayerScreen() {
             clearTimeout(stuckSafetyTimer.current);
             stuckSafetyTimer.current = setTimeout(() => {
                 if (gestureEndedRef.current) return;   // the finger is already up: nothing is waiting to be committed
-                onScrubRef.current(lastTouchX.current, true, 'timer');
+                onScrubRef.current(lastTouchPoint.current.x, lastTouchPoint.current.y, true, 'timer');
             }, 1200);
             return;
         }
@@ -637,8 +750,19 @@ export default function PlayerScreen() {
         // and hold it at a spot the finger never meant to choose. Wait for a
         // move that is genuinely more horizontal than vertical before taking it.
         if (!realDragMovedRef.current) {
-            const tx = Math.abs(e.nativeEvent.translationX || 0);
-            const ty = Math.abs(e.nativeEvent.translationY || 0);
+            // Screen-axis translation -> logical translation. A sideways
+            // Player means the bar runs along the physical screen's other
+            // axis, so all direction checks use the mapped values.
+            const rawX = e.nativeEvent.translationX || 0;
+            const rawY = e.nativeEvent.translationY || 0;
+            const logicalX = frameRotatedRef.current
+                ? (frameDegRef.current === '-90deg' ? -rawY : rawY)
+                : rawX;
+            const logicalY = frameRotatedRef.current
+                ? (frameDegRef.current === '-90deg' ? rawX : -rawX)
+                : rawY;
+            const tx = Math.abs(logicalX);
+            const ty = Math.abs(logicalY);
             // Natural scrubbing drifts up and down a little: anything up to about 55 degrees off horizontal still counts.
             if (tx < 8 || ty >= tx * 1.5) return;
         }
@@ -647,7 +771,7 @@ export default function PlayerScreen() {
         // finger then moves on, the release must still commit its own, final spot: before, it was ignored as
         // "already committed", the bar showed the drag, and then snapped back to where the sound really was.
         committedRef.current = false;
-        onScrubRef.current(e.nativeEvent.absoluteX, false);
+        onScrubRef.current(e.nativeEvent.absoluteX, e.nativeEvent.absoluteY, false);
     }).current;
 
     const onProgressStateChange = useRef((e) => {
@@ -688,7 +812,7 @@ export default function PlayerScreen() {
                 holdDismissRef.current(false);
                 return;
             }
-            onScrubRef.current(absoluteX, true, 'end');
+            onScrubRef.current(absoluteX, e.nativeEvent.absoluteY, true, 'end');
             scrubHoldRef.current = false;
             holdDismissRef.current(false);
         }
@@ -730,7 +854,7 @@ export default function PlayerScreen() {
             // inheriting whatever the last drag left behind.
             committedRef.current = false;
             gestureTrackIdRef.current = nowTrackIdRef.current;
-            onScrubRef.current(e.nativeEvent.absoluteX, true, 'tap');
+            onScrubRef.current(e.nativeEvent.absoluteX, e.nativeEvent.absoluteY, true, 'tap');
         }
     }).current;
 
@@ -1093,7 +1217,18 @@ export default function PlayerScreen() {
     // it is switched off too, but that is done directly in setDiscTouching (fast path above).
     const showQueueRef = useRef(false);
     showQueueRef.current = showQueue;
-    useEffect(() => { navigation.setOptions({ gestureEnabled: !showQueue }); }, [navigation, showQueue]);
+    // Any sheet or popup on top of the Player. A sideways frame renders them
+    // inline (not in a Modal), so the Player's own dismiss swipe must stay out
+    // of their way just like the navigator's gesture stays disabled while the
+    // queue is open.
+    const sheetsOpenRef = useRef(false);
+    sheetsOpenRef.current = showEQ || showQueue || showSleepTimer || showSpeed;
+    // Lyrics that are showing and allowed to scroll keep their own vertical
+    // drag; the dismiss swipe stays off there (it still works when the lyrics
+    // are locked, exactly like the upright Player's own gesture).
+    const lyricsDragRef = useRef(false);
+    lyricsDragRef.current = !!(showingLyrics && !lyricsScrollLocked);
+    useEffect(() => { navigation.setOptions({ gestureEnabled: !showQueue && !frameRotatedRef.current }); }, [navigation, showQueue]);
     // Swipe-down-to-close is also off while a finger is on the progress bar or on any button (a scrub or a press with
     // a little downward drift used to close the Player). Released as soon as the finger lifts; a backstop timer lets
     // go anyway if a lift is ever missed, so the gesture can never stay off.
@@ -1102,8 +1237,8 @@ export default function PlayerScreen() {
     const holdDismiss = useCallback((on) => {
         holdActiveRef.current = !!on;
         if (dismissHoldTimer.current) { clearTimeout(dismissHoldTimer.current); dismissHoldTimer.current = null; }
-        if (on) dismissHoldTimer.current = setTimeout(() => { dismissHoldTimer.current = null; navigation.setOptions({ gestureEnabled: !showQueueRef.current }); }, 20000);
-        navigation.setOptions({ gestureEnabled: on ? false : !showQueueRef.current });
+        if (on) dismissHoldTimer.current = setTimeout(() => { dismissHoldTimer.current = null; navigation.setOptions({ gestureEnabled: !showQueueRef.current && !frameRotatedRef.current }); }, 20000);
+        navigation.setOptions({ gestureEnabled: on ? false : (!showQueueRef.current && !frameRotatedRef.current) });
     }, [navigation]);
     useEffect(() => () => { if (dismissHoldTimer.current) clearTimeout(dismissHoldTimer.current); }, []);
     const holdDismissRef = useRef(holdDismiss);
@@ -1117,7 +1252,7 @@ export default function PlayerScreen() {
         if (holdActiveRef.current && (!t || t.length === 0)) holdDismissRef.current(false);
     }).current;
     // Leaving the disc view always lets go of a finger-on-disc state and turns the gesture back on.
-    useEffect(() => { if (!showingDisc && discHeldRef.current) { discHeldRef.current = false; setDiscHeld(false); navigation.setOptions({ gestureEnabled: !showQueueRef.current }); } }, [showingDisc, navigation]);
+    useEffect(() => { if (!showingDisc && discHeldRef.current) { discHeldRef.current = false; setDiscHeld(false); navigation.setOptions({ gestureEnabled: !showQueueRef.current && !frameRotatedRef.current }); } }, [showingDisc, navigation]);
     // The swipe-down-to-close gesture is only switched off AFTER a finger lands on
     // the disc, and that takes a moment to reach the native side, so it is sent
     // straight to the navigator (see setDiscTouching) to keep that moment as short as
@@ -1126,6 +1261,59 @@ export default function PlayerScreen() {
     const discTopRef = useRef(0);
     const controlsYRef = useRef(0);
     const discZoneOn = useRef(false);
+    // Logical (frame) top of the progress block. A sideways frame cannot use
+    // the navigator's screen-axis dismiss gesture, so it gets its own: a down
+    // swipe that starts above the progress/controls block, using the same
+    // zone the normal Player allows.
+    const dismissLimitRef = useRef(0);
+    const rotatedDismissStart = useRef({ y: 0, inCover: false, ok: false });
+    // The cover's rectangle in logical frame coordinates. Kept in a ref
+    // because the PanResponder below is created once; its handlers must read
+    // the current arrangement, not the one from the first render.
+    const coverGeomRef = useRef({ left: fInset.left, top: landscapeCoverTop, size: COVER });
+    coverGeomRef.current = { left: fInset.left, top: landscapeCoverTop, size: COVER };
+    const pageToLogical = (px, py) => {
+        if (!frameRotatedRef.current) return { x: px, y: py };
+        return frameDegRef.current === '-90deg'
+            ? { x: P_HRef.current - py, y: px }
+            : { x: py, y: P_WRef.current - px };
+    };
+    const mapLogicalDelta = (dx, dy) => (
+        frameDegRef.current === '-90deg'
+            ? { x: -dy, y: dx }
+            : { x: dy, y: -dx }
+    );
+    const rotatedDismissPan = useRef(PanResponder.create({
+        onStartShouldSetPanResponder: () => false,
+        onStartShouldSetPanResponderCapture: (e) => {
+            if (!frameRotatedRef.current) return false;
+            const p = pageToLogical(e.nativeEvent.pageX, e.nativeEvent.pageY);
+            const cg = coverGeomRef.current;
+            const inCover = p.x >= cg.left - 6 && p.x <= cg.left + cg.size + 6
+                && p.y >= cg.top - 6 && p.y <= cg.top + cg.size + 6;
+            const limit = dismissLimitRef.current > 0 ? dismissLimitRef.current : P_WRef.current;
+            rotatedDismissStart.current = { y: p.y, inCover, ok: p.y < limit - 6 };
+            return false;   // taps and presses are never stolen
+        },
+        onMoveShouldSetPanResponderCapture: (_e, g) => {
+            if (!frameRotatedRef.current) return false;
+            const s = rotatedDismissStart.current;
+            if (!s.ok || sheetsOpenRef.current) return false;
+            // The disc owns drags that start on it (scratching), and a
+            // scrollable lyrics list owns downward drags over itself.
+            if (s.inCover && (discZoneOn.current || lyricsDragRef.current)) return false;
+            const l = mapLogicalDelta(g.dx || 0, g.dy || 0);
+            return l.y > 14 && l.y > Math.abs(l.x) * 1.35;
+        },
+        onPanResponderTerminationRequest: () => true,
+        onPanResponderRelease: (_e, g) => {
+            if (!frameRotatedRef.current || !rotatedDismissStart.current.ok) return;
+            const l = mapLogicalDelta(g.dx || 0, g.dy || 0);
+            const v = mapLogicalDelta(g.vx || 0, g.vy || 0);
+            if (l.y > 96 || (l.y > 28 && v.y > 0.45)) navigation.goBack();
+        },
+        onPanResponderTerminate: () => { },
+    })).current;
     const applyDismissZone = useCallback(() => {
         const d = controlsYRef.current;   // swipe-down works from anywhere above the controls (the disc box excepted, see DJDisc)
         if (d > 0) navigation.setOptions({ gestureResponseDistance: d });
@@ -1151,9 +1339,10 @@ export default function PlayerScreen() {
         measureDiscArea();
         applyDismissZone();
     }, [showingDisc, djDisc, measureDiscArea, applyDismissZone]);
-    // Rotating mid-song changes where the progress bar sits and where the
-    // controls row is. Re-measure both once the new layout has settled, so
-    // scrubbing and the swipe-down zone keep using live coordinates.
+    // Flipping the frame mid-song changes where the progress bar sits and
+    // where the controls row is. Re-measure both once the new arrangement has
+    // settled, so scrubbing and the swipe-down zone keep using live logical
+    // coordinates.
     useEffect(() => {
         const t = setTimeout(() => {
             measureProgress();
@@ -1161,73 +1350,7 @@ export default function PlayerScreen() {
             measureDiscArea();
         }, 120);
         return () => clearTimeout(t);
-    }, [winW, winH]);
-    // Rotation veil: whenever the screen really flips orientation (never on
-    // the first mount), cover it with the app background for one beat, then
-    // fade that away. The window size, safe-area insets and layout settle a
-    // frame or two apart while turning, so without this the Player shows a
-    // short mix of the two arrangements.
-    const rotationVeil = useRef(new Animated.Value(0)).current;
-    const firstOrientationRef = useRef(true);
-    useEffect(() => {
-        if (firstOrientationRef.current) { firstOrientationRef.current = false; return undefined; }
-        rotationVeil.stopAnimation();
-        rotationVeil.setValue(1);
-        const anim = Animated.timing(rotationVeil, {
-            toValue: 0, duration: 200, delay: 150, useNativeDriver: true,
-        });
-        anim.start();
-        return () => { anim.stop(); };
-    }, [isLandscape, rotationVeil]);
-    // The screens underneath must not show while the Player is landscape,
-    // whether it was opened sideways or turned sideways afterwards. On the way
-    // back to portrait keep them hidden until the rotation has settled, then
-    // reveal. An initial portrait mount does neither, so the ordinary portrait
-    // slide-down still reveals the screens underneath.
-    const prevLandscapeRef = useRef(isLandscape);
-    useEffect(() => {
-        const wasLandscape = prevLandscapeRef.current;
-        prevLandscapeRef.current = isLandscape;
-        if (isLandscape) {
-            setUnderlayHidden(true);
-            return undefined;
-        }
-        if (!wasLandscape) return undefined;
-        const t = setTimeout(() => setUnderlayHidden(false), 450);
-        return () => clearTimeout(t);
-    }, [isLandscape]);
-    // The Player is the only screen that may be landscape. Put the app back
-    // to portrait only AFTER the dismiss animation has finished; doing it
-    // first made the closing sheet turn upright midway down. The timer after
-    // beforeRemove is a fallback for when transitionEnd does not arrive, and
-    // unmount is the safety net.
-    useEffect(() => {
-        let closingTimer = null;
-        // Once the reset to portrait has really finished, reveal the tabs and
-        // mini player again (they were hidden before the rotation INTO the
-        // Player). Keeping them hidden until now means the portrait screen
-        // never appears sideways underneath the closing sheet.
-        const resetPortrait = () => {
-            AudioEngine.setPlayerOrientation('portrait')
-                .catch(() => { })
-                .then(() => { setUnderlayHidden(false); });
-        };
-        const unBeforeRemove = navigation.addListener('beforeRemove', () => {
-            if (closingTimer) clearTimeout(closingTimer);
-            closingTimer = setTimeout(resetPortrait, 500);
-        });
-        const unTransitionEnd = navigation.addListener('transitionEnd', (e) => {
-            if (!e?.data?.closing) return;
-            if (closingTimer) clearTimeout(closingTimer);
-            resetPortrait();
-        });
-        return () => {
-            unBeforeRemove();
-            unTransitionEnd();
-            if (closingTimer) clearTimeout(closingTimer);
-            resetPortrait();
-        };
-    }, [navigation]);
+    }, [frameRotated]);
     useEffect(() => { if (showingLyrics && showingDisc) setShowingDisc(false); }, [showingLyrics, showingDisc]);
     const hasLyricsView = !!lyricsData;
     // The disc only exists when the DJ Disc setting is on.
@@ -1374,7 +1497,7 @@ export default function PlayerScreen() {
     // The lyrics box keeps the cover's exact size, but its native rows are
     // recreated when the portrait/landscape tree changes; re-place the active
     // line at the new positions instead of waiting for the next line change.
-    useEffect(() => { setLyricsLayoutVersion(v => v + 1); }, [winW, winH]);
+    useEffect(() => { setLyricsLayoutVersion(v => v + 1); }, [frameRotated, frameW, frameH]);
     // Manual scroll support: dragging the lyrics view pauses auto-sync;
     // after `lyricsResyncSec` idle seconds (Settings → Lyrics), it resumes
     // and snaps back to the currently-playing line.
@@ -1953,19 +2076,8 @@ export default function PlayerScreen() {
     };
 
     // The top edge is TOP_PAD, the same as the other screens' bars. It used the phone's status bar height + 6, which sat a few points lower on some phones.
-    return (
-        <ScreenBackground ownImage style={[s.container, { paddingTop: isLandscape ? 0 : TOP_PAD }]} viewProps={{ onTouchEndCapture: releaseHoldOnLift, onTouchCancelCapture: releaseHoldOnLift }}>
-            {/* Landscape visualizer: behind everything, only over the right
-                column, from the cover's middle down. Portrait keeps its own
-                copy inside `middle` below. */}
-            {isLandscape && playerVizBehind && !performanceMode ? (
-                <View pointerEvents="none" style={{ position: 'absolute', left: rightColumnLeft, right: insets.right, top: landscapeVizTop, bottom: 0 }}>
-                    <SongVisualizer color={theme.accent} mode="pill" radius={0} />
-                </View>
-            ) : null}
-            <GradientCap color={theme.accent} height={68} style={{ borderBottomLeftRadius: 16, borderBottomRightRadius: 16, opacity: 0.5 }} />
-
-            <View style={[s.topBar, isLandscape ? { position: 'absolute', left: rightColumnLeft, right: winW - insets.right - 16, top: landscapeCoverTop, height: 40, zIndex: 20, paddingHorizontal: 0, marginBottom: 0 } : null]}>
+    const topBarNode = (
+            <View style={[s.topBar, frameRotated ? { height: 40, zIndex: 20, paddingHorizontal: 0, marginBottom: 0 } : null]}>
                 {/* no empty slot when the arrow is off, so the title centers between the left edge and the icons.
                     (Keep comments on their own line: text after a } on the same line becomes a stray string in the View and crashes.) */}
                 {playerBtns.back
@@ -1997,28 +2109,9 @@ export default function PlayerScreen() {
                     </TouchableOpacity>}
                 </View>
             </View>
-
-            {/* Art, then info+progress kept close together, then controls —
-                evenly spaced across whatever room is left so nothing bunches
-                up on a taller screen, instead of one big empty gap. */}
-            <View style={[s.middle, isLandscape ? { justifyContent: 'space-between' } : null]}>
-                {/* The visualizer behind the controls: from halfway between the bottom of the cover and the top of
-                    the title, across the whole screen, down to the bottom. Drawn first, so everything else sits on it.
-                    Landscape has its own copy above (right column only, so it never covers the cover). */}
-                {!isLandscape && playerVizBehind && !performanceMode && vizTop != null ? (
-                    <View pointerEvents="none" style={{ position: 'absolute', left: 0, right: 0, top: vizTop, bottom: 0 }}>
-                        <SongVisualizer color={theme.accent} mode="pill" radius={0} />
-                    </View>
-                ) : null}
-                {/* Cover and lyrics are now separate boxes sharing the same
-                     slot (absolute-positioned over each other), not the
-                     lyrics view nested inside the cover's own box —
-                     previously the lyrics inherited the cover box's
-                     background/shadow (a slightly lighter gray, meant to
-                     read as a raised card of art), which looked wrong for
-                     plain text. Lyrics use the screen's own background
-                     instead, no shadow. */}
-                <View style={[s.artWrap, { paddingTop: isLandscape ? 0 : 20 }, isLandscape ? { position: 'absolute', left: insets.left, top: landscapeCoverTop, width: COVER } : null]} onLayout={(e) => { vizLay.current.artBottom = e.nativeEvent.layout.y + e.nativeEvent.layout.height; recomputeVizTop(); }}>
+    );
+    const coverNode = (
+                <View style={[s.artWrap, frameRotated ? { position: 'absolute', left: fInset.left, top: landscapeCoverTop, width: COVER, height: COVER } : { paddingTop: 20 }]} onLayout={(e) => { vizLay.current.artBottom = e.nativeEvent.layout.y + e.nativeEvent.layout.height; recomputeVizTop(); }}>
                     <View style={{ width: COVER, height: COVER }}>
                         <Animated.View style={[StyleSheet.absoluteFill, { opacity: coverFade }]} pointerEvents={showingDisc || showingLyrics ? 'none' : 'auto'}>
                         <View style={{ flex: 1 }}>
@@ -2199,14 +2292,9 @@ export default function PlayerScreen() {
                         ) : null}
                     </View>
                 </View>
-
-                {/* Always-reserved slot, whether or not the button inside it
-                     renders — otherwise `middle`'s space-evenly layout
-                     recalculates every gap the moment a song with/without
-                     lyrics loads, visibly shifting the title down (or up)
-                     depending on whether this song happens to have an .lrc
-                     file. The slot's height is fixed regardless. */}
-                <View style={isLandscape ? { position: 'absolute', left: rightColumnLeft, right: winW - insets.right - 16, top: landscapeCoverTop + 50 } : null} onLayout={(e) => { vizLay.current.wrapY = e.nativeEvent.layout.y; recomputeVizTop(); }}>
+    );
+    const infoNode = (
+                <View style={frameRotated ? { width: '100%' } : null} onLayout={(e) => { vizLay.current.wrapY = e.nativeEvent.layout.y; recomputeVizTop(); }}>
                     {/* Real cause of the toggle looking untouched by the
                          earlier margin tweak: it was a SEPARATE sibling of
                          trackInfoGroup, both direct children of `middle`,
@@ -2219,7 +2307,7 @@ export default function PlayerScreen() {
                          single flex item as the title, so the only thing
                          controlling their distance is the marginBottom set
                          here directly — no more competing flex gap. */}
-                    <View style={[s.trackInfoGroup, { marginTop: isLandscape ? 0 : 16 }]} onLayout={(e) => { vizLay.current.groupY = e.nativeEvent.layout.y; recomputeVizTop(); }}>
+                    <View style={[s.trackInfoGroup, { marginTop: frameRotated ? 0 : 16 }]} onLayout={(e) => { vizLay.current.groupY = e.nativeEvent.layout.y; recomputeVizTop(); }}>
                     <View style={[s.lyricsToggleSlot, { marginBottom: 14 }, titleLines > 1 ? { transform: [{ translateY: -titleLineH }] } : null]}>
                         {(hasLyricsView || djDisc) && (
                             <TouchableOpacity {...HOLD} onPress={cycleView} style={s.lyricsToggleBtn}>
@@ -2229,7 +2317,7 @@ export default function PlayerScreen() {
                             </TouchableOpacity>
                         )}
                     </View>
-                    <View style={[s.info, isLandscape ? { maxWidth: '100%', paddingHorizontal: 0 } : null]} onLayout={(e) => { vizLay.current.infoY = e.nativeEvent.layout.y; recomputeVizTop(); }}>
+                    <View style={[s.info, frameRotated ? { maxWidth: '100%', paddingHorizontal: 0 } : null]} onLayout={(e) => { vizLay.current.infoY = e.nativeEvent.layout.y; recomputeVizTop(); }}>
                         <View style={{ flex: 1 }}>
                             {/* The slot is always ONE line tall (the invisible sizer
                                 text), so the group's height never changes. The real
@@ -2257,14 +2345,16 @@ export default function PlayerScreen() {
                         )}
                     </View>
 
-                    <View style={[s.progressSection, isLandscape ? { maxWidth: '100%', paddingHorizontal: 0 } : null]}>
+                    <View style={[s.progressSection, frameRotated ? { maxWidth: '100%', paddingHorizontal: 0 } : null]}>
                         <TapGestureHandler ref={tapRef} onHandlerStateChange={onTapStateChange} maxDist={12} simultaneousHandlers={panRef}>
                             <PanGestureHandler
                                 ref={panRef}
                                 onGestureEvent={onProgressGestureEvent}
                                 onHandlerStateChange={onProgressStateChange}
-                                activeOffsetX={[-6, 6]}
-                                failOffsetY={[-26, 26]}
+                                activeOffsetX={frameRotated ? undefined : [-6, 6]}
+                                activeOffsetY={frameRotated ? [-6, 6] : undefined}
+                                failOffsetX={frameRotated ? [-26, 26] : undefined}
+                                failOffsetY={frameRotated ? undefined : [-26, 26]}
                                 simultaneousHandlers={tapRef}
                             >
                                 <View
@@ -2291,15 +2381,13 @@ export default function PlayerScreen() {
                     </View>
                 </View>
                 </View>
-
+    );
+    const controlsNode = (
                 <View
                     ref={controlsRef}
-                    style={[s.controls, isLandscape
+                    style={[s.controls, frameRotated
                         ? {
-                            position: 'absolute',
-                            left: rightColumnLeft,
-                            width: Math.max(0, winW - insets.right - 16 - rightColumnLeft),
-                            bottom: Math.max(0, winH - landscapeCoverTop - COVER),
+                            width: '100%',
                             maxWidth: '100%',
                             paddingLeft: 0, paddingRight: 0, paddingBottom: 0,
                         }
@@ -2357,18 +2445,82 @@ export default function PlayerScreen() {
                         <LoopIcon size={35} color={loopColor} single={singleLoop} />
                     </TouchableOpacity>
                 </View>
+    );
+
+    // The top edge is TOP_PAD, the same as the other screens' bars. It used the phone's status bar height + 6, which sat a few points lower on some phones.
+    return (
+        <PlayerFrameContext.Provider value={frameValue}>
+        <ScreenBackground ownImage style={s.container} viewProps={{ onTouchEndCapture: releaseHoldOnLift, onTouchCancelCapture: releaseHoldOnLift }}>
+            {/* Everything the Player draws lives inside its own frame. Upright
+                that is simply the whole window (with the usual top pad); held
+                sideways with the rotation setting on Auto, it is a frame whose
+                logical width/height are swapped, centred and rotated in place.
+                Nothing outside this frame is moved, dimmed or resized. */}
+            <View
+                ref={frameRef}
+                style={frameRotated
+                    ? { position: 'absolute', width: frameW, height: frameH, left: (P_W - frameW) / 2, top: (P_H - frameH) / 2, transform: [{ rotate: frameDeg }] }
+                    : { flex: 1, paddingTop: TOP_PAD }}
+                {...(frameRotated ? rotatedDismissPan.panHandlers : {})}
+            >
+                {/* Sideways visualizer: behind everything, only over the
+                    column right of the cover, from the cover's middle down.
+                    Portrait keeps its own copy inside middle below. */}
+                {frameRotated && playerVizBehind && !performanceMode ? (
+                    <View pointerEvents="none" style={{ position: 'absolute', left: rightColumnLeft, right: fInset.right, top: landscapeVizTop, bottom: 0 }}>
+                        <SongVisualizer color={theme.accent} mode="pill" radius={0} />
+                    </View>
+                ) : null}
+                <GradientCap color={theme.accent} height={68} style={{ borderBottomLeftRadius: 16, borderBottomRightRadius: 16, opacity: 0.5 }} />
+
+                {frameRotated ? (
+                    <>
+                        {coverNode}
+                        {/* One column for everything to the right of the cover:
+                            top buttons, information + progress, controls. */}
+                        <View style={{ position: 'absolute', left: rightColumnLeft, right: rightColumnRight, top: landscapeCoverTop, height: COVER, justifyContent: 'space-between' }}>
+                            {topBarNode}
+                            {infoNode}
+                            {controlsNode}
+                        </View>
+                    </>
+                ) : (
+                    <>
+                        {topBarNode}
+                        {/* Art, then info+progress kept close together, then
+                            controls — evenly spaced across whatever room is
+                            left so nothing bunches up on a taller screen. */}
+                        <View style={s.middle}>
+                            {/* The visualizer behind the controls: from halfway
+                                between the bottom of the cover and the top of
+                                the title, across the whole screen, down to the
+                                bottom. Drawn first, so everything else sits on it. */}
+                            {playerVizBehind && !performanceMode && vizTop != null ? (
+                                <View pointerEvents="none" style={{ position: 'absolute', left: 0, right: 0, top: vizTop, bottom: 0 }}>
+                                    <SongVisualizer color={theme.accent} mode="pill" radius={0} />
+                                </View>
+                            ) : null}
+                            {coverNode}
+                            {infoNode}
+                            {controlsNode}
+                        </View>
+                    </>
+                )}
+
+                {/* Sheets and popups are inside the frame too, so a sideways
+                    Player renders them inline and they rotate with it. */}
+                <EQModal visible={showEQ} onClose={() => setShowEQ(false)} />
+                <QueueModal visible={showQueue} onClose={() => setShowQueue(false)} />
+                <SleepTimerSheet visible={showSleepTimer} onClose={() => setShowSleepTimer(false)} />
+                <PlaybackSpeedSheet visible={showSpeed} onClose={() => setShowSpeed(false)} />
             </View>
 
-            {/* Rotation veil: filled with the app background while the two
-                arrangements swap, then faded out (see the effect above). It
-                never intercepts touches. */}
+            {/* Rotation veil, inside the Player only: fade in over the old
+                arrangement, swap underneath, fade out. It never intercepts
+                touches. */}
             <Animated.View pointerEvents="none" style={[StyleSheet.absoluteFill, { backgroundColor: base.bg, opacity: rotationVeil, zIndex: 200 }]} />
-
-            <EQModal visible={showEQ} onClose={() => setShowEQ(false)} />
-            <QueueModal visible={showQueue} onClose={() => setShowQueue(false)} />
-            <SleepTimerSheet visible={showSleepTimer} onClose={() => setShowSleepTimer(false)} />
-            <PlaybackSpeedSheet visible={showSpeed} onClose={() => setShowSpeed(false)} />
         </ScreenBackground>
+        </PlayerFrameContext.Provider>
     );
 }
 

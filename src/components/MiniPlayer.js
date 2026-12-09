@@ -17,7 +17,7 @@ import { squircle } from '../utils/squircle';
 import ArtistText from './ArtistText';
 import { PILL_H, PILL_COVER, PILL_COVER_PAD } from '../utils/layout';
 import { getProgressSeed } from '../utils/progressSeed';
-import { setUnderlayHidden } from '../utils/underlay';
+import { getDeviceOrientation, isLandscapeOrientation } from '../native/deviceOrientation';
 
 const TAB_BAR_HEIGHT = 49;
 const ART_SIZE = PILL_COVER;   // same cover size as the song pills
@@ -197,21 +197,17 @@ export default function MiniPlayer({ withTabBar = true }) {
     const title = currentTrack.ourTitle ?? currentTrack.title ?? '';
     const artwork = listArtUri(currentTrack.artwork);
 
-    // The Player is the only screen allowed to turn sideways. Hide the tabs
-    // and mini player BEFORE navigating when the phone is already sideways
-    // (otherwise the portrait layout is visible for a beat while it rotates),
-    // then wait for the rotation itself. Portrait goes straight through.
+    // The app stays portrait. When the phone is already sideways and the
+    // Player is set to Auto, the Player opens with a short fade and draws its
+    // own content rotated; nothing behind it is hidden, dimmed or moved.
+    // The param only picks the open/close animation, so it is read from the
+    // physical orientation at navigate time.
     const openPlayer = async () => {
-        let landscape = false;
-        try { landscape = !!(await AudioEngine.getDeviceLandscape()); } catch (e) { }
-        if (landscape) {
-            setUnderlayHidden(true);
-            await new Promise(r => setTimeout(r, 150));
-        }
+        let openLandscape = false;
         if (playerRotation === 'auto') {
-            try { await AudioEngine.setPlayerOrientation('player'); } catch (e) { }
+            try { openLandscape = isLandscapeOrientation(await getDeviceOrientation()); } catch (e) { }
         }
-        navigation.navigate('Player', {});
+        navigation.navigate('Player', openLandscape ? { openedLandscape: true } : {});
     };
     return (
         <>

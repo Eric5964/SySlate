@@ -2,6 +2,7 @@ import React, { useRef, useEffect } from 'react';
 import { Animated, Dimensions, Easing, StyleSheet, Text, View } from 'react-native';
 import { PanGestureHandler, State } from 'react-native-gesture-handler';
 import { AddQueueIcon, TrashIcon } from './Icons';
+import { usePlayerFrame } from '../context/PlayerFrameContext';
 
 const COMMIT_DISTANCE = 72;
 const MAX_REVEAL = 108;
@@ -41,6 +42,22 @@ export default function SwipeableRow({
     dimColor,
 }) {
     const translateX = useRef(new Animated.Value(0)).current;
+    // Inside the Player's rotated frame the row is drawn sideways, but a pan
+    // still reports its translation in screen coordinates: a logical sideways
+    // swipe is vertical on the phone. Map it back before it moves the row or
+    // decides a commit. Outside the rotated frame this is the identity.
+    const frame = usePlayerFrame();
+    const rotated = !!frame?.rotated;
+    const frameRef = useRef(frame);
+    frameRef.current = frame;
+    const rotatedRef = useRef(rotated);
+    rotatedRef.current = rotated;
+    const degRef = useRef(frame?.deg || '90deg');
+    degRef.current = frame?.deg || '90deg';
+    const mapLogicalX = (dx, dy) => {
+        if (!rotatedRef.current) return dx;
+        return degRef.current === '-90deg' ? -dy : dy;
+    };
     // Post-commit feedback — a soft accent-colored GLOW (border + shadow),
     // not a filled color flash. The flash-fill version read as harsh/didn't
     // land well, so this only ever animates `opacity` on a bordered overlay
@@ -77,6 +94,11 @@ export default function SwipeableRow({
             { useNativeDriver: true }
         )
     ).current;
+    // Rotated: the native event is screen-axis, so it is mapped by hand (JS
+    // driven; there is no native mapping through a 90 degree transform).
+    const onGestureEventRotated = useRef((e) => {
+        translateX.setValue(mapLogicalX(e.nativeEvent.translationX || 0, e.nativeEvent.translationY || 0));
+    }).current;
 
     const glowPulse = (val) => {
         val.setValue(0);
@@ -111,7 +133,7 @@ export default function SwipeableRow({
             Animated.spring(translateX, { toValue: 0, useNativeDriver: true, friction: 9, tension: 80 }).start();
             return;
         }
-        const dx = e.nativeEvent.translationX;
+        const dx = mapLogicalX(e.nativeEvent.translationX || 0, e.nativeEvent.translationY || 0);
         if (dx > COMMIT_DISTANCE && onSwipeRightRef.current) {
             hasFiredRef.current = true;
             // Hide the underlay's icon/label in the same instant the action
@@ -141,7 +163,7 @@ export default function SwipeableRow({
             onSwipeLeftRef.current();
             // Slides fully off the left edge (not a spring that overshoots
             // and settles), so the row is gone before the gap closes.
-            Animated.timing(translateX, { toValue: -Dimensions.get('window').width, duration: 190, easing: Easing.in(Easing.cubic), useNativeDriver: true }).start();
+            Animated.timing(translateX, { toValue: -(rotatedRef.current ? (frameRef.current?.width || Dimensions.get('window').width) : Dimensions.get('window').width), duration: 190, easing: Easing.in(Easing.cubic), useNativeDriver: true }).start();
             return;
         }
         Animated.spring(translateX, { toValue: 0, useNativeDriver: true, friction: 9, tension: 80 }).start();
@@ -204,6 +226,11 @@ export default function SwipeableRow({
         top: insetY - GLOW_OUT, bottom: insetY - GLOW_OUT,
         borderRadius: radius + GLOW_OUT,
     };
+    // The logical sideways activation band, expressed on the screen's Y axis
+    // when the row is drawn inside the rotated Player frame.
+    const actLo = -10;
+    const actHi = onSwipeRight ? 4 : 9999;
+    const rotatedActiveY = frame?.deg === '-90deg' ? [-actHi, -actLo] : [actLo, actHi];
     return (
         <View style={styles.wrap}>
             {onSwipeRight && (
@@ -224,10 +251,12 @@ export default function SwipeableRow({
             )}
             <PanGestureHandler
                 enabled={!disabled && (!!onSwipeRight || !!onSwipeLeft)}
-                onGestureEvent={onGestureEvent}
+                onGestureEvent={rotated ? onGestureEventRotated : onGestureEvent}
                 onHandlerStateChange={onHandlerStateChange}
-                activeOffsetX={[-10, onSwipeRight ? 4 : 9999]}
-                failOffsetY={[-15, 15]}
+                activeOffsetX={rotated ? undefined : [-10, onSwipeRight ? 4 : 9999]}
+                activeOffsetY={rotated ? rotatedActiveY : undefined}
+                failOffsetX={rotated ? [-15, 15] : undefined}
+                failOffsetY={rotated ? undefined : [-15, 15]}
                 hitSlop={edgeExclude ? { left: -edgeExclude } : undefined}
             >
                 <Animated.View style={{ transform: [{ translateX: displayX }] }}>

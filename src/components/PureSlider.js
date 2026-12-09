@@ -1,6 +1,7 @@
 import React, { useRef, useEffect } from 'react';
 import { View, PanResponder, StyleSheet } from 'react-native';
 import { isScrolling } from '../utils/scrollGuard';
+import { usePlayerFrame } from '../context/PlayerFrameContext';
 
 export default function PureSlider({
     minimumValue = 0, maximumValue = 1, step = 0.5, value = 0,
@@ -20,6 +21,13 @@ export default function PureSlider({
 }) {
     const containerRef = useRef(null);
     const layoutRef = useRef({ pageX: 0, width: 1 });
+    // Inside the Player's rotated frame the slider is drawn sideways, so its
+    // logical track runs along the physical screen's other axis. The layout
+    // and every touch are mapped back to that logical X before the value is
+    // computed. Outside the rotated frame this is the identity.
+    const frame = usePlayerFrame();
+    const frameRef = useRef(frame);
+    frameRef.current = frame;
     const valRef = useRef(value);
     const engaged = useRef(false);
     const holdTimer = useRef(null);
@@ -35,9 +43,30 @@ export default function PureSlider({
     });
 
     const measure = () => {
+        const f = frameRef.current;
+        if (f?.rotated) {
+            // measureInWindow reports the drawn (rotated) rectangle: its
+            // screen-Y extent is the slider's logical width.
+            containerRef.current?.measureInWindow((_x, y, _w, h) => {
+                const start = f.deg === '-90deg' ? f.width - (y + h) : y;
+                layoutRef.current = { pageX: start, width: h || 1, rotated: true, deg: f.deg, frameW: f.width };
+            });
+            return;
+        }
         containerRef.current?.measure((_x, _y, w, _h, pageX) => {
-            layoutRef.current = { pageX: pageX ?? 0, width: w || 1 };
+            layoutRef.current = { pageX: pageX ?? 0, width: w || 1, rotated: false };
         });
+    };
+    // A rotation while a sheet is open changes the drawn rectangle: measure
+    // again so the value still follows the finger.
+    useEffect(() => { measure(); }, [frame?.rotated, frame?.deg, frame?.width]);
+
+    // The touch position along the slider's logical track. Screen-axis inside
+    // the rotated frame; the same coordinate the measured layout uses.
+    const trackX = (ev) => {
+        const l = layoutRef.current;
+        if (!l.rotated) return ev.pageX;
+        return l.deg === '-90deg' ? l.frameW - ev.pageY : ev.pageY;
     };
 
     const computeVal = (pageX) => {
@@ -86,7 +115,7 @@ export default function PureSlider({
             }
             if (propsRef.current.guardScroll) return;   // waits for a sideways move or a tap
             engaged.current = true;
-            apply(e.nativeEvent.pageX);
+            apply(trackX(e.nativeEvent));
         },
         onPanResponderMove: (e, g) => {
             if (propsRef.current.disabled || handedOver.current) return;
@@ -102,17 +131,17 @@ export default function PureSlider({
                 if (Math.abs(g.dx) < 5 || Math.abs(g.dx) < Math.abs(g.dy) * 1.3 || isScrolling()) return;
                 engaged.current = true;
             }
-            apply(e.nativeEvent.pageX);
+            apply(trackX(e.nativeEvent));
         },
         onPanResponderRelease: (e, g) => {
             clearHold();
             if (propsRef.current.disabled) return;
             if (handedOver.current) { handedOver.current = false; engaged.current = false; pendingTouch.current = false; return; }
-            if (pendingTouch.current) { pendingTouch.current = false; apply(e.nativeEvent.pageX); engaged.current = true; }   // a tap
+            if (pendingTouch.current) { pendingTouch.current = false; apply(trackX(e.nativeEvent)); engaged.current = true; }   // a tap
             if (propsRef.current.guardScroll && !engaged.current) {
                 // A plain tap (finger barely moved, page still): jump to the tapped spot.
                 if (Math.hypot(g.dx, g.dy) > 8 || isScrolling()) return;
-                apply(e.nativeEvent.pageX);
+                apply(trackX(e.nativeEvent));
                 engaged.current = true;
             }
             if (engaged.current) propsRef.current.onSlidingComplete?.(valRef.current);

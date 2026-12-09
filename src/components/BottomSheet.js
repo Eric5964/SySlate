@@ -3,6 +3,7 @@ import { View, Animated, StyleSheet, Dimensions, Modal, PanResponder, useWindowD
 import { PanGestureHandler, State } from 'react-native-gesture-handler';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useTheme } from '../context/ThemeContext';
+import { usePlayerFrame } from '../context/PlayerFrameContext';
 
 const { height: SCREEN_H } = Dimensions.get('window');
 
@@ -12,7 +13,7 @@ const { height: SCREEN_H } = Dimensions.get('window');
 export const SHEET_HEIGHT = Math.round(SCREEN_H * (2 / 3));
 // Landscape only: the sheet may never run into the status bar / top edge. The
 // cap leaves the top inset (or 12 pt on devices that report none) plus an 8 pt
-// gap, and is the same rule `sheetBottomPad` uses below.
+// gap, and is the same rule `useSheetBottomPad` uses below.
 const SHEET_TOP_GAP = 12;
 const SHEET_EDGE_GAP = 8;
 const landscapeCap = (h, topInset = SHEET_TOP_GAP) => Math.max(0, Math.round(h - Math.max(topInset, SHEET_TOP_GAP) - SHEET_EDGE_GAP));
@@ -51,47 +52,90 @@ export function useSheetGuard() {
 
 // Sheets whose list pads itself (`selfPadded`) use this as the list's bottom padding: the sheet is laid out
 // full height in portrait (or at the landscape cap below) and, in portrait, slid down while normal, so the last
-// rows need the hidden part as extra room to be scrollable into view. Reads the live window size at call time so
-// a sheet opened after rotating has the right padding. Landscape has no collapsed state: its laid-out height
-// IS the cap.
-export const sheetBottomPad = (normalHeight) => {
-    const { width, height: h } = Dimensions.get('window');
+// rows need the hidden part as extra room to be scrollable into view.
+//
+// A rotated Player has no collapsed state and no dead space below its list:
+// the list itself runs to the sheet's bottom edge and only carries enough
+// bottom padding for the safe area, so the last row can reach the edge.
+export function useSheetBottomPad(normalHeight) {
+    const frame = usePlayerFrame();
+    const { width, height: h } = useWindowDimensions();
+    if (frame?.rotated) {
+        return Math.max(0, Math.round(frame.insets.bottom || 0)) + 8;
+    }
     const nh = normalHeight != null ? normalHeight : Math.round(h * (2 / 3));
     const laidOutHeight = width > h ? landscapeCap(h) : h;
     return Math.max(0, laidOutHeight - nh);
-};
+}
 
 // selfPadded: the content is NOT squeezed above the visible edge by a padding wrapper. Its list fills the whole
-// sheet and pads its own end (sheetBottomPad), so while the sheet is dragged up the rows below the normal edge are
+// sheet and pads its own end (`useSheetBottomPad`), so while the sheet is dragged up the rows below the normal edge are
 // already there instead of appearing only when the finger lifts.
 export default function BottomSheet({ visible, onClose, header, children, height: normalHeightProp, expandable = false, footer = null, guard = null, selfPadded = false }) {
     const { base } = useTheme();
+    const frame = usePlayerFrame();
+    // The Player draws its content in its own frame. When that frame is the
+    // rotated landscape one, the sheet is rendered inline inside it (no RN
+    // Modal, which would be drawn in portrait window coordinates) and every
+    // size below uses the frame's logical width/height and its virtual
+    // landscape insets.
+    const rotated = !!frame?.rotated;
     const insets = useSafeAreaInsets();
     const { width: winW, height: winH } = useWindowDimensions();
-    const isLandscape = winW > winH;
-    const normalHeight = normalHeightProp != null ? normalHeightProp : Math.round(winH * (2 / 3));
+    const frameW = rotated ? frame.width : winW;
+    const frameH = rotated ? frame.height : winH;
+    const frameInsets = rotated ? frame.insets : insets;
+    const isLandscape = !rotated && winW > winH;
+    // Rotated has no absolute window to read from; its logical screen is the
+    // frame itself (short side tall, long side wide).
+    const normalHeight = normalHeightProp != null
+        ? normalHeightProp
+        : Math.round((rotated ? frameH : winH) * (2 / 3));
     // Landscape only: the sheet is capped below the top edge. An expandable
     // sheet opens already at that cap and has no collapsed state (there is
     // nothing more to expand into); a non-expandable one uses its content
     // height if that is shorter than the cap. Portrait keeps the exact old
-    // height and collapsed behaviour.
-    const cap = landscapeCap(winH, insets.top);
-    const height = isLandscape
+    // height and collapsed behaviour. Rotated uses the frame's logical height
+    // with a 24 pt top gap.
+    const cap = rotated
+        ? Math.max(0, frameH - 24)
+        : landscapeCap(winH, insets.top);
+    const height = rotated
         ? Math.min(expandable ? cap : normalHeight, cap)
-        : (expandable ? winH : normalHeight);
-    const collapsedOffset = expandable && !isLandscape ? Math.max(0, height - normalHeight) : 0;
-    // Landscape has no expand step, so the up-drag / release logic is the
-    // ordinary close-only one there.
-    const effectiveExpandable = expandable && !isLandscape;
+        : isLandscape
+            ? Math.min(expandable ? cap : normalHeight, cap)
+            : (expandable ? winH : normalHeight);
+    const collapsedOffset = expandable && !isLandscape && !rotated ? Math.max(0, height - normalHeight) : 0;
+    // Landscape (and the rotated frame) has no expand step, so the up-drag /
+    // release logic is the ordinary close-only one there.
+    const effectiveExpandable = expandable && !isLandscape && !rotated;
     // Keep the sheet a readable column on a wide screen instead of stretching
     // it edge to edge; the backdrop still covers the whole screen. Landscape
-    // stays inside the side safe areas.
-    const sheetWidth = isLandscape
-        ? Math.min(winW - insets.left - insets.right, 640)
-        : Math.min(winW, 560);
-    const sheetLeft = isLandscape
-        ? Math.round(insets.left + Math.max(0, (winW - insets.left - insets.right - sheetWidth) / 2))
-        : Math.max(0, Math.round((winW - sheetWidth) / 2));
+    // and the rotated frame stay inside the side safe areas.
+    const sheetWidth = rotated
+        ? Math.min(frameW - frameInsets.left - frameInsets.right, 640)
+        : isLandscape
+            ? Math.min(winW - insets.left - insets.right, 640)
+            : Math.min(winW, 560);
+    const sheetLeft = rotated
+        ? Math.round(frameInsets.left + Math.max(0, (frameW - frameInsets.left - frameInsets.right - sheetWidth) / 2))
+        : isLandscape
+            ? Math.round(insets.left + Math.max(0, (winW - insets.left - insets.right - sheetWidth) / 2))
+            : Math.max(0, Math.round((winW - sheetWidth) / 2));
+    // Gesture coordinates are screen-axis. Inside the rotated frame a logical
+    // downward drag is horizontal on the physical screen, so every handle /
+    // content drag is mapped through the frame's rotation before it drives
+    // the sheet (which moves in the frame's logical coordinates).
+    const rotatedRef = useRef(rotated);
+    rotatedRef.current = rotated;
+    const degRef = useRef(rotated ? frame.deg : '90deg');
+    degRef.current = rotated ? frame.deg : '90deg';
+    const mapLogical = (tx, ty) => {
+        if (!rotatedRef.current) return { x: tx, y: ty };
+        return degRef.current === '-90deg'
+            ? { x: -ty, y: tx }
+            : { x: ty, y: -tx };
+    };
     const backdropOpacity = useRef(new Animated.Value(0)).current;
     const translateY = useRef(new Animated.Value(height)).current;
     const expandNative = useRef(new Animated.Value(collapsedOffset)).current;   // transform
@@ -196,10 +240,19 @@ export default function BottomSheet({ visible, onClose, header, children, height
             { useNativeDriver: true }
         )
     ).current;
+    // Rotated: translation is screen-axis, so it is mapped to the frame's
+    // logical Y before moving the sheet. JS-driven here on purpose (there is
+    // no native mapping for a 90 degree turn).
+    const onHandleGestureEventRotated = useRef((e) => {
+        const l = mapLogical(e.nativeEvent.translationX || 0, e.nativeEvent.translationY || 0);
+        dragY.setValue(l.y);
+    }).current;
 
     const onHandleStateChange = useRef((e) => {
         if (e.nativeEvent.oldState !== State.ACTIVE) return;
-        api.current.release(e.nativeEvent.translationY, e.nativeEvent.velocityY);
+        const l = mapLogical(e.nativeEvent.translationX || 0, e.nativeEvent.translationY || 0);
+        const v = mapLogical(e.nativeEvent.velocityX || 0, e.nativeEvent.velocityY || 0);
+        api.current.release(l.y, v.y);
     }).current;
 
     // A downward drag that starts on the content while its list is at the top moves the sheet.
@@ -209,25 +262,20 @@ export default function BottomSheet({ visible, onClose, header, children, height
             const gd = guard?.current;
             if (!gd || !gd.atTop) return false;
             if (gd.isBlocked && gd.isBlocked()) return false;
-            return g.dy > 8 && g.dy > Math.abs(g.dx) * 1.6;
+            const l = mapLogical(g.dx || 0, g.dy || 0);
+            return l.y > 8 && l.y > Math.abs(l.x) * 1.6;
         },
         onPanResponderTerminationRequest: () => false,
         onPanResponderGrant: () => { guard?.current?.onContentDrag?.(true); },
-        onPanResponderMove: (_e, g) => { dragY.setValue(g.dy - 8); },
-        onPanResponderRelease: (_e, g) => { guard?.current?.onContentDrag?.(false); api.current.release(g.dy - 8, g.vy * 1000); },
-        onPanResponderTerminate: (_e, g) => { guard?.current?.onContentDrag?.(false); api.current.release(g.dy - 8, g.vy * 1000); },
+        onPanResponderMove: (_e, g) => { const l = mapLogical(g.dx || 0, g.dy || 0); dragY.setValue(l.y - 8); },
+        onPanResponderRelease: (_e, g) => { guard?.current?.onContentDrag?.(false); const l = mapLogical(g.dx || 0, g.dy || 0); const v = mapLogical(g.vx || 0, g.vy || 0); api.current.release(l.y - 8, v.y * 1000); },
+        onPanResponderTerminate: (_e, g) => { guard?.current?.onContentDrag?.(false); const l = mapLogical(g.dx || 0, g.dy || 0); const v = mapLogical(g.vx || 0, g.vy || 0); api.current.release(l.y - 8, v.y * 1000); },
     })).current;
 
     if (!mounted) return null;
 
-    return (
-        <Modal
-            visible
-            transparent
-            animationType="none"
-            onRequestClose={onClose}
-            supportedOrientations={['portrait', 'landscape', 'landscape-left', 'landscape-right']}
-        >
+    const content = (
+        <>
             <Animated.View
                 style={[s.overlay, { opacity: backdropOpacity }]}
                 onStartShouldSetResponder={() => true}
@@ -238,13 +286,24 @@ export default function BottomSheet({ visible, onClose, header, children, height
                     if (dx < 10 && dy < 10) onClose();
                 }}
             />
-            <Animated.View style={[s.sheet, { left: sheetLeft, width: sheetWidth, height, paddingBottom: footer ? 0 : 34, backgroundColor: base.surface, transform: [{ translateY: sheetY }] }]}>
+            <Animated.View style={[s.sheet, {
+                left: sheetLeft,
+                width: sheetWidth,
+                height,
+                // Rotated: the list must run all the way to the sheet's
+                // bottom edge. Any breathing room belongs in the list's own
+                // contentContainerStyle, never as dead space below it.
+                paddingBottom: rotated ? 0 : (footer ? 0 : 34),
+                backgroundColor: base.surface,
+                transform: [{ translateY: sheetY }],
+            }]}>
                 <Animated.View style={{ paddingTop: topPad }}>
                     <PanGestureHandler
-                        onGestureEvent={onHandleGestureEvent}
+                        onGestureEvent={rotated ? onHandleGestureEventRotated : onHandleGestureEvent}
                         onHandlerStateChange={onHandleStateChange}
-                        activeOffsetY={effectiveExpandable ? [-8, 8] : [-1000, 8]}
-                        failOffsetX={[-20, 20]}
+                        activeOffsetX={rotated ? (frame.deg === '-90deg' ? [-1000, 8] : [-8, 1000]) : undefined}
+                        activeOffsetY={rotated ? undefined : (effectiveExpandable ? [-8, 8] : [-1000, 8])}
+                        failOffsetX={rotated ? undefined : [-20, 20]}
                     >
                         <Animated.View style={s.handleZone}>
                             <View style={[s.handleBar, { backgroundColor: base.border }]} />
@@ -263,11 +322,34 @@ export default function BottomSheet({ visible, onClose, header, children, height
                 // sheet is dragged or expanded and only fades as the sheet leaves (or arrives).
                 <Animated.View
                     onLayout={(e) => setFooterH(e.nativeEvent.layout.height)}
-                    style={[s.footer, { left: sheetLeft, width: sheetWidth, backgroundColor: base.surface, borderTopColor: base.border, paddingBottom: Math.max(insets.bottom, 12) + 6, opacity: footerOpacity }]}
+                    style={[s.footer, { left: sheetLeft, width: sheetWidth, backgroundColor: base.surface, borderTopColor: base.border, paddingBottom: Math.max(frameInsets.bottom, 12) + 6, opacity: footerOpacity }]}
                 >
                     {footer}
                 </Animated.View>
             ) : null}
+        </>
+    );
+
+    if (rotated) {
+        // Inside the rotated Player frame: a plain absolute layer, not a
+        // Modal. A Modal is placed by the portrait window and would appear
+        // unrotated over the sideways Player.
+        return (
+            <View style={[StyleSheet.absoluteFill, { zIndex: 300 }]}>
+                {content}
+            </View>
+        );
+    }
+
+    return (
+        <Modal
+            visible
+            transparent
+            animationType="none"
+            onRequestClose={onClose}
+            supportedOrientations={['portrait', 'landscape', 'landscape-left', 'landscape-right']}
+        >
+            {content}
         </Modal>
     );
 }

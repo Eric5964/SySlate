@@ -3,7 +3,7 @@
     "name": "SySlate",
     "slug": "syslate",
     "version": "1.0.0",
-    "orientation": "default",
+    "orientation": "portrait",
     "platforms": [
       "ios"
     ],
