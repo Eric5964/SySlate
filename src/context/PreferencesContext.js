@@ -353,7 +353,7 @@ export function PreferencesProvider({ children }) {
         if (v === 'disc') { setDjDiscState(true); persistDjDisc(true); }
     }, []);
     const setPlayerRotation = useCallback((v) => {
-        setPlayerRotationState(v === 'portrait' ? 'portrait' : 'auto');
+        setPlayerRotationState(v === 'portrait' ? 'portrait' : v === 'landscape' ? 'landscape' : 'auto');
         persistPlayerRotation(v);
     }, []);
     const setLyricsOn = useCallback((v) => {

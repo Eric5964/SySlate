@@ -17,7 +17,7 @@ import { useCorners } from '../utils/corners';
 // passed in instead of closed over.
 const COVER = 40;
 // Header buttons: no upward reach, and the bottom stops above the range chips.
-const HEAD_HIT = { top: 6, bottom: 0, left: 12, right: 12 };
+const HEAD_HIT = { top: 10, bottom: 0, left: 12, right: 12 };
 const Row = ({ s, i, left, sub, rawArtist, seps, joinId, right, cover, coverRadius }) => (
     <View style={s.row}>
         <Text style={s.rank}>{i}</Text>
@@ -36,6 +36,8 @@ const Row = ({ s, i, left, sub, rawArtist, seps, joinId, right, cover, coverRadi
 
 // The chosen time frame, kept for the session so the screen opens on it at once (the saved value is read once).
 let rangeMemo = null;
+// The last numbers worked out for each time frame, so reopening the screen shows them at once while fresh ones load.
+const statsMemo = {};
 
 export default function StatsScreen({ navigation }) {
     const { base, theme } = useTheme();
@@ -43,7 +45,7 @@ export default function StatsScreen({ navigation }) {
     const corner = useCorners();
     const { allSongs } = useContext(LibraryContext);
     const { artistSeparator, artistDisplayJoin, showSongCovers, coverShape } = usePreferences();
-    const [stats, setStats] = useState(null);
+    const [stats, setStats] = useState(() => (rangeMemo !== null ? (statsMemo[rangeMemo] ?? null) : null));
     const [range, setRange] = useState(rangeMemo);
     const [showRange, setShowRange] = useState(false);
     useEffect(() => { if (rangeMemo === null) getStatsRange().then(r => { rangeMemo = r; setRange(r); }).catch(() => setRange('all')); }, []);
@@ -52,7 +54,7 @@ export default function StatsScreen({ navigation }) {
         if (range === null) return;
         let alive = true;
         getListeningStatsRange(range, allSongs || [], artistSeparator, artistDisplayJoin)
-            .then(r => { if (alive) setStats(r); })
+            .then(r => { statsMemo[range] = r; if (alive) setStats(r); })
             .catch(() => { if (alive) setStats({ totalPlays: 0, hours: 0, played: 0, librarySize: 0, topSongs: [], topArtists: [], range, since: null }); });
         return () => { alive = false; };
     }, [range, allSongs, artistSeparator, artistDisplayJoin]);
@@ -87,32 +89,33 @@ export default function StatsScreen({ navigation }) {
                     ))}
                 </View>
             )}
-            {!stats ? null : (
+            {/* The screen is always drawn, with dashes in the cards until the numbers are in (no empty screen while loading). */}
+            {(() => { const loading = !stats; const stats_ = stats || { totalPlays: 0, hours: 0, played: 0, librarySize: 0, topSongs: [], topArtists: [], range: range || 'all', since: null }; return (
                 <ScrollView contentContainerStyle={{ padding: 16, paddingBottom: insets.bottom + 40 }}>
                     <View style={s.cards}>
-                        <View style={[s.card, { borderRadius: corner('card', 14) }]}><Text style={[s.big, { color: theme.accent }]}>{stats.totalPlays}</Text><Text style={s.cardLabel}>plays</Text></View>
-                        <View style={[s.card, { borderRadius: corner('card', 14) }]}><Text style={[s.big, { color: theme.accent }]}>{stats.hours < 10 ? stats.hours.toFixed(1) : Math.round(stats.hours)}</Text><Text style={s.cardLabel}>{stats.range === 'all' ? 'hours (est.)' : 'hours'}</Text></View>
-                        <View style={[s.card, { borderRadius: corner('card', 14) }]}><Text style={[s.big, { color: theme.accent }]}>{stats.played}</Text><Text style={s.cardLabel}>{stats.range === 'all' ? `of ${stats.librarySize} songs played` : 'songs played'}</Text></View>
+                        <View style={[s.card, { borderRadius: corner('card', 14) }]}><Text style={[s.big, { color: theme.accent }]}>{loading ? '–' : stats_.totalPlays}</Text><Text style={s.cardLabel}>plays</Text></View>
+                        <View style={[s.card, { borderRadius: corner('card', 14) }]}><Text style={[s.big, { color: theme.accent }]}>{loading ? '–' : (stats_.hours < 10 ? stats_.hours.toFixed(1) : Math.round(stats_.hours))}</Text><Text style={s.cardLabel}>{stats_.range === 'all' ? 'hours (est.)' : 'hours'}</Text></View>
+                        <View style={[s.card, { borderRadius: corner('card', 14) }]}><Text style={[s.big, { color: theme.accent }]}>{loading ? '–' : stats_.played}</Text><Text style={s.cardLabel}>{stats_.range === 'all' ? `of ${stats_.librarySize} songs played` : 'songs played'}</Text></View>
                     </View>
-                    {stats.range !== 'all' && stats.since && stats.windowStart < stats.since ? (
-                        <Text style={s.note}>Counted from {new Date(`${stats.since}T00:00:00`).toLocaleDateString()}, when this started</Text>
+                    {stats_.range !== 'all' && stats_.since && stats_.windowStart < stats_.since ? (
+                        <Text style={s.note}>Counted from {new Date(`${stats_.since}T00:00:00`).toLocaleDateString()}, when this started</Text>
                     ) : null}
-                    {stats.topSongs.length === 0 ? (
-                        <Text style={s.empty}>{stats.range === 'all' ? 'Nothing yet. Play some songs and they will show up here.' : 'Nothing played in this time frame yet.'}</Text>
+                    {loading ? null : stats_.topSongs.length === 0 ? (
+                        <Text style={s.empty}>{stats_.range === 'all' ? 'Nothing yet. Play some songs and they will show up here.' : 'Nothing played in this time frame yet.'}</Text>
                     ) : (
                         <>
                             <Text style={s.sectionLabel}>Most Played Songs</Text>
                             <View style={[s.body, { borderRadius: corner('card', 14) }]}>
-                                {stats.topSongs.map((r, i) => <Row key={i} s={s} i={i + 1} left={r.title} sub={r.artist} rawArtist={r.rawArtist} seps={artistSeparator} joinId={artistDisplayJoin} right={`${r.n}x`} cover={showSongCovers ? ((r.songId && artMap[r.songId]) || null) : undefined} coverRadius={squircle(COVER, coverShape)} />)}
+                                {stats_.topSongs.map((r, i) => <Row key={i} s={s} i={i + 1} left={r.title} sub={r.artist} rawArtist={r.rawArtist} seps={artistSeparator} joinId={artistDisplayJoin} right={`${r.n}x`} cover={showSongCovers ? ((r.songId && artMap[r.songId]) || null) : undefined} coverRadius={squircle(COVER, coverShape)} />)}
                             </View>
                             <Text style={s.sectionLabel}>Top Artists</Text>
                             <View style={[s.body, { borderRadius: corner('card', 14) }]}>
-                                {stats.topArtists.map((r, i) => <Row key={i} s={s} i={i + 1} left={r.name} right={`${r.n}x`} />)}
+                                {stats_.topArtists.map((r, i) => <Row key={i} s={s} i={i + 1} left={r.name} right={`${r.n}x`} />)}
                             </View>
                         </>
                     )}
                 </ScrollView>
-            )}
+            ); })()}
         </ScreenBackground>
     );
 }

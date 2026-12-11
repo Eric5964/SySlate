@@ -1,6 +1,6 @@
 import 'react-native-gesture-handler';
 import React, { useEffect, useState, useCallback, useMemo, useRef } from 'react';
-import { View, Text, Dimensions, Image, AppState, Animated, Alert, TouchableOpacity, useWindowDimensions, StatusBar } from 'react-native';
+import { View, Text, Dimensions, Image, AppState, Animated, Easing, Alert, TouchableOpacity, useWindowDimensions, StatusBar } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { autoBackupIfDue, listAutoBackups, restoreAutoBackup } from './utils/storage';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
@@ -151,7 +151,12 @@ const playerLandscapeSlide = (deg) => ({ current, layouts: { screen } }) => {
         },
     };
 };
-const playerLandscapeSpec = TransitionPresets.ModalSlideFromBottomIOS.transitionSpec;
+// The sideways slide only crosses the screen's short side, so with the portrait spring it read as much quicker than the other
+// animations. A slower timing curve, both ways (the navigator's own gesture is off for this Player, so there is no hand-off to keep).
+const playerLandscapeSpec = {
+    open: { animation: 'timing', config: { duration: 520, easing: Easing.out(Easing.cubic) } },
+    close: { animation: 'timing', config: { duration: 520, easing: Easing.inOut(Easing.cubic) } },
+};
 
 // Nesting these two inside their own stack (instead of PlaylistDetail living
 // at the top-level Root stack) keeps the tab bar visible while viewing a

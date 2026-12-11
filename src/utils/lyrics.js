@@ -6,8 +6,22 @@ import { createBoundedCache } from './boundedCache';
 // line can carry more than one timestamp (repeated chorus lines commonly do) —
 // each becomes its own entry pointing at the same text.
 const TIME_TAG = /\[\s*(\d{1,3}):(\d{1,2})(?:[.:,](\d{1,3}))?\s*\]/g;
-// Per-word times of "enhanced" LRC, e.g. <00:12.34>: not shown, only removed.
-const WORD_TAG = /<\d{1,3}:\d{1,2}(?:[.:,]\d{1,3})?>/g;
+// Per-word times of "enhanced" LRC, e.g. <00:12.34>. The tags are never shown; when a line has them, the line also
+// carries `words` ([{ t: seconds, s: text }]) so the Player can light the words up one by one.
+const WORD_TAG = /<(\d{1,3}):(\d{1,2})(?:[.:,](\d{1,3}))?>/g;
+function parseWords(content) {
+    const tags = [...content.matchAll(WORD_TAG)];
+    if (tags.length < 2) return null;
+    const words = [];
+    const toSec = (m) => parseInt(m[1], 10) * 60 + parseInt(m[2], 10) + parseInt((m[3] || '0').padEnd(3, '0'), 10) / 1000;
+    for (let k = 0; k < tags.length; k++) {
+        const from = tags[k].index + tags[k][0].length;
+        const to = k + 1 < tags.length ? tags[k + 1].index : content.length;
+        const seg = content.slice(from, to);
+        if (seg) words.push({ t: toSec(tags[k]), s: seg });
+    }
+    return words.length >= 2 ? words : null;
+}
 // [offset:+250] shifts every line by that many milliseconds (positive = sooner).
 const OFFSET_TAG = /^\s*\[\s*offset\s*:\s*([+-]?\d+)\s*\]/i;
 
@@ -20,18 +34,20 @@ function parseLRC(text) {
         if (om) { offsetSec = parseInt(om[1], 10) / 1000; continue; }
         const matches = [...line.matchAll(TIME_TAG)];
         if (!matches.length) continue; // metadata tag ([ar:...], [ti:...]) or blank — skip
-        const content = line.replace(TIME_TAG, '').replace(WORD_TAG, '').trim();
+        const rawContent = line.replace(TIME_TAG, '');
+        const words = parseWords(rawContent);
+        const content = rawContent.replace(WORD_TAG, '').trim();
         for (const m of matches) {
             const min = parseInt(m[1], 10);
             const sec = parseInt(m[2], 10);
             // Fraction can be 1-3 digits (.3, .34, .345) — pad to
             // milliseconds so e.g. ".3" means 300ms, not 3ms.
             const frac = parseInt((m[3] || '0').padEnd(3, '0'), 10) / 1000;
-            entries.push({ time: min * 60 + sec + frac, text: content });
+            entries.push(words ? { time: min * 60 + sec + frac, text: content, words } : { time: min * 60 + sec + frac, text: content });
             // (offset applied below once the whole file has been read)
         }
     }
-    if (offsetSec) for (const e of entries) e.time = Math.max(0, e.time - offsetSec);
+    if (offsetSec) for (const e of entries) { e.time = Math.max(0, e.time - offsetSec); if (e.words) e.words = e.words.map(w => ({ t: Math.max(0, w.t - offsetSec), s: w.s })); }
     entries.sort((a, b) => a.time - b.time);
     return entries;
 }

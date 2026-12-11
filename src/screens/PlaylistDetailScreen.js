@@ -478,9 +478,11 @@ export default function PlaylistDetailScreen() {
 
 // Back/search clear: full top reach is not needed, and the bottom must not
 // reach into the list. Top-right cells own their own width.
-const HEAD_HIT = { top: 6, bottom: 0, left: 12, right: 6 };
-const CELL_HIT = { top: 6, bottom: 0, left: 0, right: 0 };
-const SEARCH_HIT = { top: 0, bottom: 8, left: 12, right: 12 };
+const HEAD_HIT = { top: 10, bottom: 0, left: 12, right: 6 };
+const CELL_HIT = { top: 10, bottom: 0, left: 0, right: 0 };   // cells touch edge to edge, so nothing extra sideways
+// Search clear (inside the field) and Sort (beside it) are 14 apart: 6 + 6 of reach toward each other leaves a gap, nothing overlaps.
+const SEARCH_HIT = { top: 0, bottom: 10, left: 10, right: 6 };   // clear button
+const SORT_HIT = { top: 0, bottom: 10, left: 6, right: 14 };      // sort button (the screen edge is on its right)
 
 // One song row. Memoized so that unrelated state changes on this screen
 // (opening the queue or EQ sheet, a cover finishing loading for another

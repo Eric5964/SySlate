@@ -286,7 +286,7 @@ export default function AllSongsScreen() {
                         )}
                     </View>
                     ) : <View style={{ flex: 1 }} />}
-                    <TouchableOpacity style={[s.sortBtn, { borderRadius: corner('button', 10) }, topBarColor && { backgroundColor: base.bg }]} onPress={() => setShowSort(v => !v)} hitSlop={SEARCH_HIT}>
+                    <TouchableOpacity style={[s.sortBtn, { borderRadius: corner('button', 10) }, topBarColor && { backgroundColor: base.bg }]} onPress={() => setShowSort(v => !v)} hitSlop={SORT_HIT}>
                         <Text style={[s.sortBtnText, { color: theme.accent }]} numberOfLines={1}>{sortLabel}</Text>
                     </TouchableOpacity>
                 </View>
@@ -375,10 +375,12 @@ export default function AllSongsScreen() {
 
 // Top-row cells keep their full width but stop reaching down into the search
 // row. Sideways is 0 so the EQ and queue zones never overlap each other.
-const CELL_HIT = { top: 6, bottom: 0, left: 0, right: 0 };
+const CELL_HIT = { top: 10, bottom: 0, left: 0, right: 0 };   // cells touch edge to edge, so nothing extra sideways
 // Search row: the clear X and Sort sit next to each other; no upward reach and
 // a small downward reach only, so neither steals the other's tap.
-const SEARCH_HIT = { top: 0, bottom: 8, left: 12, right: 12 };
+// Search clear (inside the field) and Sort (beside it) are 14 apart: 6 + 6 of reach toward each other leaves a gap, nothing overlaps.
+const SEARCH_HIT = { top: 0, bottom: 10, left: 10, right: 6 };   // clear button
+const SORT_HIT = { top: 0, bottom: 10, left: 6, right: 14 };      // sort button (the screen edge is on its right)
 
 // One song row. Memoized so that unrelated state changes on this screen
 // (opening the queue or EQ sheet, a cover finishing loading for another

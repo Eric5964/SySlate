@@ -34,6 +34,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { TOP_PAD, BACK_GESTURE_VELOCITY_IMPACT } from '../utils/layout';
 import useDeviceOrientation from '../hooks/useDeviceOrientation';
 import { isLandscapeOrientation } from '../native/deviceOrientation';
+import { useCardAnimation } from '@react-navigation/stack';
 import { PlayerFrameContext } from '../context/PlayerFrameContext';
 
 const CONTENT_MAX = 640;
@@ -264,8 +265,22 @@ export default function PlayerScreen() {
     // frame flip happens under a short veil; nothing outside the Player
     // changes, moves, dims or fades.
     const deviceOrientation = useDeviceOrientation();
-    const wantRotated = playerRotation === 'auto' && isLandscapeOrientation(deviceOrientation);
-    const wantDeg = deviceOrientation === 'landscapeRight' ? '-90deg' : '90deg';
+    // "Hide in Player": the status bar goes away once the Player is about halfway open and comes back once it is about
+    // halfway closed (the card's own progress, so a swipe-down close follows the finger too).
+    const cardAnim = useCardAnimation();
+    const [barPastHalf, setBarPastHalf] = useState(false);
+    useEffect(() => {
+        const prog = cardAnim?.current?.progress;
+        if (!prog || typeof prog.addListener !== 'function') { setBarPastHalf(true); return undefined; }
+        const id = prog.addListener(({ value }) => { const past = value > 0.5; setBarPastHalf(prev => (prev === past ? prev : past)); });
+        return () => prog.removeListener(id);
+    }, [cardAnim]);
+    // 'landscape' always draws the Player sideways: when the phone is upright or flat it keeps the last sideways direction.
+    const lastLandscapeRef = useRef(route.params?.landscapeDeg === '-90deg' ? 'landscapeRight' : 'landscapeLeft');
+    if (isLandscapeOrientation(deviceOrientation)) lastLandscapeRef.current = deviceOrientation;
+    const wantRotated = playerRotation === 'landscape' || (playerRotation === 'auto' && isLandscapeOrientation(deviceOrientation));
+    const rotationSource = (playerRotation === 'landscape' && !isLandscapeOrientation(deviceOrientation)) ? lastLandscapeRef.current : deviceOrientation;
+    const wantDeg = rotationSource === 'landscapeRight' ? '-90deg' : '90deg';
     const [frameRotated, setFrameRotated] = useState(wantRotated);
     const [frameDeg, setFrameDeg] = useState(wantDeg);
     const frameRotatedRef = useRef(frameRotated);
@@ -669,7 +684,12 @@ export default function PlayerScreen() {
 
         if (progress.duration > 0) {
             const targetRatio = ratio;
-            const duration = progress.duration;
+            // Right after a song change (a crossfade's midpoint, a skip) the reading can still be the OLD song's length for a
+            // moment; a tap then landed at the right spot on the bar but was turned into seconds of the wrong song, and the bar
+            // jumped back a moment later. When the reading is far from the song's own length, the song's length wins.
+            let duration = progress.duration;
+            const ownDur = currentTrack?.duration;
+            if (ownDur > 0 && Math.abs(duration - ownDur) / ownDur > 0.15) duration = ((justSwitched || switchEstimated) && switchProg.duration > 0) ? switchProg.duration : ownDur;
             // Moved ahead of everything below (was only guarding the final
             // seekTo call) — now also guards the isTransitionLocked()
             // interrupt-cleanup just below. Best working theory for BOTH
@@ -1203,6 +1223,7 @@ export default function PlayerScreen() {
         lyricSample.current = { pos, at: Date.now(), moving: moved || (isPlaying && prev.moving && !flipped) };
     }, [effectiveLyricsProgress.position, effectiveLyricsProgress.duration, currentTrack?.id, isPlaying]);
     const [liveLine, setLiveLine] = useState(null);
+    const liveClampRef = useRef({ d: null, pos: 0 });
     const lyricsLive = !!(showingLyrics && isPlaying && lyricsData && effectiveLyricsProgress.duration > 0);
     useEffect(() => {
         if (!lyricsLive) { setLiveLine(null); return undefined; }
@@ -1211,9 +1232,19 @@ export default function PlayerScreen() {
             const hold = lyricSeekRef.current;
             const smp = (hold && hold.id === (currentTrack?._qid ?? currentTrack?.id ?? null)) ? { pos: hold.pos, at: hold.at, moving: true } : lyricSample.current;
             const carry = smp.moving ? Math.min(Math.max(0, (Date.now() - smp.at) / 1000), LYRIC_CARRY_MAX_SEC) : 0;
-            const pos = smp.pos + carry * rate;
+            let pos = smp.pos + carry * rate;
+            // Readings come a little late, so a fresh one can sit slightly BEHIND the position already carried forward.
+            // That stepped the line back and forward again (fast lyrics jumped up and down). Time only goes forward here;
+            // a real jump back (a seek, a restart) is far larger than the jitter and is taken as it is.
+            const last = liveClampRef.current;
+            if (last.d === lyricsData && !hold && pos < last.pos && last.pos - pos < 1.2) pos = last.pos;
+            liveClampRef.current = { d: lyricsData, pos };
             const idx = activeLyricIndex(lyricsData, pos + lyricsOffsetSec);
-            setLiveLine(prev => ((prev && prev.d === lyricsData && prev.i === idx) ? prev : { d: lyricsData, i: idx }));
+            // Per-word files: how many words of the line have started (-1 = none, so also nothing is lit before the first)
+            let w = -1;
+            const ws = idx >= 0 ? lyricsData[idx]?.words : null;
+            if (ws) { const pw = pos + lyricsOffsetSec; for (let k = 0; k < ws.length; k++) { if (ws[k].t <= pw) w = k; else break; } }
+            setLiveLine(prev => ((prev && prev.d === lyricsData && prev.i === idx && prev.w === w) ? prev : { d: lyricsData, i: idx, w }));
         };
         tick();
         const id = setInterval(tick, 60);
@@ -1805,7 +1836,8 @@ export default function PlayerScreen() {
         // instead means the used/empty space splits evenly top and bottom —
         // matching how the cover fills that box symmetrically, which is the
         // actual ask ("symmetrical around the song cover").
-        scrollLyrics(Math.max(0, y - (COVER) * 0.5), !skipAnimation);
+        const activeRowH = lyricsRowHRef.current.get(activeLine) ?? 34;
+        scrollLyrics(Math.max(0, y + (activeRowH - 34) / 2 - (COVER) * 0.5), !skipAnimation);
         wasShowingLyricsRef.current = true;
         lyricsJustJumpedRef.current = false;
         markLyricsPlaced();
@@ -2223,7 +2255,7 @@ export default function PlayerScreen() {
     );
     const coverNode = (
                 <View style={[s.artWrap, frameRotated ? { position: 'absolute', left: fInset.left, top: landscapeCoverTop, width: COVER, height: COVER } : { paddingTop: 20 }]} onLayout={(e) => { vizLay.current.artBottom = e.nativeEvent.layout.y + e.nativeEvent.layout.height; recomputeVizTop(); }}>
-                    <View style={{ width: COVER, height: COVER }}>
+                    <View style={{ width: COVER, height: COVER, opacity: (showingLyrics && !showingDisc && Date.now() - trackChangedAtRef.current < 600) ? 0 : 1 }}>
                         <Animated.View style={[StyleSheet.absoluteFill, { opacity: coverFade }]} pointerEvents={showingDisc || showingLyrics ? 'none' : 'auto'}>
                         <View style={{ flex: 1 }}>
                         {showPlayerCover && (
@@ -2389,7 +2421,9 @@ export default function PlayerScreen() {
                                                 onLayout={onRowLayout}
                                                 style={[s.lyricLine, shadow, { color: textColor }, i === activeLine && s.lyricLineActive]}
                                             >
-                                                {line.text}
+                                                {(i === activeLine && line.words && lyricsLive && liveLine && liveLine.d === lyricsData && liveLine.i === i)
+                                                    ? line.words.map((wd, k) => <Text key={k} style={{ color: k <= liveLine.w ? lyricActiveColor : lyricIdleColor }}>{wd.s}</Text>)
+                                                    : line.text}
                                             </Text>
                                         );
                                     })}</React.Fragment>
@@ -2404,7 +2438,7 @@ export default function PlayerScreen() {
                             <Animated.View pointerEvents="none" style={{ position: 'absolute', top: 0, height: COVER, left: -28, right: -28, opacity: lyricsOpacity }}>
                                 {(() => {
                                     const color = (activeLine >= 0 && lyricsData[activeLine]?.text) ? lyricActiveColor : lyricIdleColor;
-                                    const top = (COVER) * 0.5 + 17 - 57 / 2;
+                                    const top = (COVER) * 0.5 + 17 - 57 / 2 + 4;   // the triangle glyph sits above the middle of its line box
                                     // The arrow layer is inset 28 pt beyond the
                                     // lyrics box, so in a rotated frame its own left
                                     // edge is 28 pt before the box (which starts at
@@ -2584,7 +2618,7 @@ export default function PlayerScreen() {
             {/* The Player's own status-bar entry, so "Hide in Player" hides it
                 only while this screen is mounted. The App-level entry handles
                 "Hide everywhere"; safe-area insets stay exactly as they are. */}
-            <StatusBar hidden={statusBar !== 'show'} />
+            <StatusBar hidden={statusBar === 'all' || (statusBar !== 'show' && barPastHalf)} />
             {/* Everything the Player draws lives inside its own frame. Upright
                 that is simply the whole window (with the usual top pad); held
                 sideways with the rotation setting on Auto, it is a frame whose

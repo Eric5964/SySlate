@@ -800,7 +800,30 @@ export async function pauseWithRamp() {
 //   behaves like loading the new song and starting it with the Play ramp,
 //   not the Skip ramp (skipping while paused isn't really "crossfading"
 //   between two playing songs).
+// A skip during a skip-started crossfade does not wait: the native engine hands the fading-out song to a spare player and
+// starts the next fade at once. The lock below is held until the LAST chained fade is over.
+let skipChainEndAt = 0;
+async function sleepSkipChain(ms) {
+    skipChainEndAt = Math.max(skipChainEndAt, Date.now() + ms);
+    while (Date.now() < skipChainEndAt) await sleep(Math.max(20, Math.min(150, skipChainEndAt - Date.now())));
+}
+
 export async function skipWithRamp(direction = 'next') {
+    if (skipLock && currentTransitionCrossfading && activeFadeId === null && !rampLock) {
+        try {
+            if ((await AudioEngine.getState()) === State.Playing && (await getCrossfadeEnabled())) {
+                const chainDur = await getCrossfadeDurationSkip();
+                if (chainDur > 0.05) {
+                    skipLockStartedAt = Date.now();
+                    skipLockExpectedDurationMs = chainDur * 1000;
+                    skipChainEndAt = Math.max(skipChainEndAt, Date.now() + chainDur * 1000);
+                    emitSkipPress();
+                    await withTimeout(direction === 'next' ? AudioEngine.skipToNext() : AudioEngine.skipToPrevious(), 5000);
+                    return;
+                }
+            }
+        } catch { }
+    }
     // First half of a crossfade (the natural end-of-song one included, which
     // JS has no lock for): the skip is ignored outright. Not queued, no ramp,
     // no lock. Otherwise the tap lands on the song after the one that is
@@ -883,7 +906,7 @@ export async function skipWithRamp(direction = 'next') {
                 // early, then skips." Holding the lock here for the
                 // crossfade's actual configured duration is what makes the
                 // halfway-aware logic above actually apply to this case.
-                await sleep(crossfadeDur * 1000);
+                await sleepSkipChain(crossfadeDur * 1000);
                 return;
             }
         }
@@ -942,7 +965,7 @@ export async function skipWithRamp(direction = 'next') {
                 currentTransitionCrossfading = true;
                 skipLockExpectedDurationMs = crossfadeDur * 1000;
                 try { await AudioEngine.setSuppressNextCrossfade(false); await withTimeout(AudioEngine.crossfadeToIndex(restartIdx, crossfadeDur), 5000); } catch { }
-                await sleep(crossfadeDur * 1000);
+                await sleepSkipChain(crossfadeDur * 1000);
                 return;
             }
         }
@@ -953,7 +976,7 @@ export async function skipWithRamp(direction = 'next') {
             if (crossfading) {
                 skipLockExpectedDurationMs = crossfadeDur * 1000;
                 try { await AudioEngine.setSuppressNextCrossfade(false); await withTimeout(AudioEngine.skipToPrevious(), 5000); } catch { }
-                await sleep(crossfadeDur * 1000);
+                await sleepSkipChain(crossfadeDur * 1000);
                 return;
             }
         }

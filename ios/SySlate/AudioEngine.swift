@@ -268,6 +268,9 @@ class AudioEngine: RCTEventEmitter {
     // started instantly). Now it waits for the running crossfade to finish
     // and then crossfades into the next song. 1 = next, -1 = previous.
     private var queuedSkipDirection: Int? = nil
+    // True while the running crossfade was started by a skip button / tapped song (not by a song ending on its own).
+    // Those can be chained: another skip hands the fading-out song to the spare player and starts the next fade at once.
+    private var crossfadeIsManual: Bool = false
     // Where the volume ramp currently in flight is headed. If a crossfade
     // interrupts a fade-in that is still climbing, the crossfade must target
     // that final level, not whatever partial value the ramp had reached.
@@ -3022,13 +3025,13 @@ class AudioEngine: RCTEventEmitter {
 
     // A song that was fading out when another song was tapped keeps fading to silence by itself
     // (about 0.7 s) instead of being stopped dead, so quick taps never cut a song off.
-    private func handOffToDyingNode(_ node: AVAudioPlayerNode) {
+    private func handOffToDyingNode(_ node: AVAudioPlayerNode, seconds: Double = 0.7) {
         killDyingNode()   // only one can fade at a time: an older one is already almost silent
         dyingNode = node
         let start = node.volume
         // Same curve and length as before (start * (1 - t)^2 over 0.7 s), but taken from the clock on the fade queue,
         // about 250 steps a second instead of 28 steps on the main thread.
-        let total = 0.7
+        let total = seconds
         let t0 = Date()
         let handle = CrossfadeFadeHandle()
         let src = DispatchSource.makeTimerSource(flags: .strict, queue: crossfadeFadeQueue)
@@ -3096,6 +3099,15 @@ class AudioEngine: RCTEventEmitter {
         // Every other case still stops the running crossfade first.
         let keepFade = isManualSkip && isCrossfading && crossfadeEnabled && crossfadeDurationSkipSeconds > 0.05 && autoPlay && state == .playing && !suppressCrossfade
         if !keepFade { cancelCrossfadeIfNeeded() }
+        // Hand the running fade over BEFORE the next slot is worked out: while the incoming song was still being opened
+        // the settle points currentIndex back at the song that is playing, and the chained skip must go on from the
+        // slot the previous skip meant, not from there.
+        if keepFade, isCrossfading {
+            let intendedIndex = currentIndex
+            let incomingStillLoading = crossfadeIncomingFile == nil
+            settleCrossfadeToIncoming(snapToFull: false, fadeOutOutgoing: true)
+            if incomingStillLoading, let i = intendedIndex { currentIndex = i }
+        }
         guard !queue.isEmpty else {
             cancelCrossfadeIfNeeded()
             debugLog("[RAMP-DEBUG] advance(): queue is empty, clearing currentIndex (was \(currentIndex.map(String.init) ?? "nil"))")
@@ -3138,9 +3150,6 @@ class AudioEngine: RCTEventEmitter {
         // fall through to a hard cut (a crossfade can't start while one is
         // running). Finish the running one at its current level first, then
         // fade onward from there.
-        if keepFade, isCrossfading {
-            settleCrossfadeToIncoming(snapToFull: false, fadeOutOutgoing: true)
-        }
         let crossfadeDuration = isManualSkip ? crossfadeDurationSkipSeconds : crossfadeDurationEndOfTrackSeconds
         // Added: guard against the INCOMING track itself being too short for
         // the configured crossfade duration to make sense on — e.g.
@@ -3168,7 +3177,7 @@ class AudioEngine: RCTEventEmitter {
         if !suppressCrossfade, crossfadeEnabled, crossfadeDuration > 0.05, incomingLongEnough, autoPlay, (direction == 1 || direction == -1), !isCrossfading, state == .playing {
             currentIndex = newIndex
             crossfadeSelfLoop = false
-            startCrossfade(toIndex: newIndex, duration: crossfadeDuration, why: "advance()", skipDirection: direction)
+            startCrossfade(toIndex: newIndex, duration: crossfadeDuration, why: "advance()", skipDirection: direction, manual: isManualSkip)
             return
         }
 
@@ -3202,7 +3211,8 @@ class AudioEngine: RCTEventEmitter {
         return live
     }
 
-    private func startCrossfade(toIndex idx: Int, duration: Double, why: String = "", skipDirection: Int = 1) {
+    private func startCrossfade(toIndex idx: Int, duration: Double, why: String = "", skipDirection: Int = 1, manual: Bool = false) {
+        crossfadeIsManual = manual
         // The length of the song fading OUT (currentIndex already points at the incoming one, so the queue cannot say).
         let fromDuration = currentDurationSeconds()
         debugLog("[XFADE] starting (\(why)): position=\(String(format: "%.2f", currentPositionSeconds()))s of \(String(format: "%.2f", fromDuration))s, duration=\(String(format: "%.2f", duration))s, to index \(idx)")
@@ -3398,7 +3408,11 @@ class AudioEngine: RCTEventEmitter {
         // audio does. 50ms of slip on a multi-second crossfade is not
         // audible.
         debugLog(String(format: "[XFADE] arm: outgoingTrailingCut=%.2fs", currentTrailingCutSeconds))
-        if currentTailIsNaturalFade {
+        // The outgoing level is only held when the old song is really about to end by itself (its own fade-out does the
+        // fading). A skip in the middle of a song must fade it out like any other song, or it is heard cut off at full level.
+        let outgoingLeftSeconds = (currentDurationSeconds() - currentPositionSeconds()) / Double(max(0.25, playbackRate))
+        let holdOutgoing = currentTailIsNaturalFade && !crossfadeIsManual && outgoingLeftSeconds.isFinite && outgoingLeftSeconds <= duration + 0.6
+        if holdOutgoing {
             debugLog("[XFADE] outgoing has a natural fade, outgoing level held")
         }
         debugLog(String(format: "[POP] crossfade arm: duration=%.1fs leadIn=%.2fs incomingVol=%.3f outgoingVol=%.3f mixerVol=%.3f", duration, leadInSeconds, incomingNode.volume, outgoingNode.volume, engine.mainMixerNode.outputVolume))
@@ -3466,7 +3480,6 @@ class AudioEngine: RCTEventEmitter {
         // taken from the clock, so a late tick catches up instead of slowing the fade. Equal-power curve: outgoing
         // follows cos(t*pi/2), incoming sin(t*pi/2), so the combined loudness stays constant through the fade.
         // The halfway moment (title/art/lock screen switch) and the handover at the end run on the main thread.
-        let holdOutgoing = currentTailIsNaturalFade
         let fadeSource = DispatchSource.makeTimerSource(flags: .strict, queue: crossfadeFadeQueue)
         handle.attach(fadeSource)
         fadeSource.schedule(deadline: .now() + stepInterval, repeating: stepInterval, leeway: .milliseconds(1))
@@ -4070,7 +4083,7 @@ class AudioEngine: RCTEventEmitter {
         // (e.g. a fading-out node finished meanwhile and sorts first): the real incoming node then kept playing
         // on its own while the seek started a second copy of the same song on the wrong node.
         let incomingNode = crossfadeIncomingNode ?? idleNode
-        if fadeOutOutgoing { handOffToDyingNode(outgoingNode) } else { outgoingNode.stop(); outgoingNode.volume = 0 }
+        if fadeOutOutgoing { handOffToDyingNode(outgoingNode, seconds: 1.2) } else { outgoingNode.stop(); outgoingNode.volume = 0 }
         if snapToFull { incomingNode.volume = crossfadeTargetVolume }
 
         activeNode = incomingNode
@@ -4173,7 +4186,7 @@ class AudioEngine: RCTEventEmitter {
     // Every abandon and failure path already resets isCrossfading to false, so this
     // cannot stay true on its own.
     private var isCrossfadeFirstHalf: Bool {
-        isCrossfading && !crossfadeAnnouncedIncoming
+        isCrossfading && !crossfadeAnnouncedIncoming && !crossfadeIsManual
     }
 
     @objc(getCrossfadeFirstHalf:rejecter:)
@@ -4192,7 +4205,7 @@ class AudioEngine: RCTEventEmitter {
             debugLog("[SKIP] NEXT ignored: first half of a crossfade")
             return
         }
-        if isCrossfading {
+        if isCrossfading, !(crossfadeIsManual && crossfadeEnabled && crossfadeDurationSkipSeconds > 0.05 && state == .playing) {
             queuedSkipDirection = 1
             debugLog("[RAMP-DEBUG] skip NEXT arrived mid-crossfade, queued until it finishes")
             return
@@ -4206,7 +4219,7 @@ class AudioEngine: RCTEventEmitter {
             debugLog("[SKIP] PREVIOUS ignored: first half of a crossfade")
             return
         }
-        if isCrossfading {
+        if isCrossfading, !(crossfadeIsManual && crossfadeEnabled && crossfadeDurationSkipSeconds > 0.05 && state == .playing) {
             queuedSkipDirection = -1
             debugLog("[RAMP-DEBUG] skip PREVIOUS arrived mid-crossfade, queued until it finishes")
             return
@@ -4328,11 +4341,11 @@ class AudioEngine: RCTEventEmitter {
         // reached, nothing jumps) and a fresh crossfade from there to the
         // tapped song starts straight away.
         if crossfadeEnabled, crossfadeDurationSkipSeconds > 0.05, isCrossfading, state == .playing, idx != currentIndex {
-            settleCrossfadeToIncoming(snapToFull: false)
+            settleCrossfadeToIncoming(snapToFull: false, fadeOutOutgoing: true)
         }
         if crossfadeEnabled, crossfadeDurationSkipSeconds > 0.05, !isCrossfading, state == .playing, idx != currentIndex {
             currentIndex = idx
-            startCrossfade(toIndex: idx, duration: crossfadeDurationSkipSeconds, why: "skip()")
+            startCrossfade(toIndex: idx, duration: crossfadeDurationSkipSeconds, why: "skip()", manual: true)
             resolve(nil)
             return
         }

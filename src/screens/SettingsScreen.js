@@ -1155,7 +1155,7 @@ export default function SettingsScreen() {
                         <Text style={s.toggleLabel}>Player rotation</Text>
                         <Text style={s.toggleSub}>Auto turns the Player sideways when you hold your phone sideways</Text>
                     </View>
-                    {chipRow([{ id: 'auto', label: 'Auto' }, { id: 'portrait', label: 'Portrait only' }], (id) => playerRotation === id, setPlayerRotation)}
+                    {chipRow([{ id: 'auto', label: 'Auto' }, { id: 'portrait', label: 'Portrait only' }, { id: 'landscape', label: 'Landscape only' }], (id) => playerRotation === id, setPlayerRotation)}
                 </Section>
                 <Section title="Looks" only="simple">
                     <View style={s.settingHeader}>
@@ -1542,7 +1542,7 @@ export default function SettingsScreen() {
                         <Text style={s.toggleLabel}>Player rotation</Text>
                         <Text style={s.toggleSub}>Auto turns the Player sideways when you hold your phone sideways</Text>
                     </View>
-                    {chipRow([{ id: 'auto', label: 'Auto' }, { id: 'portrait', label: 'Portrait only' }], (id) => playerRotation === id, setPlayerRotation)}
+                    {chipRow([{ id: 'auto', label: 'Auto' }, { id: 'portrait', label: 'Portrait only' }, { id: 'landscape', label: 'Landscape only' }], (id) => playerRotation === id, setPlayerRotation)}
                     {toggle('Cover', 'Album art in the Player', showPlayerCover, setShowPlayerCover, true)}
                     {toggle('Lyrics', 'A synced lyrics view for songs that have it', lyricsOn, setLyricsOn)}
                     {lyricsOn && (<>

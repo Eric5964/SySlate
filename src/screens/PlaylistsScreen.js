@@ -762,7 +762,7 @@ export default function PlaylistsScreen() {
 
 // Top-right buttons sit 6 px apart; side reach is 0 so their touch zones
 // cannot overlap each other, and the bottom stops above the list.
-const CELL_HIT = { top: 6, bottom: 0, left: 0, right: 0 };
+const CELL_HIT = { top: 10, bottom: 0, left: 0, right: 0 };
 
 const s = StyleSheet.create({
     container: { flex: 1 },

@@ -207,12 +207,13 @@ export default function MiniPlayer({ withTabBar = true }) {
     const openPlayer = async () => {
         let openLandscape = false;
         let landscapeDeg = '90deg';
-        if (playerRotation === 'auto') {
+        if (playerRotation === 'auto' || playerRotation === 'landscape') {
             try {
                 const orientation = await getDeviceOrientation();
                 openLandscape = isLandscapeOrientation(orientation);
                 landscapeDeg = orientation === 'landscapeRight' ? '-90deg' : '90deg';
             } catch (e) { }
+            if (playerRotation === 'landscape') openLandscape = true;   // sideways even with the phone upright (it slides in from the left)
         }
         navigation.navigate('Player', openLandscape ? { openedLandscape: true, landscapeDeg } : {});
     };

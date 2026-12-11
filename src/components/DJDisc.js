@@ -110,7 +110,7 @@ export default function DJDisc({ size, artwork, accent, shadow = false, outline 
     const startAt = useRef(null);
     if (startAt.current === null) {
         let sp = 0, us = 0;
-        if (savedDisc) {
+        if (savedDisc && spinOn) {
             const adv = (savedDisc.spinning && isPlaying) ? ((Date.now() - savedDisc.at) / turnMsRef.current) * MT : 0;
             sp = (((savedDisc.spin + adv) % MT) + MT) % MT;
             us = savedDisc.user;
@@ -316,6 +316,19 @@ export default function DJDisc({ size, artwork, accent, shadow = false, outline 
         spin.stopAnimation((v) => { lag.stopAnimation((l) => { savedDisc = { spin: v + l, user: userRotVal.current, at: Date.now(), spinning: wasSpinning }; }); });
     }, [spin, lag]);
     useEffect(() => stopSpin, [stopSpin]);
+    // RPM set to Off: the disc goes back to upright (no leftover turn from the idle spin or an earlier scratch)
+    // and stays there. Scratching still turns it while a finger is on it.
+    useEffect(() => {
+        if (spinOn) return;
+        if (draggingRef.current || scratchingRef.current) return;
+        stopSpin();
+        spin.setValue(0);
+        lag.setValue(0);
+        lagVal.current = 0;
+        userRot.setValue(0);
+        userRotVal.current = 0;
+        savedDisc = null;
+    }, [spinOn, stopSpin, spin, lag, userRot]);
     useEffect(() => () => holdForTouch(false), []);
 
     // Play / pause ramps announce themselves, so the disc follows them.
