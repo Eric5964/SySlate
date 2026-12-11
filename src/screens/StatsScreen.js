@@ -1,6 +1,6 @@
 import React, { useContext, useEffect, useMemo, useState } from 'react';
 import ArtistText from '../components/ArtistText';
-import { View, Text, StyleSheet, ScrollView, TouchableOpacity, StatusBar, Image } from 'react-native';
+import { View, Text, StyleSheet, ScrollView, TouchableOpacity, Image } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useTheme } from '../context/ThemeContext';
 import { LibraryContext } from '../context/LibraryContext';
@@ -9,12 +9,15 @@ import { getListeningStatsRange, getStatsRange, setStatsRange, STATS_RANGES } fr
 import { usePreferences } from '../context/PreferencesContext';
 import { useListArt } from '../hooks/useListArt';
 import { squircle } from '../utils/squircle';
+import { useCorners } from '../utils/corners';
 
 // Hoisted out of the screen body: a component defined inside a component is a
 // brand new type on every render, so React tore this row down and remounted it
 // instead of updating it (and it would have lost any state it kept). `s` is
 // passed in instead of closed over.
 const COVER = 40;
+// Header buttons: no upward reach, and the bottom stops above the range chips.
+const HEAD_HIT = { top: 6, bottom: 0, left: 12, right: 12 };
 const Row = ({ s, i, left, sub, rawArtist, seps, joinId, right, cover, coverRadius }) => (
     <View style={s.row}>
         <Text style={s.rank}>{i}</Text>
@@ -37,6 +40,7 @@ let rangeMemo = null;
 export default function StatsScreen({ navigation }) {
     const { base, theme } = useTheme();
     const insets = useSafeAreaInsets();
+    const corner = useCorners();
     const { allSongs } = useContext(LibraryContext);
     const { artistSeparator, artistDisplayJoin, showSongCovers, coverShape } = usePreferences();
     const [stats, setStats] = useState(null);
@@ -65,20 +69,19 @@ export default function StatsScreen({ navigation }) {
     const s = styles(base, theme);
     return (
         <ScreenBackground ownImage>
-            <StatusBar barStyle="light-content" />
             <View style={[s.header, { paddingTop: insets.top + 8 }]}>
-                <TouchableOpacity style={s.side} onPress={() => navigation.goBack()} hitSlop={{ top: 12, bottom: 12, left: 12, right: 12 }}>
+                <TouchableOpacity style={s.side} onPress={() => navigation.goBack()} hitSlop={HEAD_HIT}>
                     <Text style={[s.headerBtn, { color: theme.accent }]}>Back</Text>
                 </TouchableOpacity>
                 <Text style={s.title}>Listening Stats</Text>
-                <TouchableOpacity style={[s.side, { alignItems: 'flex-end' }]} onPress={() => setShowRange(v => !v)} hitSlop={{ top: 12, bottom: 12, left: 12, right: 12 }}>
+                <TouchableOpacity style={[s.side, { alignItems: 'flex-end' }]} onPress={() => setShowRange(v => !v)} hitSlop={HEAD_HIT}>
                     <Text style={[s.rangeBtnText, { color: theme.accent }]}>{rangeLabel}</Text>
                 </TouchableOpacity>
             </View>
             {showRange && (
                 <View collapsable={false} style={s.rangeRow}>
                     {STATS_RANGES.map(opt => (
-                        <TouchableOpacity key={opt.id} style={[s.rangeChip, { backgroundColor: base.border }, range === opt.id && { backgroundColor: theme.accent }]} onPress={() => pickRange(opt.id)}>
+                        <TouchableOpacity key={opt.id} style={[s.rangeChip, { backgroundColor: base.border, borderRadius: corner('chip', 20) }, range === opt.id && { backgroundColor: theme.accent }]} onPress={() => pickRange(opt.id)}>
                             <Text style={[s.rangeChipText, { color: base.textDim }, range === opt.id && { color: theme.onAccent }]}>{opt.label}</Text>
                         </TouchableOpacity>
                     ))}
@@ -87,9 +90,9 @@ export default function StatsScreen({ navigation }) {
             {!stats ? null : (
                 <ScrollView contentContainerStyle={{ padding: 16, paddingBottom: insets.bottom + 40 }}>
                     <View style={s.cards}>
-                        <View style={s.card}><Text style={[s.big, { color: theme.accent }]}>{stats.totalPlays}</Text><Text style={s.cardLabel}>plays</Text></View>
-                        <View style={s.card}><Text style={[s.big, { color: theme.accent }]}>{stats.hours < 10 ? stats.hours.toFixed(1) : Math.round(stats.hours)}</Text><Text style={s.cardLabel}>{stats.range === 'all' ? 'hours (est.)' : 'hours'}</Text></View>
-                        <View style={s.card}><Text style={[s.big, { color: theme.accent }]}>{stats.played}</Text><Text style={s.cardLabel}>{stats.range === 'all' ? `of ${stats.librarySize} songs played` : 'songs played'}</Text></View>
+                        <View style={[s.card, { borderRadius: corner('card', 14) }]}><Text style={[s.big, { color: theme.accent }]}>{stats.totalPlays}</Text><Text style={s.cardLabel}>plays</Text></View>
+                        <View style={[s.card, { borderRadius: corner('card', 14) }]}><Text style={[s.big, { color: theme.accent }]}>{stats.hours < 10 ? stats.hours.toFixed(1) : Math.round(stats.hours)}</Text><Text style={s.cardLabel}>{stats.range === 'all' ? 'hours (est.)' : 'hours'}</Text></View>
+                        <View style={[s.card, { borderRadius: corner('card', 14) }]}><Text style={[s.big, { color: theme.accent }]}>{stats.played}</Text><Text style={s.cardLabel}>{stats.range === 'all' ? `of ${stats.librarySize} songs played` : 'songs played'}</Text></View>
                     </View>
                     {stats.range !== 'all' && stats.since && stats.windowStart < stats.since ? (
                         <Text style={s.note}>Counted from {new Date(`${stats.since}T00:00:00`).toLocaleDateString()}, when this started</Text>
@@ -99,11 +102,11 @@ export default function StatsScreen({ navigation }) {
                     ) : (
                         <>
                             <Text style={s.sectionLabel}>Most Played Songs</Text>
-                            <View style={s.body}>
+                            <View style={[s.body, { borderRadius: corner('card', 14) }]}>
                                 {stats.topSongs.map((r, i) => <Row key={i} s={s} i={i + 1} left={r.title} sub={r.artist} rawArtist={r.rawArtist} seps={artistSeparator} joinId={artistDisplayJoin} right={`${r.n}x`} cover={showSongCovers ? ((r.songId && artMap[r.songId]) || null) : undefined} coverRadius={squircle(COVER, coverShape)} />)}
                             </View>
                             <Text style={s.sectionLabel}>Top Artists</Text>
-                            <View style={s.body}>
+                            <View style={[s.body, { borderRadius: corner('card', 14) }]}>
                                 {stats.topArtists.map((r, i) => <Row key={i} s={s} i={i + 1} left={r.name} right={`${r.n}x`} />)}
                             </View>
                         </>

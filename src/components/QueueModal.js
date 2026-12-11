@@ -13,7 +13,6 @@ import BottomSheet, { useSheetGuard, useSheetBottomPad } from './BottomSheet';
 import { usePlayerFrame } from '../context/PlayerFrameContext';
 import { useListArt } from '../hooks/useListArt';
 import { listArtUri } from '../utils/embeddedArt';
-import { perf } from '../utils/perf';
 import { usePreferences } from '../context/PreferencesContext';
 import { useCorners } from '../utils/corners';
 import ArtistText from './ArtistText';
@@ -259,10 +258,10 @@ export default function QueueModal({ visible, onClose }) {
     const bottomPad = useSheetBottomPad();
     const playerFrame = usePlayerFrame();
     const { priorityQueue, jumpToQueueIndex, removeFromQueue, promoteToQueue, moveInQueue, currentTrack, addToQueue, libraryFor, queueFrozenRef, queueEpoch } = usePlayback();
-    const { showSongCovers, showPlayCount, artistSeparator, coverShape, artistDisplayJoin, songPillShadow, vizMode, performanceMode } = usePreferences();
+    const { showSongCovers, showPlayCount, artistSeparator, coverShape, artistDisplayJoin, songPillShadow, vizMode } = usePreferences();
     const corner = useCorners();
     const rowRadius = corner('row', 12);
-    const showViz = vizMode !== 'off' && !performanceMode;   // the visualizer on the Now Playing row, as on the song lists
+    const showViz = vizMode !== 'off';   // the visualizer on the Now Playing row, as on the song lists
     // allRows is the whole upcoming queue; only the first `visibleCount` are
     // ever turned into list items, cover lookups and row components. A queue
     // built from All Songs can be thousands long, and building all of it on
@@ -1240,7 +1239,7 @@ export default function QueueModal({ visible, onClose }) {
         if (item.type === 'nowplaying') {
             return (
                 <>
-                    <View style={[s.groupPill, { backgroundColor: base.surface }]}><Text style={[s.groupLabel, { color: base.textDim }]}>Now Playing</Text></View>
+                    <View style={[s.groupPill, { backgroundColor: base.surface, borderRadius: corner('chip', 8) }]}><Text style={[s.groupLabel, { color: base.textDim }]}>Now Playing</Text></View>
                     <SwipeableRow onSwipeRight={() => {
                         // Adding the playing song puts a row right under it;
                         // from the top, the list stays at the top.
@@ -1279,7 +1278,7 @@ export default function QueueModal({ visible, onClose }) {
             );
         }
         if (item.type === 'pill') {
-            return <ShiftBox shift={itemShift(index)} live={dragLive}><CollapseBlock collapsing={!!item.collapsing} growing={!!item.isNew} estH={41}><View style={[s.groupPill, { backgroundColor: base.surface }]}><Text style={[s.groupLabel, { color: base.textDim }]}>{item.label}</Text></View></CollapseBlock></ShiftBox>;
+            return <ShiftBox shift={itemShift(index)} live={dragLive}><CollapseBlock collapsing={!!item.collapsing} growing={!!item.isNew} estH={41}><View style={[s.groupPill, { backgroundColor: base.surface, borderRadius: corner('chip', 8) }]}><Text style={[s.groupLabel, { color: base.textDim }]}>{item.label}</Text></View></CollapseBlock></ShiftBox>;
         }
         if (item.type === 'divider') {
             return <ShiftBox shift={itemShift(index)} live={dragLive}><CollapseBlock collapsing={!!item.collapsing} growing={!!item.isNew} estH={9}><View style={[s.divider, { backgroundColor: base.border }]} /></CollapseBlock></ShiftBox>;
@@ -1346,12 +1345,12 @@ export default function QueueModal({ visible, onClose }) {
                     // (getItemLayout would need per-type-accurate heights to
                     // be exact), enough to help FlatList size its initial
                     // window reasonably without a measurement pass.
-                    initialNumToRender={perf.on ? 6 : 10}
+                    initialNumToRender={10}
                     // While a row is held the list is scrolled fast: many more rows are kept built, and
                     // new ones are built right away, so rows are not being created as they scroll in.
-                    maxToRenderPerBatch={dragKey != null ? 24 : (perf.on ? 4 : 8)}
-                    updateCellsBatchingPeriod={dragKey != null ? 16 : (perf.on ? 100 : 60)}
-                    windowSize={dragKey != null ? 21 : (perf.on ? 4 : 7)}
+                    maxToRenderPerBatch={dragKey != null ? 24 : 8}
+                    updateCellsBatchingPeriod={dragKey != null ? 16 : 60}
+                    windowSize={dragKey != null ? 21 : 7}
                     onEndReachedThreshold={1.5}
                     onEndReached={() => setVisibleCount(c => (c < allRows.length ? Math.min(allRows.length, c + MORE_ROWS) : c))}
                 />

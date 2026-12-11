@@ -5,6 +5,7 @@ import { useTheme } from '../context/ThemeContext';
 import { BUILT_IN_PRESETS, sortByOrder } from '../utils/eq';
 import { getCustomPresets, getHiddenPresets, getPresetOrder, toStablePath } from '../utils/storage';
 import BottomSheet, { useSheetGuard, useSheetBottomPad } from './BottomSheet';
+import { useCorners } from '../utils/corners';
 
 // Picking a preset changes your CURRENT EQ (the one that plays unless a song or playlist has its own).
 // With "EQ per playlist and song" on, the footer also lets you give a preset to this playlist or to songs;
@@ -13,7 +14,8 @@ import BottomSheet, { useSheetGuard, useSheetBottomPad } from './BottomSheet';
 // onAssign: shows the "Assign to songs" button.
 export default function EQModal({ visible, onClose, playlistPath, pickMode = false, onPick, onAssign }) {
     const { theme, base } = useTheme();
-    const { eqPresetId, changeEQPreset, deviceEQOn, outputRoute, eqLayer, eqOverride, playlistEQMap, assignPlaylistEQ, assignSongEQ, currentTrack, currentPlaylist } = usePlayback();
+    const corner = useCorners();
+    const { eqPresetId, changeEQPreset, eqLayer, eqOverride, playlistEQMap, assignPlaylistEQ, assignSongEQ, currentTrack, currentPlaylist } = usePlayback();
     const { guard, contentDragging } = useSheetGuard();
     const bottomPad = useSheetBottomPad();
     const [eqPresets, setEqPresets] = useState(BUILT_IN_PRESETS);
@@ -79,21 +81,21 @@ export default function EQModal({ visible, onClose, playlistPath, pickMode = fal
             {showPlaylistBtn ? (
                 <View style={{ minHeight: BTN_H * 2 + 8, justifyContent: 'flex-end', gap: 8 }}>
                 {showPlaylistBtn && (!plEQ || plEQ !== eqPresetId) ? (
-                    <TouchableOpacity style={[s.assignBtn, { borderColor: theme.accent }]} onPress={() => assignToPlaylist()}>
+                    <TouchableOpacity style={[s.assignBtn, { borderColor: theme.accent, borderRadius: corner('button', 14) }]} onPress={() => assignToPlaylist()}>
                         <Text style={[s.assignText, { color: theme.accent }]} numberOfLines={1}>
                             {plEQ ? `Change this playlist to ${nameOf(eqPresetId)}` : `Use ${nameOf(eqPresetId)} for this playlist`}
                         </Text>
                     </TouchableOpacity>
                 ) : null}
                 {showPlaylistBtn && plEQ ? (
-                    <TouchableOpacity style={[s.assignBtn, { borderColor: base.border }]} onPress={() => assignPlaylistEQ(playlistPath, null)}>
+                    <TouchableOpacity style={[s.assignBtn, { borderColor: base.border, borderRadius: corner('button', 14) }]} onPress={() => assignPlaylistEQ(playlistPath, null)}>
                         <Text style={[s.assignText, { color: base.textFaint }]} numberOfLines={1}>Stop using {nameOf(plEQ)} for this playlist</Text>
                     </TouchableOpacity>
                 ) : null}
                 </View>
             ) : null}
             {onAssign ? (
-                <TouchableOpacity style={[s.assignBtn, { borderColor: theme.accent }]} onPress={() => onAssign(eqPresetId)}>
+                <TouchableOpacity style={[s.assignBtn, { borderColor: theme.accent, borderRadius: corner('button', 14) }]} onPress={() => onAssign(eqPresetId)}>
                     <Text style={[s.assignText, { color: theme.accent }]} numberOfLines={1}>Assign {nameOf(eqPresetId)} to songs</Text>
                 </TouchableOpacity>
             ) : null}
@@ -104,9 +106,6 @@ export default function EQModal({ visible, onClose, playlistPath, pickMode = fal
         <BottomSheet visible={visible} onClose={onClose} expandable selfPadded footer={footer} guard={guard}
             header={<View style={{ alignSelf: 'stretch' }}>
                 <Text style={[s.sheetTitle, { color: base.text }]}>{pickMode ? 'Assign which EQ?' : 'EQ Preset'}</Text>
-                {!pickMode && deviceEQOn && outputRoute && outputRoute.key !== 'none' ? (
-                    <Text style={[s.overrideText, { color: base.textFaint, paddingHorizontal: 24, marginBottom: 4 }]}>{outputRoute.name}</Text>
-                ) : null}
             </View>}>
             <ScrollView style={{ flex: 1 }} showsVerticalScrollIndicator={false} scrollEventThrottle={16} scrollEnabled={!contentDragging} contentContainerStyle={{ paddingBottom: bottomPad }}
                 onScroll={(e) => { guard.current.atTop = e.nativeEvent.contentOffset.y <= 2; }}>

@@ -1,5 +1,5 @@
 import React, { useEffect, useState, useRef, useCallback, useMemo, startTransition } from 'react';
-import { View, Text, TouchableOpacity, StyleSheet, Animated, Easing, AppState, useWindowDimensions, PanResponder } from 'react-native';
+import { View, Text, TouchableOpacity, StyleSheet, Animated, Easing, AppState, useWindowDimensions, PanResponder, StatusBar } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { playerArtUri } from '../utils/embeddedArt';
 import { getProgressSeed } from '../utils/progressSeed';
@@ -38,15 +38,19 @@ import { PlayerFrameContext } from '../context/PlayerFrameContext';
 
 const CONTENT_MAX = 640;
 
-// Opening/closing the Player while it is drawn sideway: a short fade, never a
-// slide (a slide would move across the physical screen). These mirror the ones
-// App.js uses for the same route, so the screen can put the normal portrait
-// transition back when the frame returns to portrait while it is open.
-const playerFade = ({ current }) => ({ cardStyle: { opacity: current.progress } });
-const playerFadeSpec = {
-    open: { animation: 'timing', config: { duration: 160 } },
-    close: { animation: 'timing', config: { duration: 160 } },
+// Opening/closing the Player while it is drawn sideways: slide along the
+// screen's logical bottom, which is a physical side edge. '90deg' comes from
+// and leaves through the physical LEFT, '-90deg' through the physical RIGHT.
+// Same duration/easing as the portrait slide. These mirror App.js.
+const playerLandscapeSlide = (deg) => ({ current, layouts: { screen } }) => {
+    const from = deg === '-90deg' ? screen.width : -screen.width;
+    return {
+        cardStyle: {
+            transform: [{ translateX: current.progress.interpolate({ inputRange: [0, 1], outputRange: [from, 0], extrapolate: 'clamp' }) }],
+        },
+    };
 };
+const playerLandscapeSpec = TransitionPresets.ModalSlideFromBottomIOS.transitionSpec;
 const playerSlideLite = ({ current, inverted, layouts: { screen } }) => ({
     cardStyle: {
         transform: [{ translateY: Animated.multiply(current.progress.interpolate({ inputRange: [0, 1], outputRange: [screen.height, 0], extrapolate: 'clamp' }), inverted) }],
@@ -252,7 +256,7 @@ export default function PlayerScreen() {
     // Player tends to stay mounted for the whole session, this is likely
     // why play count looked "off" here even after confirming the actual
     // preference was on.
-    const { playerVizCover, playerVizBehind, performanceMode, showPlayCount, artistSeparator, lyricsResyncSec, lyricsOffsetSec, lyricsGapSec, lyricsArrows, coverShape, showPlayerCover, coverShadow, lyricsScrollLocked, artistDisplayJoin, lyricsMode, djDisc, djDiscType, djDiscAssist, djDiscSpin, djDiscTouch, autoShowLyrics, autoShowDisc, discRpmValue, playerOutline, playerBtns, crossfadeEnabled, crossfadeDuration, crossfadeDurationEndOfTrack, playerRotation } = usePreferences();
+    const { playerVizCover, playerVizBehind, showPlayCount, artistSeparator, lyricsResyncSec, lyricsOffsetSec, lyricsGapSec, lyricsArrows, coverShape, showPlayerCover, coverShadow, lyricsScrollLocked, artistDisplayJoin, lyricsMode, djDisc, djDiscType, djDiscAssist, discSpinOn, djDiscTouch, autoShowLyrics, autoShowDisc, discRpmValue, playerOutline, playerBtns, crossfadeEnabled, crossfadeDuration, crossfadeDurationEndOfTrack, playerRotation, statusBar } = usePreferences();
 
     // The app never rotates. When the phone is physically sideways and the
     // Player's rotation setting is Auto, the Player draws its content rotated
@@ -298,7 +302,7 @@ export default function PlayerScreen() {
     // one single absolutely-positioned column (top buttons / info+progress /
     // controls) exactly as tall as the cover.
     const landscapeCoverTop = Math.max(fInset.top, Math.round((frameH - fInset.bottom - COVER) / 2));
-    const rightColumnLeft = fInset.left + COVER + 24;
+    const rightColumnLeft = fInset.left + COVER + 44;
     const rightColumnRight = fInset.right + 16;
     const landscapeVizTop = Math.round(landscapeCoverTop + COVER / 2);
     const frameValue = useMemo(() => ({
@@ -308,16 +312,19 @@ export default function PlayerScreen() {
         insets: fInset,
         deg: frameDeg,
     }), [frameRotated, frameW, frameH, fInset.top, fInset.bottom, fInset.left, fInset.right, frameDeg]);
-    // A sideways frame never uses the navigator's screen-axis dismiss gesture,
-    // and enters/leaves with the short fade instead of a slide. Back in
-    // portrait the ordinary transition is restored, so closing while upright
-    // still slides down as it always has.
+    // A sideways frame never uses the navigator's screen-axis dismiss gesture.
+    // It enters/leaves with a slide along its logical bottom (a physical side
+    // edge), and the route param tells App.js which side, so a frame flip while
+    // the screen is open updates the direction too. Back in portrait the
+    // ordinary transition is restored, so closing while upright still slides
+    // down as it always has.
     useEffect(() => {
+        navigation.setParams({ openedLandscape: frameRotated, landscapeDeg: frameRotated ? frameDeg : undefined });
         if (frameRotated) {
             navigation.setOptions({
                 gestureEnabled: false,
-                cardStyleInterpolator: playerFade,
-                transitionSpec: playerFadeSpec,
+                cardStyleInterpolator: playerLandscapeSlide(frameDeg),
+                transitionSpec: playerLandscapeSpec,
             });
             return;
         }
@@ -330,7 +337,7 @@ export default function PlayerScreen() {
             gestureResponseDistance: P_H,
             gestureVelocityImpact: BACK_GESTURE_VELOCITY_IMPACT,
         });
-    }, [frameRotated, navigation, P_H]);
+    }, [frameRotated, frameDeg, navigation, P_H]);
 
     // The count is credited once a song passes half way, so the shown count is read again
     // at that moment (it used to stay stale until the next song). The `cancelled` flag stops a
@@ -381,7 +388,7 @@ export default function PlayerScreen() {
     // the controls row, which is what the sideways layout needs.
     const frameRef = useRef(null);
     const controlsTopLogicalRef = useRef(0);
-    const progressLayout = useRef({ x: 28, width: CONTENT_W - 56 });
+    const progressLayout = useRef({ x: 28, y: 0, width: CONTENT_W - 56, height: 0 });
     const [dragRatio, setDragRatio] = useState(null);
     const [barW, setBarW] = useState(CONTENT_W - 56);
     const seekChainRef = useRef(Promise.resolve());
@@ -487,22 +494,96 @@ export default function PlayerScreen() {
         anim.start();
     };
 
+    // A layout swap (portrait <-> rotated frame) or a width change gives the
+    // bar a new native view / a new pixel scale. The old native animation can
+    // stop with the old view, which left the bar frozen at whatever value it
+    // had. Re-anchor it from its own clock (playing) or from the engine's real
+    // position (idle) so the new view carries on from exactly where it was.
+    const reanchorBar = (fromEngineIfIdle = false) => {
+        if (scrubHoldRef.current) return;
+        if (!isPlaying && fromEngineIfIdle) {
+            AudioEngine.getProgress().then(p => {
+                if (!(p?.duration > 0) || p.position > p.duration) return;
+                if (currentTrack?.id && p.id && p.id !== currentTrack.id) return;
+                startRealTimeAnim(Math.min(1, Math.max(0, p.position / p.duration)), false, p.duration, true);
+            }).catch(() => { });
+            return;
+        }
+        startRealTimeAnim(barPctNow(), false, 0, true);
+    };
+
+    // After a frame swap the bar has just been laid out in its new place.
+    // Wait one tick so the new native view exists, then re-anchor it.
+    useEffect(() => {
+        const t = setTimeout(() => reanchorBar(true), 0);
+        return () => clearTimeout(t);
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [frameRotated, frameDeg]);
+
+    // --- DJ disc scratch -> progress bar -------------------------------
+    // While the disc is scratched the real-time bar is stopped and follows
+    // the disc's own position. When the finger lifts the bar is held where it
+    // was until the native hand-over confirms the final position, then it is
+    // snapped there (under 0.25 s) or glided there in 150 ms, and real time
+    // resumes. It never races to catch up.
+    const scratchBarRef = useRef(false);
+    const scratchTrackRef = useRef(null);
+    const handleScratchStart = () => {
+        scratchBarRef.current = true;
+        scratchTrackRef.current = slotKey;
+        stopAnim();
+        syncPausedUntil.current = Number.MAX_SAFE_INTEGER;
+    };
+    const handleScratchProgress = (seconds) => {
+        if (!scratchBarRef.current) return;
+        const dur = progress.duration > 0 ? progress.duration : knownDur;
+        if (!(dur > 0) || !Number.isFinite(seconds)) return;
+        const pct = Math.max(0, Math.min(1, seconds / dur));
+        animPctValueRef.current = pct;
+        animPct.setValue(pct);
+    };
+    const handleScratchRelease = () => {
+        // The bar stays exactly where the disc left it (held), including
+        // through the release ease, until the native hand-over answers.
+    };
+    const handleScratchEnd = (finalSec) => {
+        if (!scratchBarRef.current) return;
+        scratchBarRef.current = false;
+        clearTimeout(discResyncTimer.current);
+        syncPausedUntil.current = 0;
+        if (scratchTrackRef.current !== slotKey) return;   // the song-change path owns the bar now
+        const dur = progress.duration > 0 ? progress.duration : knownDur;
+        if (!(dur > 0) || !(finalSec >= 0)) { reanchorBar(true); return; }
+        const target = Math.max(0, Math.min(1, finalSec / dur));
+        const diffSec = Math.abs(target - animPctValueRef.current) * dur;
+        if (diffSec < 0.25) {
+            animPctValueRef.current = target;
+            animPct.setValue(target);
+            startRealTimeAnim(target, false, dur, true);
+            return;
+        }
+        stopAnim();
+        const anim = Animated.timing(animPct, { toValue: target, duration: 150, easing: Easing.out(Easing.quad), useNativeDriver: true });
+        animRunRef.current = anim;
+        anim.start(({ finished }) => {
+            if (!finished) return;
+            animRunRef.current = null;
+            animPctValueRef.current = target;
+            startRealTimeAnim(target, false, dur, true);
+        });
+    };
+
     const measureProgress = () => {
         const node = progressRef.current;
         if (!node) return;
         if (frameRotatedRef.current && frameRef.current) {
-            node.measureLayout(frameRef.current, (x, y, w) => {
-                if (w > 0) {
-                    progressLayout.current = { x, width: w };
-                    // Anything above the progress block can start the dismiss
-                    // swipe (same zone the upright Player allows).
-                    dismissLimitRef.current = Math.max(0, y - 6);
-                }
+            node.measureLayout(frameRef.current, (x, y, w, h) => {
+                if (w > 0) progressLayout.current = { x, y, width: w, height: h };
             }, () => { });
             return;
         }
-        node.measure((_x, _y, w, _h, pageX) => {
-            if (w > 0) progressLayout.current = { x: pageX, width: w };
+        node.measure((_x, _y, w, h, pageX, pageY) => {
+            if (w > 0) progressLayout.current = { x: pageX, y: pageY, width: w, height: h };
         });
     };
 
@@ -1261,12 +1342,11 @@ export default function PlayerScreen() {
     const discTopRef = useRef(0);
     const controlsYRef = useRef(0);
     const discZoneOn = useRef(false);
-    // Logical (frame) top of the progress block. A sideways frame cannot use
-    // the navigator's screen-axis dismiss gesture, so it gets its own: a down
-    // swipe that starts above the progress/controls block, using the same
-    // zone the normal Player allows.
-    const dismissLimitRef = useRef(0);
-    const rotatedDismissStart = useRef({ y: 0, inCover: false, ok: false });
+    // A sideways frame cannot use the navigator's screen-axis dismiss gesture,
+    // so it gets its own logical-down swipe. It may start anywhere except on
+    // the progress bar, a button, the disc/cover when disc touch is on, an
+    // open sheet, or scrollable lyrics that are not at their top.
+    const rotatedDismissStart = useRef({ y: 0, inCover: false, inProgress: false, ok: false });
     // The cover's rectangle in logical frame coordinates. Kept in a ref
     // because the PanResponder below is created once; its handlers must read
     // the current arrangement, not the one from the first render.
@@ -1291,17 +1371,24 @@ export default function PlayerScreen() {
             const cg = coverGeomRef.current;
             const inCover = p.x >= cg.left - 6 && p.x <= cg.left + cg.size + 6
                 && p.y >= cg.top - 6 && p.y <= cg.top + cg.size + 6;
-            const limit = dismissLimitRef.current > 0 ? dismissLimitRef.current : P_WRef.current;
-            rotatedDismissStart.current = { y: p.y, inCover, ok: p.y < limit - 6 };
+            const pg = progressLayout.current;
+            const inProgress = pg.width > 0
+                && p.x >= pg.x - 8 && p.x <= pg.x + pg.width + 8
+                && p.y >= pg.y - 8 && p.y <= pg.y + (pg.height || 0) + 8;
+            rotatedDismissStart.current = { y: p.y, inCover, inProgress, ok: true };
             return false;   // taps and presses are never stolen
         },
         onMoveShouldSetPanResponderCapture: (_e, g) => {
             if (!frameRotatedRef.current) return false;
             const s = rotatedDismissStart.current;
             if (!s.ok || sheetsOpenRef.current) return false;
-            // The disc owns drags that start on it (scratching), and a
-            // scrollable lyrics list owns downward drags over itself.
-            if (s.inCover && (discZoneOn.current || lyricsDragRef.current)) return false;
+            // The progress bar owns its scrub, a pressed button owns its tap,
+            // and the disc owns drags that start on it (scratching).
+            if (s.inProgress || holdActiveRef.current) return false;
+            if (s.inCover && discZoneOn.current) return false;
+            // Over scrollable lyrics, only a logical-down drag at the very top
+            // is a dismiss; anywhere else the list scrolls.
+            if (s.inCover && lyricsDragRef.current && lyricsOffsetRef.current > 1) return false;
             const l = mapLogicalDelta(g.dx || 0, g.dy || 0);
             return l.y > 14 && l.y > Math.abs(l.x) * 1.35;
         },
@@ -1437,9 +1524,25 @@ export default function PlayerScreen() {
     useEffect(() => () => { if (viewSettleTimer.current) clearTimeout(viewSettleTimer.current); }, []);
 
     const lyricsScrollRef = useRef(null);
+    // The list's current offset, kept on the JS side as well as in the native
+    // animated value below. A portrait<->rotated swap rebuilds the native
+    // ScrollView (different parent tree), which used to start the new one at
+    // the top and then animate down to the active line under the veil. This
+    // is what the new view is mounted at (contentOffset), so the lyrics are
+    // already in place before the veil fades. It is also what tells the
+    // rotated dismiss gesture whether the lyrics are at their top.
+    const lyricsOffsetRef = useRef(0);
     // Drives the per-line opacity fade (Spotify-style — replaces the old
     // box-edge gradient overlay entirely, see the lyrics map() below).
     const lyricsScrollY = useRef(new Animated.Value(0)).current;
+    // Every programmatic scroll also records the offset here, so a frame swap
+    // (which remounts the native ScrollView) can mount the new one exactly
+    // where the old one was without waiting for an onScroll event.
+    const scrollLyrics = (y, animated) => {
+        const target = Math.max(0, y);
+        lyricsOffsetRef.current = target;
+        lyricsScrollRef.current?.scrollTo({ y: target, animated });
+    };
     const lyricsRowYRef = useRef(new Map());
     const lyricsRowHRef = useRef(new Map());   // each row's height (a long line wraps to 2 or 3 lines)
     // For a line that wraps onto several rows of text: the text of each visual row, from
@@ -1470,7 +1573,8 @@ export default function PlayerScreen() {
     // with the list whenever the set of lines changes.
     useEffect(() => {
         lyricsScrollY.setValue(0);
-        lyricsScrollRef.current?.scrollTo({ y: 0, animated: false });
+        lyricsOffsetRef.current = 0;
+        scrollLyrics(0, false);
     }, [lyricsSetKey]);
     // Bumped every time a row's real Y position lands via onLayout — the
     // scroll-to-line effect below depends on this so it re-runs once the
@@ -1495,9 +1599,15 @@ export default function PlayerScreen() {
         requestAnimationFrame(() => { layoutBumpPending.current = false; setLyricsLayoutVersion(v => v + 1); });
     };
     // The lyrics box keeps the cover's exact size, but its native rows are
-    // recreated when the portrait/landscape tree changes; re-place the active
-    // line at the new positions instead of waiting for the next line change.
-    useEffect(() => { setLyricsLayoutVersion(v => v + 1); }, [frameRotated, frameW, frameH]);
+    // recreated when the portrait/landscape tree changes. The new ScrollView
+    // is mounted at the offset it had before the swap (see contentOffset on
+    // the ScrollView below), and this only re-checks the placement once the
+    // new rows report their layout. Marking it as a jump keeps that re-check
+    // an instant snap instead of a visible animated catch-up under the veil.
+    useEffect(() => {
+        lyricsJustJumpedRef.current = true;
+        setLyricsLayoutVersion(v => v + 1);
+    }, [frameRotated, frameW, frameH]);
     // Manual scroll support: dragging the lyrics view pauses auto-sync;
     // after `lyricsResyncSec` idle seconds (Settings → Lyrics), it resumes
     // and snaps back to the currently-playing line.
@@ -1529,7 +1639,8 @@ export default function PlayerScreen() {
         // jump too, same as a manual seek — see lyricsJustJumpedRef's
         // declaration.
         lyricsJustJumpedRef.current = true;
-        lyricsScrollRef.current?.scrollTo({ y: 0, animated: false });
+        lyricsOffsetRef.current = 0;
+        scrollLyrics(0, false);
         // A new song hides the lyrics again until they are on the right line, so the top
         // of the list never shows for a moment and then jumps.
         lyricsPlacedRef.current = false;
@@ -1624,7 +1735,7 @@ export default function PlayerScreen() {
             else if (hasPrev) target = yPrev;
             else if (hasNext) target = yNext;
             else return;
-            lyricsScrollRef.current?.scrollTo({ y: Math.max(0, target - (COVER) * 0.5), animated: !skipAnimation });
+            scrollLyrics(Math.max(0, target - (COVER) * 0.5), !skipAnimation);
             if (effectiveLyricsProgress.duration > 0) {
                 wasShowingLyricsRef.current = true;
                 lyricsJustJumpedRef.current = false;
@@ -1661,7 +1772,7 @@ export default function PlayerScreen() {
             const firstY = lyricsRowYRef.current.get(firstIdx);
             if (firstY === undefined && lyricsData?.length) return;
             const preRollY = firstY === undefined ? 0 : Math.max(0, firstY - (COVER) * 0.5);
-            lyricsScrollRef.current?.scrollTo({ y: preRollY, animated: !skipAnimation });
+            scrollLyrics(preRollY, !skipAnimation);
             if (isRealPosition) {
                 wasShowingLyricsRef.current = true;
                 lyricsJustJumpedRef.current = false;
@@ -1694,7 +1805,7 @@ export default function PlayerScreen() {
         // instead means the used/empty space splits evenly top and bottom —
         // matching how the cover fills that box symmetrically, which is the
         // actual ask ("symmetrical around the song cover").
-        lyricsScrollRef.current?.scrollTo({ y: Math.max(0, y - (COVER) * 0.5), animated: !skipAnimation });
+        scrollLyrics(Math.max(0, y - (COVER) * 0.5), !skipAnimation);
         wasShowingLyricsRef.current = true;
         lyricsJustJumpedRef.current = false;
         markLyricsPlaced();
@@ -1731,18 +1842,18 @@ export default function PlayerScreen() {
         return () => {
             cancelled = true;
             clearInterval(id);
-            // Let the scratch finish ending, then restart the bar from the exact spot.
-            syncPausedUntil.current = Date.now() + 300;
+            // The bar stays held at the disc's last position until the native
+            // scratchEnd answers with the hand-over position (handleScratchEnd).
+            // The timer is only a fallback for a scratch that never reached
+            // native at all.
+            syncPausedUntil.current = Number.MAX_SAFE_INTEGER;
             clearTimeout(discResyncTimer.current);
             discResyncTimer.current = setTimeout(() => {
-                if (discHeldRef.current) return;
-                AudioEngine.getProgress().then((p) => {
-                    if (discHeldRef.current || !(p?.duration > 0)) return;
-                    if (songId && p.id && p.id !== songId) return;   // a reading for the other song
-                    syncPausedUntil.current = 0;
-                    startRealTimeAnim(Math.max(0, Math.min(1, p.position / p.duration)), true);
-                }).catch(() => { syncPausedUntil.current = 0; });
-            }, 300);
+                if (discHeldRef.current || !scratchBarRef.current) return;
+                scratchBarRef.current = false;
+                syncPausedUntil.current = 0;
+                reanchorBar(true);
+            }, 1500);
         };
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [discHeld]);
@@ -2156,7 +2267,7 @@ export default function PlayerScreen() {
                                         ? <StableArt uri={artwork} style={s.artImg} resizeMode="cover" />
                                         : null
                                     }
-                                    {playerVizCover && !performanceMode && !vizHold ? <SongVisualizer color={theme.accent} mode="cover" size={COVER} radius={squircle(COVER, coverShape)} /> : null}
+                                    {playerVizCover && !vizHold ? <SongVisualizer color={theme.accent} mode="cover" size={COVER} radius={squircle(COVER, coverShape)} /> : null}
                                 </Animated.View>
                             </Animated.View>
                         )}
@@ -2177,7 +2288,7 @@ export default function PlayerScreen() {
                                     placeholderColor={base.surface}
                                     assist={djDiscAssist}
                                     fadeBusy={fadeBusy}
-                                    spinOn={djDiscSpin}
+                                    spinOn={discSpinOn}
                                     touchOn={djDiscTouch}
                                     isPlaying={isPlaying}
                                     visible={showingDisc}
@@ -2188,6 +2299,10 @@ export default function PlayerScreen() {
                                     endGuard={scratchEndGuard}
                                     startGuard={scratchStartGuard}
                                     onTouching={setDiscTouching}
+                                    onScratchStart={handleScratchStart}
+                                    onScratchProgress={handleScratchProgress}
+                                    onScratchRelease={handleScratchRelease}
+                                    onScratchEnd={handleScratchEnd}
                                 />
                             )}
                         </Animated.View>
@@ -2213,6 +2328,12 @@ export default function PlayerScreen() {
                                 >
                                 <Animated.ScrollView
                                     ref={lyricsScrollRef}
+                                    // A frame swap rebuilds this native view. Mount
+                                    // it at the offset it already had instead of 0,
+                                    // so the lyrics never animate into place while
+                                    // the rotation veil is fading out.
+                                    key={frameRotated ? 'lyrics-landscape' : 'lyrics-portrait'}
+                                    contentOffset={{ x: 0, y: lyricsOffsetRef.current }}
                                     style={{ flex: 1 }}
                                     // Half the box above the first line and below the last one (in points: a percent padding is
                                     // a share of the WIDTH, which was 40 percent here, so the first line sat above the middle and
@@ -2222,7 +2343,10 @@ export default function PlayerScreen() {
                                     scrollEnabled={showingLyrics && !lyricsScrollLocked}
                                     onScroll={Animated.event(
                                         [{ nativeEvent: { contentOffset: { y: lyricsScrollY } } }],
-                                        { useNativeDriver: true }
+                                        {
+                                            useNativeDriver: true,
+                                            listener: (e) => { lyricsOffsetRef.current = e.nativeEvent.contentOffset.y; },
+                                        }
                                     )}
                                     scrollEventThrottle={16}
                                     onContentSizeChange={(_w, h) => {
@@ -2280,10 +2404,16 @@ export default function PlayerScreen() {
                             <Animated.View pointerEvents="none" style={{ position: 'absolute', top: 0, height: COVER, left: -28, right: -28, opacity: lyricsOpacity }}>
                                 {(() => {
                                     const color = (activeLine >= 0 && lyricsData[activeLine]?.text) ? lyricActiveColor : lyricIdleColor;
-                                    const top = (COVER) * 0.5 + 17 - 19;
+                                    const top = (COVER) * 0.5 + 17 - 57 / 2;
+                                    // The arrow layer is inset 28 pt beyond the
+                                    // lyrics box, so in a rotated frame its own left
+                                    // edge is 28 pt before the box (which starts at
+                                    // fInset.left). 30 puts the arrow at
+                                    // fInset.left + 2, clear of the notch/home area.
+                                    const leftInset = frameRotated ? 30 : 2;
                                     return (
                                         <>
-                                            <Text style={[s.lyricArrow, { left: 2, top, color }]}>{'\u25B8'}</Text>
+                                            <Text style={[s.lyricArrow, { left: leftInset, top, color }]}>{'\u25B8'}</Text>
                                             <Text style={[s.lyricArrow, { right: 2, top, color }]}>{'\u25C2'}</Text>
                                         </>
                                     );
@@ -2360,7 +2490,7 @@ export default function PlayerScreen() {
                                 <View
                                     ref={progressRef}
                                     style={s.progressTouch}
-                                    onLayout={(e) => { const w = e.nativeEvent.layout.width; if (w > 0 && Math.abs(w - barW) > 0.5) setBarW(w); measureProgress(); }}
+                                    onLayout={(e) => { const w = e.nativeEvent.layout.width; if (w > 0 && Math.abs(w - barW) > 0.5) { setBarW(w); reanchorBar(true); } measureProgress(); }}
                                 >
                                     <View style={[s.progressTrack, { backgroundColor: base.border, overflow: 'hidden' }]}>
                                         <Animated.View style={[s.progressFill, { width: barW, backgroundColor: theme.accent, transform: [{ translateX: fillX }] }]} />
@@ -2451,6 +2581,10 @@ export default function PlayerScreen() {
     return (
         <PlayerFrameContext.Provider value={frameValue}>
         <ScreenBackground ownImage style={s.container} viewProps={{ onTouchEndCapture: releaseHoldOnLift, onTouchCancelCapture: releaseHoldOnLift }}>
+            {/* The Player's own status-bar entry, so "Hide in Player" hides it
+                only while this screen is mounted. The App-level entry handles
+                "Hide everywhere"; safe-area insets stay exactly as they are. */}
+            <StatusBar hidden={statusBar !== 'show'} />
             {/* Everything the Player draws lives inside its own frame. Upright
                 that is simply the whole window (with the usual top pad); held
                 sideways with the rotation setting on Auto, it is a frame whose
@@ -2466,7 +2600,7 @@ export default function PlayerScreen() {
                 {/* Sideways visualizer: behind everything, only over the
                     column right of the cover, from the cover's middle down.
                     Portrait keeps its own copy inside middle below. */}
-                {frameRotated && playerVizBehind && !performanceMode ? (
+                {frameRotated && playerVizBehind ? (
                     <View pointerEvents="none" style={{ position: 'absolute', left: rightColumnLeft, right: fInset.right, top: landscapeVizTop, bottom: 0 }}>
                         <SongVisualizer color={theme.accent} mode="pill" radius={0} />
                     </View>
@@ -2495,7 +2629,7 @@ export default function PlayerScreen() {
                                 between the bottom of the cover and the top of
                                 the title, across the whole screen, down to the
                                 bottom. Drawn first, so everything else sits on it. */}
-                            {playerVizBehind && !performanceMode && vizTop != null ? (
+                            {playerVizBehind && vizTop != null ? (
                                 <View pointerEvents="none" style={{ position: 'absolute', left: 0, right: 0, top: vizTop, bottom: 0 }}>
                                     <SongVisualizer color={theme.accent} mode="pill" radius={0} />
                                 </View>
@@ -2584,7 +2718,7 @@ const s = StyleSheet.create({
     // same 800 weight always; active vs inactive is still clearly
     // distinguished by color/opacity alone (see the color/opacity props
     // where this style gets applied), just without the reflow.
-    lyricArrow: { position: 'absolute', top: 0, fontSize: 26, lineHeight: 38, fontWeight: '700' },
+    lyricArrow: { position: 'absolute', top: 0, fontSize: 39, lineHeight: 57, fontWeight: '700' },
     lyricLine: { fontSize: 24, lineHeight: 34, fontWeight: '800', textAlign: 'center', marginVertical: 7 },
     // Two fixes here per direct feedback:
     // 1. "too bolded, just a normal bold ideally, noticeable but not over

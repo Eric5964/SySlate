@@ -22,7 +22,6 @@
 
 import { NativeEventEmitter, NativeModules, AppState } from 'react-native';
 import * as FileSystem from 'expo-file-system';
-import { perf } from './perf';
 
 const MAX_LINES = 1500;
 let lines = [];
@@ -87,7 +86,6 @@ const loadPrevious = async () => {
 };
 
 const push = (line) => {
-    if (perf.on) return;   // Performance mode: no log capture
     lines.push({ t: Date.now(), line });
     scheduleSave();
     // Trim in steps of 250 lines, not a fresh copy of the whole array on every line past the cap

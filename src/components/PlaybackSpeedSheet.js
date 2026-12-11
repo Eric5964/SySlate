@@ -4,6 +4,7 @@ import { usePlayback } from '../context/PlaybackContext';
 import { useTheme } from '../context/ThemeContext';
 import BottomSheet from './BottomSheet';
 import PureSlider from './PureSlider';
+import { useCorners } from '../utils/corners';
 
 const PRESETS = [0.5, 0.75, 1, 1.25, 1.5, 2];
 const MIN_SPEED = 0.25;
@@ -20,6 +21,7 @@ export function formatSpeed(rate) {
 // when the app is reopened.
 export default function PlaybackSpeedSheet({ visible, onClose }) {
     const { theme, base } = useTheme();
+    const corner = useCorners();
     const { playbackRate, setPlaybackRate } = usePlayback();
     const [customOpen, setCustomOpen] = useState(false);
     const [custom, setCustom] = useState(playbackRate);
@@ -30,7 +32,7 @@ export default function PlaybackSpeedSheet({ visible, onClose }) {
     return (
         <BottomSheet visible={visible} onClose={onClose} expandable header={<Text style={[s.sheetTitle, { color: base.text }]}>Playback Speed</Text>}
             footer={customOpen ? (
-                <TouchableOpacity style={[s.startBtn, { backgroundColor: theme.accent }]} onPress={() => { setPlaybackRate(Math.round(custom * 100) / 100); onClose(); }}>
+                <TouchableOpacity style={[s.startBtn, { backgroundColor: theme.accent, borderRadius: corner('button', 12) }]} onPress={() => { setPlaybackRate(Math.round(custom * 100) / 100); onClose(); }}>
                     <Text style={[s.startText, { color: theme.onAccent }]}>Set speed</Text>
                 </TouchableOpacity>
             ) : null}>

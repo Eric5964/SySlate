@@ -1,7 +1,6 @@
 import { setPlayingIdForSync, processPendingDeletes } from '../utils/mirrorSync';
 import * as FileSystem from 'expo-file-system';
 import React, { createContext, useContext, useState, useCallback, useRef, useEffect, useMemo } from 'react';
-import { perf } from '../utils/perf';
 import { AppState, Image } from 'react-native';
 import AudioEngine, { Event, State, RepeatMode, noteDisplayFlipNow } from '../native/AudioEngine';
 import { getPresetById, clampEQBand, BUILT_IN_PRESETS } from '../utils/eq';
@@ -21,7 +20,7 @@ import { emitSkipPress } from '../utils/transportRamp';
 import { withTimeout } from '../utils/withTimeout';
 import {
     getShuffleMode, setShuffleMode, getShuffleOn as getShuffleOnStorage, setShuffleOn as setShuffleOnStorage,
-    getEQPreset, setEQPreset, getDeviceEQEnabled, subscribeDeviceEQEnabled, getDeviceEQ, setDeviceEQ,
+    getEQPreset, setEQPreset,
     getSession, setSession, getLastSession, setLastSession, incrementPlayCount,
     getAudioRamp, getKeepPriorityOnPlaylistSwitch, getSkipRamp,
     getCrossfadeEnabled, getCrossfadeDurationSkip, getPlaybackRate, setPlaybackRateStored,
@@ -94,15 +93,12 @@ const stampQid = (track) => ({ ...track, _qid: `q${QID_PREFIX}_${++qidCounter}` 
 // while "EQ per playlist and song" is on, see eqOverride in the provider). It wins over whatever preset a
 // caller asks for, so every place that re-applies the EQ (playlist start, editing a preset) honours it.
 let eqOverrideId = null;
-// The EQ saved for the output in use ("Device EQs"): the base layer, under eqOverrideId.
-let deviceEQId = null;
 export async function applyEQPreset(id) {
     try {
         const [custom, overrides, builtinPre, legacyPre] = await Promise.all([getCustomPresets(), getEQOverrides(), getBuiltinPreAmps(), getPreAmp()]);
         // An assigned EQ wins, unless the preset it points to was deleted: then the current EQ plays instead of Flat.
         const exists = (x) => !!x && (BUILT_IN_PRESETS.some(p => p.id === x) || custom.some(p => p.id === x));
         if (exists(eqOverrideId)) id = eqOverrideId;
-        else if (exists(deviceEQId)) id = deviceEQId;
         const preset = getPresetById(id, custom, overrides);
         // Each EQ has its own pre-amp: a custom preset's own `pre`, a premade preset's entry, else the old global value.
         const mine = custom.find(p => p.id === preset.id);
@@ -189,77 +185,9 @@ export function PlaybackProvider({ children, engineReady = true, onRestored }) {
     currentTrackLiveRef.current = currentTrack;
     const [shuffleOn, setShuffleOn] = useState(false);
     const [shuffleMode, setShuffleModeState] = useState('full_cycle');
-    // The regular EQ (the one that is saved as "current"). The EQ that is shown and played is `eqPresetId` below:
-    // the saved EQ of the connected output when "Device EQs" is on, else this one.
+    // The regular EQ (the one that is saved as "current"). A song's or playlist's own EQ can win over it (see eqOverrideId).
     const [eqBaseId, setEqPresetId] = useState('flat');
-    const [deviceEQOn, setDeviceEQOn] = useState(true);
-    const [deviceEQMap, setDeviceEQMapState] = useState({});
-    const [deviceEQMapLoaded, setDeviceEQMapLoaded] = useState(false);
-    const [outputRoute, setOutputRoute] = useState(null);   // { key, name, type }
-    const deviceEQOnRef = useRef(false); deviceEQOnRef.current = deviceEQOn;
-    const deviceEQMapRef = useRef({}); deviceEQMapRef.current = deviceEQMap;
-    const deviceEQMapLoadedRef = useRef(false);
-    const outputRouteRef = useRef(null); outputRouteRef.current = outputRoute;
-    const deviceEQApplied = useRef(null);
-    useEffect(() => { getDeviceEQEnabled().then(setDeviceEQOn); return subscribeDeviceEQEnabled(setDeviceEQOn); }, []);
-    useEffect(() => { getDeviceEQ().then(m => { deviceEQMapRef.current = m; deviceEQMapLoadedRef.current = true; setDeviceEQMapState(m); setDeviceEQMapLoaded(true); }); }, []);
-    useEffect(() => {
-        let alive = true; let timer = null;
-        const look = () => AudioEngine.getOutputRoute().then(r => {
-            if (alive && r) setOutputRoute(prev => (prev && prev.key === r.key && prev.name === r.name) ? prev : r);
-        });
-        look();
-        // A route change arrives as a burst while a device connects: look once it has settled.
-        const sub = AudioEngine.addEventListener(Event.OutputRouteChanged, () => { clearTimeout(timer); timer = setTimeout(look, 600); });
-        // A route change that happened while the app was backgrounded can lose its event (same bridge/reason as
-        // usePlaybackState's own foreground re-sync), so ask again on waking instead of trusting a stale output.
-        const appSub = AppState.addEventListener('change', (st) => {
-            if (st !== 'active') return;
-            clearTimeout(timer);
-            timer = setTimeout(look, 350);
-        });
-        return () => { alive = false; clearTimeout(timer); sub?.remove?.(); appSub.remove(); };
-    }, []);
-    const deviceRule = deviceEQOn && outputRoute && outputRoute.key !== 'none' ? (deviceEQMap[outputRoute.key] || null) : null;
-    const eqPresetId = deviceRule?.id || eqBaseId;
-    useEffect(() => {
-        const next = deviceRule?.id || null;
-        deviceEQId = next;
-        // Re-apply only when the output's EQ appears, changes or goes away (the regular EQ then plays again).
-        if (next !== deviceEQApplied.current) { deviceEQApplied.current = next; applyEQPreset(eqBaseId); }
-    }, [deviceRule?.id, eqBaseId]);
-    // An output seen for the first time starts with the EQ that was playing just before it connected (at launch: the
-    // saved regular EQ), and is remembered from then on. Nothing has to be set up by hand.
-    const prevRouteSeen = useRef(false);
-    const lastEffectiveRef = useRef(null);
-    useEffect(() => {
-        if (!deviceEQOn || !deviceEQMapLoaded || !outputRoute || outputRoute.key === 'none') return;
-        if (deviceEQMapRef.current[outputRoute.key]) { prevRouteSeen.current = true; return; }
-        const route = outputRoute;
-        (async () => {
-            const id = (prevRouteSeen.current && lastEffectiveRef.current) || await getEQPreset();
-            prevRouteSeen.current = true;
-            if (deviceEQMapRef.current[route.key] || outputRouteRef.current?.key !== route.key) return;
-            const next = { ...deviceEQMapRef.current, [route.key]: { id, name: route.name } };
-            deviceEQMapRef.current = next;
-            setDeviceEQMapState(next);
-            await setDeviceEQ(next);
-        })();
-    }, [outputRoute?.key, deviceEQOn, deviceEQMapLoaded]);
-    useEffect(() => { lastEffectiveRef.current = eqPresetId; }, [eqPresetId]);
-    const forgetDeviceEQ = useCallback(async (key) => {
-        let map = deviceEQMapRef.current;
-        if (!deviceEQMapLoadedRef.current) {
-            map = await getDeviceEQ();
-            deviceEQMapRef.current = map;
-            deviceEQMapLoadedRef.current = true;
-            setDeviceEQMapState(map);
-        }
-        const next = { ...map };
-        delete next[key];
-        setDeviceEQMapState(next);
-        await setDeviceEQ(next);
-    }, []);
+    const eqPresetId = eqBaseId;
     // "EQ per playlist and song" (Settings, off by default). Off: eqPresetId (the current EQ) plays everywhere.
     // On: a preset assigned to the playing song wins, then one assigned to the playlist, then the current EQ.
     const [eqLayer, setEqLayer] = useState(false);
@@ -2535,30 +2463,9 @@ export function PlaybackProvider({ children, engineReady = true, onRestored }) {
     }, [eqOverride?.id, eqPresetId]);
 
     // Picking a preset changes the CURRENT EQ and nothing else (it no longer saves anything per playlist).
-    // With "Device EQs" on, the pick is remembered for the connected output (and the regular EQ is left alone).
     const changeEQPreset = useCallback(async (id) => {
-        const route = outputRouteRef.current;
-        if (deviceEQOnRef.current && route?.key && route.key !== 'none') {
-            // The saved map loads asynchronously. If a preset is picked before it arrives, merge into the
-            // freshly-read map instead of writing this one device over an empty object (which erased every
-            // other device's saved EQ).
-            let map = deviceEQMapRef.current;
-            if (!deviceEQMapLoadedRef.current) {
-                map = await getDeviceEQ();
-                deviceEQMapRef.current = map;
-                deviceEQMapLoadedRef.current = true;
-                setDeviceEQMapState(map);
-            }
-            const next = { ...map, [route.key]: { id, name: route.name } };
-            deviceEQMapRef.current = next;
-            setDeviceEQMapState(next);
-            deviceEQId = id;
-            deviceEQApplied.current = id;
-            await setDeviceEQ(next);
-        } else {
-            setEqPresetId(id);
-            await setEQPreset(id);
-        }
+        setEqPresetId(id);
+        await setEQPreset(id);
         await applyEQPreset(id);
     }, []);
 
@@ -2698,9 +2605,7 @@ export function PlaybackProvider({ children, engineReady = true, onRestored }) {
         // remains, and a tighter interval just means whatever position
         // it last captured is closer to the truth if that specific save
         // never got to run to completion.
-        let tick = 0;
-        // Performance mode checkpoints every 10s instead of every 5s.
-        const interval = setInterval(() => { if (perf.on && (tick++ % 2)) return; saveSessionRef.current?.(); }, 5000);
+        const interval = setInterval(() => { saveSessionRef.current?.(); }, 5000);
         return () => clearInterval(interval);
     }, []);
 
@@ -2803,14 +2708,12 @@ export function PlaybackProvider({ children, engineReady = true, onRestored }) {
         currentPlaylist, currentTrack, shuffleOn, shuffleMode, eqPresetId, singleLoop, priorityQueue, queueSource, queueEpoch,
         loadPlaylist, playSongFromPlaylist, playPlaylistOrdered, playPlaylistShuffled, restoreSession, isPlaylistActionInFlight,
         toggleShuffle, changeShuffleMode, toggleSingleLoop, changeEQPreset, saveSession, songEQMap, assignSongEQ, playlistEQMap, assignPlaylistEQ, eqLayer, eqOverride,
-        deviceEQOn, deviceEQMap, outputRoute, forgetDeviceEQ,
         addToQueue, removeFromQueue, promoteToQueue, moveInQueue, libraryFor, jumpToQueueIndex, queueFrozenRef, queuePlaylistNext, holdPlaybackForReplace, releasePlaybackHold, replaceSongsInPlayback, dropSongsFromPlayback,
         sleepTimerEndAt, sleepAtTrackEnd, setSleepTimer, setSleepTimerAtTrackEnd, cancelSleepTimer, playbackRate, setPlaybackRate,
     }), [
         currentPlaylist, currentTrack, shuffleOn, shuffleMode, eqPresetId, singleLoop, priorityQueue, queueSource, queueEpoch,
         loadPlaylist, playSongFromPlaylist, playPlaylistOrdered, playPlaylistShuffled, restoreSession, isPlaylistActionInFlight,
         toggleShuffle, changeShuffleMode, toggleSingleLoop, changeEQPreset, saveSession, songEQMap, assignSongEQ, playlistEQMap, assignPlaylistEQ, eqLayer, eqOverride,
-        deviceEQOn, deviceEQMap, outputRoute, forgetDeviceEQ,
         addToQueue, removeFromQueue, promoteToQueue, moveInQueue, libraryFor, jumpToQueueIndex, queueFrozenRef, queuePlaylistNext, holdPlaybackForReplace, releasePlaybackHold, replaceSongsInPlayback, dropSongsFromPlayback,
         sleepTimerEndAt, sleepAtTrackEnd, setSleepTimer, setSleepTimerAtTrackEnd, cancelSleepTimer, playbackRate, setPlaybackRate,
     ]);

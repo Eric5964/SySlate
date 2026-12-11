@@ -18,6 +18,7 @@ import ArtistText from './ArtistText';
 import { PILL_H, PILL_COVER, PILL_COVER_PAD } from '../utils/layout';
 import { getProgressSeed } from '../utils/progressSeed';
 import { getDeviceOrientation, isLandscapeOrientation } from '../native/deviceOrientation';
+import { useCorners } from '../utils/corners';
 
 const TAB_BAR_HEIGHT = 49;
 const ART_SIZE = PILL_COVER;   // same cover size as the song pills
@@ -27,8 +28,9 @@ export default function MiniPlayer({ withTabBar = true }) {
     const navigation = useNavigation();
     const { currentTrack, playbackRate } = usePlayback();
     const { theme, base } = useTheme();
-    const { coverShape, showSongCovers, artistSeparator, artistDisplayJoin, miniPlayerShadow, vizMode, performanceMode, crossfadeEnabled, crossfadeDuration, crossfadeDurationEndOfTrack, playerRotation } = usePreferences();
-    const showViz = vizMode !== 'off' && !performanceMode;   // same setting and rules as the song lists
+    const { coverShape, showSongCovers, artistSeparator, artistDisplayJoin, miniPlayerShadow, vizMode, crossfadeEnabled, crossfadeDuration, crossfadeDurationEndOfTrack, playerRotation } = usePreferences();
+    const corner = useCorners();
+    const showViz = vizMode !== 'off';   // same setting and rules as the song lists
     const playbackState = usePlaybackState();
     const isPlaying = playbackState.state === State.Playing;
     const rawProgress = useProgress(500);
@@ -204,10 +206,15 @@ export default function MiniPlayer({ withTabBar = true }) {
     // physical orientation at navigate time.
     const openPlayer = async () => {
         let openLandscape = false;
+        let landscapeDeg = '90deg';
         if (playerRotation === 'auto') {
-            try { openLandscape = isLandscapeOrientation(await getDeviceOrientation()); } catch (e) { }
+            try {
+                const orientation = await getDeviceOrientation();
+                openLandscape = isLandscapeOrientation(orientation);
+                landscapeDeg = orientation === 'landscapeRight' ? '-90deg' : '90deg';
+            } catch (e) { }
         }
-        navigation.navigate('Player', openLandscape ? { openedLandscape: true } : {});
+        navigation.navigate('Player', openLandscape ? { openedLandscape: true, landscapeDeg } : {});
     };
     return (
         <>
@@ -224,7 +231,7 @@ export default function MiniPlayer({ withTabBar = true }) {
             accessibilityLabel="Open player"
         />
         <DimPressable
-            style={[styles.shell, miniPlayerShadow && styles.shellShadow, { bottom, backgroundColor: base.surface }]}
+            style={[styles.shell, miniPlayerShadow && styles.shellShadow, { bottom, backgroundColor: base.surface, borderRadius: corner('mini', 16) }]}
             onPress={openPlayer}
         >
           {/* Outer shell carries the shadow (a shadow can't coexist with
@@ -233,9 +240,9 @@ export default function MiniPlayer({ withTabBar = true }) {
               progress fill and content, to the exact same rounded shape, so
               nothing can stop short of or poke past the outline on either
               side. */}
-          <View style={[styles.container, { borderColor: theme.accentDim, backgroundColor: base.surface }, !showSongCovers && { paddingLeft: 18 }]}>
+          <View style={[styles.container, { borderColor: theme.accentDim, backgroundColor: base.surface, borderRadius: corner('mini', 16) }, !showSongCovers && { paddingLeft: 18 }]}>
             <GradientCap color={theme.accent} height={PILL_H} style={{ opacity: 0.5 }} />
-            {showViz && vizMode === 'pill' ? <SongVisualizer color={theme.accent} mode="pill" radius={16} /> : null}
+            {showViz && vizMode === 'pill' ? <SongVisualizer color={theme.accent} mode="pill" radius={corner('mini', 16)} /> : null}
             <View pointerEvents="none" style={styles.miniProgressTrack}>
                 <MiniProgressFill basis={basisRef.current} isPlaying={isPlaying} playbackRate={playbackRate} trackKey={currentTrack?._qid ?? currentTrack?.id} color={theme.accent} />
             </View>

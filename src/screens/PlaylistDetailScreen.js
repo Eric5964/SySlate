@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react';
 import {
     View, Text, FlatList, TouchableOpacity,
-    StyleSheet, TextInput, StatusBar, Image, Animated,
+    StyleSheet, TextInput, Image, Animated,
 } from 'react-native';
 import * as ImagePicker from 'expo-image-picker';
 import { pickImage } from '../utils/pickImage';
@@ -126,13 +126,13 @@ export default function PlaylistDetailScreen() {
     // prefetch, no gap at all — rather than just no longer flashing blank
     // while it loads.
     const [cover, setCover] = useState(initialCover ?? null);
-    const { showPlayCount, showSongCovers, artistSeparator, coverShape, showPlaylistTrackCount, showPlaylistTitles, artistDisplayJoin, detailOutline, playlistCoverShadow, performanceMode, topBarColor, ui, vizMode } = usePreferences();
+    const { showPlayCount, showSongCovers, artistSeparator, coverShape, showPlaylistTrackCount, showPlaylistTitles, artistDisplayJoin, detailOutline, playlistCoverShadow, topBarColor, ui, vizMode } = usePreferences();
     // The visualizer shows on the playing song wherever it is listed here, also when the
     // sound is coming from another playlist or the queue (display only, nothing is re-queued).
     const vizPendingSong = useVizPending();
     const vizId = useMemo(
-        () => (vizMode !== 'off' && !performanceMode) ? vizRowId(playlist.songs, vizPendingSong || currentTrack) : null,
-        [vizMode, performanceMode, playlist.songs, currentTrack, vizPendingSong]
+        () => (vizMode !== 'off') ? vizRowId(playlist.songs, vizPendingSong || currentTrack) : null,
+        [vizMode, playlist.songs, currentTrack, vizPendingSong]
     );
     const vizExtra = useMemo(() => ({ liveCounts, vizId, assign }), [liveCounts, vizId, assign]);
     const [hdrH, onHdrLayout] = useMeasuredHeight(TOP_PAD + 48 + TOP_FADE);
@@ -287,13 +287,12 @@ export default function PlaylistDetailScreen() {
     return (
         <View style={{ flex: 1 }}>
         <ScreenBackground ownImage style={s.container}>
-            <StatusBar barStyle="light-content" />
 
             {/* Top bar: back, centered search, EQ + queue */}
             <View collapsable={false} style={[s.topBar, OVERLAY_HEADER, { zIndex: 5 }]} pointerEvents={topBarColor ? 'auto' : 'box-none'} onLayout={onHdrLayout}>
                 {topBarColor && <TopBarBack color={base.surface} />}
                 {ui.pd_back !== false ? (
-                    <TouchableOpacity onPress={() => navigation.goBack()} hitSlop={HIT} style={s.topBtn}>
+                    <TouchableOpacity onPress={() => navigation.goBack()} hitSlop={HEAD_HIT} style={s.topBtn}>
                         <Text style={[s.backIcon, { color: theme.accent }]}>←</Text>
                     </TouchableOpacity>
                 ) : <View style={s.topBtn} />}
@@ -308,7 +307,7 @@ export default function PlaylistDetailScreen() {
                         textAlign="center"
                     />
                     {search.length > 0 && (
-                        <TouchableOpacity style={s.clearBtn} onPress={() => setSearch('')} hitSlop={HIT}>
+                        <TouchableOpacity style={s.clearBtn} onPress={() => setSearch('')} hitSlop={SEARCH_HIT}>
                             <Text style={[s.clearBtnText, { color: base.textFaint }]}>✕</Text>
                         </TouchableOpacity>
                     )}
@@ -349,11 +348,10 @@ export default function PlaylistDetailScreen() {
                 // the initial mount and each scroll batch cheaper. Rows are
                 // a uniform height, so this does not make
                 // scrolling feel less continuous.
-                initialNumToRender={performanceMode ? 6 : 14}
-                windowSize={performanceMode ? 4 : 21}
-                maxToRenderPerBatch={performanceMode ? 3 : 10}
-                updateCellsBatchingPeriod={performanceMode ? 90 : 50}
-                removeClippedSubviews={performanceMode}
+                initialNumToRender={14}
+                windowSize={21}
+                maxToRenderPerBatch={10}
+                updateCellsBatchingPeriod={50}
                 ListFooterComponent={<View collapsable={false} style={{ flexGrow: 1, minHeight: 160, marginTop: 8 }} />}
                 ListHeaderComponent={
                     <View>
@@ -364,10 +362,10 @@ export default function PlaylistDetailScreen() {
                         <View collapsable={false} style={s.coverWrap}>
                             {/* Card-style outline, same look as the cards on the Playlists screen. */}
                             {detailOutline && (
-                                <View pointerEvents="none" style={[{ position: 'absolute', width: 186, height: 186, top: COVER_TOP_PAD - 3, borderRadius: cardRadius(180, 3, coverShape), backgroundColor: base.surface }, playlistCoverShadow && COVER_SHADOW]} />
+                                <View pointerEvents="none" style={[{ position: 'absolute', width: 186, height: 186, top: COVER_TOP_PAD - 3, borderRadius: corner('tile', cardRadius(180, 3, coverShape)), backgroundColor: base.surface }, playlistCoverShadow && COVER_SHADOW]} />
                             )}
                             <TouchableOpacity
-                                style={[s.cover, { backgroundColor: bg, overflow: 'hidden', borderRadius: squircle(180, coverShape) }]}
+                                style={[s.cover, { backgroundColor: bg, overflow: 'hidden', borderRadius: corner('tile', squircle(180, coverShape)) }]}
                                 onLongPress={changeCover}
                                 delayLongPress={200}
                                 activeOpacity={0.85}
@@ -452,20 +450,20 @@ export default function PlaylistDetailScreen() {
             }} />
             {assign ? (
                 <View pointerEvents="box-none" style={[s.assignBar, { bottom: currentTrack ? 76 : 12 }]}>
-                    <View style={[s.assignCard, { backgroundColor: base.surface, borderColor: base.border }]}>
+                    <View style={[s.assignCard, { backgroundColor: base.surface, borderColor: base.border, borderRadius: corner('card', 16) }]}>
                         <Text style={{ color: base.text, fontSize: 13, fontWeight: '700', marginBottom: 8 }} numberOfLines={1}>
                             {Object.keys(assign.selected).length === 0 ? `Tap songs to give them ${assign.name}` : `${assign.name} for ${Object.keys(assign.selected).length} song${Object.keys(assign.selected).length === 1 ? '' : 's'}`}
                         </Text>
                         <View style={{ flexDirection: 'row', gap: 8 }}>
-                            <TouchableOpacity style={[s.assignPill, { backgroundColor: theme.accent, opacity: Object.keys(assign.selected).length ? 1 : 0.4 }]} disabled={!Object.keys(assign.selected).length}
+                            <TouchableOpacity style={[s.assignPill, { backgroundColor: theme.accent, opacity: Object.keys(assign.selected).length ? 1 : 0.4, borderRadius: corner('button', 12) }]} disabled={!Object.keys(assign.selected).length}
                                 onPress={async () => { await assignSongEQ((playlist.songs || []).filter(x => assign.selected[x.id]), assign.presetId); setAssign(null); }}>
                                 <Text style={[s.assignPillText, { color: theme.onAccent }]}>Apply</Text>
                             </TouchableOpacity>
-                            <TouchableOpacity style={[s.assignPill, { borderWidth: 1, borderColor: base.border, opacity: Object.keys(assign.selected).length ? 1 : 0.4 }]} disabled={!Object.keys(assign.selected).length}
+                            <TouchableOpacity style={[s.assignPill, { borderWidth: 1, borderColor: base.border, opacity: Object.keys(assign.selected).length ? 1 : 0.4, borderRadius: corner('button', 12) }]} disabled={!Object.keys(assign.selected).length}
                                 onPress={async () => { await assignSongEQ((playlist.songs || []).filter(x => assign.selected[x.id]), null); setAssign(null); }}>
                                 <Text style={[s.assignPillText, { color: base.textFaint }]}>Remove EQ</Text>
                             </TouchableOpacity>
-                            <TouchableOpacity style={[s.assignPill, { borderWidth: 1, borderColor: base.border }]} onPress={() => setAssign(null)}>
+                            <TouchableOpacity style={[s.assignPill, { borderWidth: 1, borderColor: base.border, borderRadius: corner('button', 12) }]} onPress={() => setAssign(null)}>
                                 <Text style={[s.assignPillText, { color: base.textFaint }]}>Cancel</Text>
                             </TouchableOpacity>
                         </View>
@@ -478,8 +476,11 @@ export default function PlaylistDetailScreen() {
     );
 }
 
-const HIT = { top: 16, bottom: 16, left: 16, right: 16 };
-const CELL_HIT = { top: 12, bottom: 12, left: 0, right: 0 };   // sideways touch zones may not overlap the neighbour (see topCell)
+// Back/search clear: full top reach is not needed, and the bottom must not
+// reach into the list. Top-right cells own their own width.
+const HEAD_HIT = { top: 6, bottom: 0, left: 12, right: 6 };
+const CELL_HIT = { top: 6, bottom: 0, left: 0, right: 0 };
+const SEARCH_HIT = { top: 0, bottom: 8, left: 12, right: 12 };
 
 // One song row. Memoized so that unrelated state changes on this screen
 // (opening the queue or EQ sheet, a cover finishing loading for another

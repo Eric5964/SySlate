@@ -98,7 +98,7 @@ const DiscFace = React.memo(function DiscFace({ R, artwork, discType, placeholde
     );
 });
 
-export default function DJDisc({ size, artwork, accent, shadow = false, outline = false, outlineColor = '#161616', outlineInset = 3, spinDegPerSec = 200, scratchDegPerSec = RPM_DEG_PER_SEC, discType = 'vinyl', placeholderColor = '#161616', assist = true, spinOn = true, touchOn = true, fadeBusy = false, isPlaying, visible, active, position, duration, startGuard = 3, endGuard = 12, onTouching, trackKey }) {
+export default function DJDisc({ size, artwork, accent, shadow = false, outline = false, outlineColor = '#161616', outlineInset = 3, spinDegPerSec = 200, scratchDegPerSec = RPM_DEG_PER_SEC, discType = 'vinyl', placeholderColor = '#161616', assist = true, spinOn = true, touchOn = true, fadeBusy = false, isPlaying, visible, active, position, duration, startGuard = 3, endGuard = 12, onTouching, onScratchStart, onScratchProgress, onScratchRelease, onScratchEnd, trackKey }) {
     // Bad numbers (NaN, Infinity, negative) from upstream must never reach the
     // maths below: treat them as "unknown", which keeps the disc locked.
     position = Number.isFinite(position) ? position : 0;
@@ -188,7 +188,7 @@ export default function DJDisc({ size, artwork, accent, shadow = false, outline 
         dim.setValue(touchOn ? 1 : 0);
     }, [trackKey, touchOn, dim]);
     const live = useRef({});
-    live.current = { allowed, windowOk, visible, active, isPlaying, position, duration, startGuard, endGuard, scratchDegPerSec, assist, spin: spinOn, touch: touchOn, fadeBusy };
+    live.current = { allowed, windowOk, visible, active, isPlaying, position, duration, startGuard, endGuard, scratchDegPerSec, assist, spin: spinOn, touch: touchOn, fadeBusy, onScratchStart, onScratchProgress, onScratchRelease, onScratchEnd };
 
     // Starting and stopping use a quadratic ease over the distance that
     // exactly matches idle speed at the join (distance = half of speed x
@@ -361,6 +361,32 @@ export default function DJDisc({ size, artwork, accent, shadow = false, outline 
         return () => clearTimeout(t);
     }, [visible, refreshCenter]);
 
+    // Ends the native scratch and reports the position it handed over at, so
+    // the Player's progress bar can wait for it instead of guessing.
+    const endScratchAudio = useCallback(() => {
+        const cb = live.current.onScratchEnd;
+        AudioEngine.scratchEnd().then((finalSec) => {
+            if (cb) cb(finalSec);
+        }).catch(() => { });
+    }, []);
+
+    // Speed of the finger over the last ~70 ms, in the same rate units the
+    // scratch sends to native. Read at the moment of the lift, so a quick
+    // flick between two 20 ms ticks still carries its full speed into the
+    // release ease instead of starting from the last tick's older value.
+    const releaseRateNow = () => {
+        const now = Date.now();
+        const arr = samples.current;
+        arr.push([now, userRotVal.current]);
+        while (arr.length > 2 && now - arr[0][0] > 70) arr.shift();
+        const span = (now - arr[0][0]) / 1000;
+        if (span < 0.03) return sentRate.current;
+        const vel = (userRotVal.current - arr[0][1]) / span;
+        let r = Math.max(-MAX_RATE, Math.min(MAX_RATE, vel / Math.max(20, live.current.scratchDegPerSec)));
+        if (Math.abs(r) < (live.current.assist ? 0.1 : 0.04)) r = 0;
+        return r;
+    };
+
     // The finger lifted (or, with `force`, something ended the scratch: leaving
     // the view, a skip, a song change). A normal lift does not stop anything
     // dead: the song and disc ease back to normal speed (startAuto).
@@ -374,7 +400,7 @@ export default function DJDisc({ size, artwork, accent, shadow = false, outline 
         if (!force) {
             if (autoRef.current) { ignoreTouch.current = false; return; }   // already easing back: nothing more to do (and the finger is up, so a new touch is possible once it is done)
             if (ignoreTouch.current) { ignoreTouch.current = false; return; }
-            if (scratchingRef.current) { api.current.startAuto('release'); return; }
+            if (scratchingRef.current) { api.current.startAuto('release', releaseRateNow()); return; }
             api.current.stopTick();
             if (wasDragging && live.current.active && live.current.isPlaying && live.current.spin) startSpin(450);
             return;
@@ -386,9 +412,12 @@ export default function DJDisc({ size, artwork, accent, shadow = false, outline 
         const wasScratching = scratchingRef.current;
         scratchingRef.current = false;
         sentRate.current = 0;
-        if (wasScratching) AudioEngine.scratchEnd().catch(() => { });
+        if (wasScratching) {
+            live.current.onScratchRelease?.();
+            endScratchAudio();
+        }
         if (wasDragging && live.current.active && live.current.isPlaying && live.current.spin) startSpin(0);
-    }, [startSpin]);
+    }, [startSpin, endScratchAudio]);
 
 
     // The song changing mid-scratch ends the scratch right away. The finger
@@ -435,11 +464,22 @@ export default function DJDisc({ size, artwork, accent, shadow = false, outline 
         dim.stopAnimation();
         Animated.timing(dim, { toValue: ok ? 0 : 1, duration: 450, easing: Easing.inOut(Easing.quad), useNativeDriver: true }).start();
     };
-    // Degrees the disc has turned `u` (0 to 1) of the way through an ease: the
-    // sound's speed goes from `from` to `to` along a smoothstep.
-    // A release picks the sound up fast (ease-out): the old smoothstep from a held disc sat near zero speed
-    // for the first ~120 ms, heard as the music pausing before it got back on track. An edge ease is unchanged.
-    api.current.autoDeg = (au, u) => au.degPerSec * (au.ms / 1000) * (au.from * u + (au.to - au.from) * (au.kind === 'release' ? (u * u - (u * u * u) / 3) : (u * u * u - (u * u * u * u) / 2)));
+    // The ease curve, in one place: the sound's rate at `u` (0 to 1) and the
+    // angle that rate has travelled by then. Both the native visual animation
+    // (via autoDeg) and the rate steps sent to the audio engine (via
+    // autoRateAt) use these, so the disc and the sound can never follow
+    // different curves. A release picks the sound up fast (ease-out): the old
+    // smoothstep from a held disc sat near zero speed for the first ~120 ms,
+    // heard as the music pausing before it got back on track. An edge ease is
+    // unchanged.
+    api.current.autoRateAt = (au, u) => au.from + (au.to - au.from) * (au.kind === 'release' ? (2 * u - u * u) : (u * u * (3 - 2 * u)));
+    api.current.autoDeg = (au, u) => {
+        const travel = au.degPerSec * (au.ms / 1000);
+        const moved = au.kind === 'release'
+            ? (u * u - (u * u * u) / 3)          // integral of 2u - u²
+            : (u * u * u - (u * u * u * u) / 2);  // integral of u²(3 - 2u)
+        return travel * (au.from * u + (au.to - au.from) * moved);
+    };
     // Stops the native disc motion where it is and records the angle.
     api.current.settleAutoAngle = () => {
         const au = autoRef.current;
@@ -449,16 +489,28 @@ export default function DJDisc({ size, artwork, accent, shadow = false, outline 
         userRot.stopAnimation();
         userRot.setValue(userRotVal.current);
     };
-    api.current.startAuto = (kind) => {
+    api.current.startAuto = (kind, releaseRate) => {
         const L = live.current;
+        // The progress bar stops following the disc here and holds the spot
+        // until the native hand-over answers (onScratchEnd).
+        L.onScratchRelease?.();
+        // A new ease may replace one that is still running (an edge ease, or
+        // a second release): first settle the old one to the angle it has
+        // actually reached, so the new ease starts from there instead of
+        // jumping back to the old start angle.
+        if (autoRef.current) { api.current.settleAutoAngle(); autoRef.current = null; }
         // A paused disc always goes back to silence and the song stays paused,
         // however far it was turned (or if it reached an end). Only a disc that
         // was playing when touched carries on playing.
         const to = L.isPlaying ? 1 : 0;
-        const from = sentRate.current;
+        const from = (kind === 'release' && Number.isFinite(releaseRate)) ? releaseRate : sentRate.current;
         const ms = kind === 'edge' ? 700 : (Math.abs(to - from) < 0.15 ? 120 : 320);
         const au = { kind, t0: Date.now(), from, to, ms, degPerSec: Math.max(20, L.scratchDegPerSec), startAngle: userRotVal.current, drive: !!L.spin };
         autoRef.current = au;
+        // While an ease runs the disc must pass through zero speed without
+        // the "held still" silence gate closing (that was the stall/click on
+        // a backward release turning forward).
+        AudioEngine.scratchPassThrough(true);
         lastTick.current = Date.now();
         // The disc's motion during the ease runs on the native side (it was
         // set from this timer every 20 ms, which made it look choppy): the
@@ -482,17 +534,31 @@ export default function DJDisc({ size, artwork, accent, shadow = false, outline 
         const au = autoRef.current;
         autoRef.current = null;
         stopTick();
-        if (au && au.drive && Math.abs(au.total) > 1) userRotVal.current = au.startAngle + au.total;
+        // Finish on the curve, not on whatever value the native timing
+        // animation happens to have reached. A frame that lands just short of
+        // the ease's end used to cut the last part of a flick's angle; using
+        // the elapsed time (clamped to the ease's length) always applies the
+        // full angle the sound already travelled.
+        if (au && au.drive) {
+            const u = Math.max(0, Math.min(1, (Date.now() - au.t0) / au.ms));
+            userRot.stopAnimation();
+            userRotVal.current = au.startAngle + api.current.autoDeg(au, u);
+            userRot.setValue(userRotVal.current);
+        }
         const was = scratchingRef.current;
         scratchingRef.current = false;
         sentRate.current = 0;
         const L = live.current;
         const carryOn = !au || au.to === 1;
         if (was) {
-            AudioEngine.scratchEnd().catch(() => { });
+            // The native side clears the pass-through gate once its hand-over
+            // has finished (a backward release may still be crossing zero).
+            endScratchAudio();
+        } else {
+            AudioEngine.scratchPassThrough(false);
         }
         // The idle turn takes over from the same angle at the same speed.
-        if (carryOn && L.active && L.spin) releaseSpin(1);
+        if (carryOn && L.active && L.spin) releaseSpin(au ? au.to : 1);
         if (au && au.kind === 'edge') api.current.refreshDim();
         if (!draggingRef.current) { ignoreTouch.current = false; holdForTouch(false); if (onTouching) onTouching(false); }
     };
@@ -504,21 +570,21 @@ export default function DJDisc({ size, artwork, accent, shadow = false, outline 
         const au = autoRef.current;
         if (au) {
             const u = Math.min(1, (now - au.t0) / au.ms);
-            const e = au.kind === 'release' ? (2 * u - u * u) : (u * u * (3 - 2 * u));
-            const rate = au.from + (au.to - au.from) * e;
+            const rate = api.current.autoRateAt(au, u);
             sentRate.current = rate;
             if (scratchingRef.current) AudioEngine.scratchSetRate(rate);
             if (u >= 1) api.current.finishAuto();
             return;
         }
         if (!draggingRef.current) { stopTick(); return; }
-        // Speed = how far the disc turned over the last ~110ms (a sliding
+        // Speed = how far the disc turned over the last ~70ms (a sliding
         // window, not just the last tick), so a steady hand gives a steady
-        // number. This runs from the moment of the touch, even before the
-        // audio is ready, so the first movement is not lost.
+        // number and a quick flick is not averaged away. This runs from the
+        // moment of the touch, even before the audio is ready, so the first
+        // movement is not lost.
         const arr = samples.current;
         arr.push([now, userRotVal.current]);
-        while (arr.length > 2 && now - arr[0][0] > 110) arr.shift();
+        while (arr.length > 2 && now - arr[0][0] > 70) arr.shift();
         const span = (now - arr[0][0]) / 1000;
         const vel = span >= 0.04 ? (userRotVal.current - arr[0][1]) / span : 0;
         let rate = Math.max(-MAX_RATE, Math.min(MAX_RATE, vel / Math.max(20, L.scratchDegPerSec)));
@@ -542,6 +608,7 @@ export default function DJDisc({ size, artwork, accent, shadow = false, outline 
         const dtEst = scratchEstT.current ? (now - scratchEstT.current) / 1000 : 0;
         scratchEstT.current = now;
         scratchEst.current += sentRate.current * dtEst;
+        live.current.onScratchProgress?.(scratchEst.current);
         // Reaching the crossfade area at either end of the song: the song and
         // disc ease to normal speed (backwards turns round into forwards, on
         // into the next song at the end) and the finger is ignored until lifted.
@@ -573,6 +640,7 @@ export default function DJDisc({ size, artwork, accent, shadow = false, outline 
             console.log('[DISC] touch down' + (au ? ' (during ' + au.kind + ' ease)' : ''));
             holdForTouch(true);
             if (onTouching) onTouching(true);
+            live.current.onScratchStart?.();
             lastTouch.current = { x: e.nativeEvent.pageX, y: e.nativeEvent.pageY };
             // The disc's centre is already known from the last measurement, so the very first movement counts
             // (it used to wait for a new measurement, which swallowed the first few degrees of every scratch).
@@ -591,6 +659,9 @@ export default function DJDisc({ size, artwork, accent, shadow = false, outline 
             if (au && au.kind === 'release' && scratchingRef.current) {
                 api.current.settleAutoAngle();
                 autoRef.current = null;
+                // The finger owns the disc again: the pass-through gate is
+                // only for the ease that just ended.
+                AudioEngine.scratchPassThrough(false);
                 smoothRate.current = sentRate.current;
                 api.current.ensureTick();
                 return;
@@ -602,16 +673,22 @@ export default function DJDisc({ size, artwork, accent, shadow = false, outline 
             // Grabbing the disc again within ~130ms of letting go is refused by
             // native (the last scratch is still finishing). Retry a few times.
             const tryBegin = (n) => AudioEngine.scratchBegin().then((ok) => {
-                if (!draggingRef.current) { if (ok) AudioEngine.scratchEnd().catch(() => { }); return; }
+                if (!draggingRef.current) { if (ok) endScratchAudio(); return; }
                 if (!ok && n < 6) { setTimeout(() => { if (draggingRef.current && !scratchingRef.current) tryBegin(n + 1); }, 70); return; }
-                if (!ok) console.log('[DISC] could not start scratching after retries');
+                if (!ok) { console.log('[DISC] could not start scratching after retries'); live.current.onScratchRelease?.(); live.current.onScratchEnd?.(null); }
                 scratchingRef.current = !!ok;
                 console.log('[DISC] audio ready after ' + (Date.now() - grantAt.current) + 'ms: ' + (ok ? 'yes' : 'no'));
                 if (ok) {
                     scratchEst.current = live.current.position;
                     scratchEstT.current = Date.now();
+                    live.current.onScratchProgress?.(scratchEst.current);
                     // The exact spot (the position prop can be half a second old).
-                    AudioEngine.getProgress().then((p) => { if (p && p.position >= 0 && scratchingRef.current) scratchEst.current = p.position; }).catch(() => { });
+                    AudioEngine.getProgress().then((p) => {
+                        if (p && p.position >= 0 && scratchingRef.current) {
+                            scratchEst.current = p.position;
+                            live.current.onScratchProgress?.(p.position);
+                        }
+                    }).catch(() => { });
                 }
             }).catch(() => { });
             tryBegin(0);

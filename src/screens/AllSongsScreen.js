@@ -1,7 +1,7 @@
 import React, { useContext, useState, useMemo, useRef, useEffect, useCallback } from 'react';
 import {
     View, Text, FlatList, TouchableOpacity, Image,
-    TextInput, StyleSheet, StatusBar, Keyboard, TouchableWithoutFeedback,
+    TextInput, StyleSheet, Keyboard, TouchableWithoutFeedback,
 } from 'react-native';
 import { useNavigation, useScrollToTop, useIsFocused } from '@react-navigation/native';
 import { LibraryContext } from '../context/LibraryContext';
@@ -66,7 +66,7 @@ export default function AllSongsScreen() {
     useEffect(() => { Promise.all([getCustomPresets(), getEQOverrides()]).then(([cp, ov]) => setEqNameList({ cp, ov })); }, [assign, showEQ]);
     const [sortId, setSortId] = useState(() => allSongsSortMemo.v ?? null);
     const [showSort, setShowSort] = useState(false);
-    const { showPlayCount, showSongCovers, artistSeparator, coverShape, artistDisplayJoin, topBarColor, performanceMode, ui, vizMode } = usePreferences();
+    const { showPlayCount, showSongCovers, artistSeparator, coverShape, artistDisplayJoin, topBarColor, ui, vizMode } = usePreferences();
     const [hdrH, onHdrLayout] = useMeasuredHeight(TOP_PAD + 48 + TOP_FADE + 52);
 
     const listRef = useRef(null);
@@ -102,8 +102,8 @@ export default function AllSongsScreen() {
     // Combined songs keep only their first copy, so the playing one is matched by song, not file.
     const vizPendingSong = useVizPending();
     const vizId = useMemo(
-        () => (vizMode !== 'off' && !performanceMode) ? vizRowId(dedupedSongs, vizPendingSong || currentTrack) : null,
-        [vizMode, performanceMode, dedupedSongs, currentTrack, vizPendingSong]
+        () => (vizMode !== 'off') ? vizRowId(dedupedSongs, vizPendingSong || currentTrack) : null,
+        [vizMode, dedupedSongs, currentTrack, vizPendingSong]
     );
     // Counts shown on rows go up the moment a play is counted; the ORDER only follows
     // the snapshot, which is read again when the app opens, the sort is changed, the
@@ -240,7 +240,6 @@ export default function AllSongsScreen() {
     return (
         <TouchableWithoutFeedback onPress={Keyboard.dismiss} accessible={false}>
         <ScreenBackground style={s.container}>
-            <StatusBar barStyle="light-content" />
 
             {/* Same top row as the playlist screen and the player: EQ and
                 queue sit in the exact same top-right spot on every screen.
@@ -281,13 +280,13 @@ export default function AllSongsScreen() {
                             placeholderTextColor={base.textFaint}
                         />
                         {search.length > 0 && (
-                            <TouchableOpacity style={s.clearBtn} onPress={() => { setSearch(''); Keyboard.dismiss(); }} hitSlop={HIT}>
+                            <TouchableOpacity style={s.clearBtn} onPress={() => { setSearch(''); Keyboard.dismiss(); }} hitSlop={SEARCH_HIT}>
                                 <Text style={[s.clearBtnText, { color: base.textFaint }]}>✕</Text>
                             </TouchableOpacity>
                         )}
                     </View>
                     ) : <View style={{ flex: 1 }} />}
-                    <TouchableOpacity style={[s.sortBtn, { borderRadius: corner('button', 10) }, topBarColor && { backgroundColor: base.bg }]} onPress={() => setShowSort(v => !v)} hitSlop={HIT}>
+                    <TouchableOpacity style={[s.sortBtn, { borderRadius: corner('button', 10) }, topBarColor && { backgroundColor: base.bg }]} onPress={() => setShowSort(v => !v)} hitSlop={SEARCH_HIT}>
                         <Text style={[s.sortBtnText, { color: theme.accent }]} numberOfLines={1}>{sortLabel}</Text>
                     </TouchableOpacity>
                 </View>
@@ -334,13 +333,10 @@ export default function AllSongsScreen() {
                     // the initial mount and each scroll batch cheaper. Rows
                     // are a uniform height, so this does not
                     // make scrolling feel less continuous.
-                    initialNumToRender={performanceMode ? 6 : 14}
-                    windowSize={performanceMode ? 4 : 21}
-                    maxToRenderPerBatch={performanceMode ? 3 : 10}
-                    updateCellsBatchingPeriod={performanceMode ? 90 : 50}
-                    // iOS keeps off-screen rows mounted by default; only
-                    // performance mode trades that for less memory.
-                    removeClippedSubviews={performanceMode}
+                    initialNumToRender={14}
+                    windowSize={21}
+                    maxToRenderPerBatch={10}
+                    updateCellsBatchingPeriod={50}
                     onScrollBeginDrag={Keyboard.dismiss}
                     renderItem={renderSong}
                 />
@@ -353,18 +349,18 @@ export default function AllSongsScreen() {
             }} />
             {assign ? (
                 <View pointerEvents="box-none" style={[s.assignBar, { bottom: currentTrack ? 76 : 12 }]}>
-                    <View style={[s.assignCard, { backgroundColor: base.surface, borderColor: base.border }]}>
+                    <View style={[s.assignCard, { backgroundColor: base.surface, borderColor: base.border, borderRadius: corner('card', 16) }]}>
                         <Text style={{ color: base.text, fontSize: 13, fontWeight: '700', marginBottom: 8 }} numberOfLines={1}>
                             {assignCount === 0 ? `Tap songs to give them ${assign.name}` : `${assign.name} for ${assignCount} song${assignCount === 1 ? '' : 's'}`}
                         </Text>
                         <View style={{ flexDirection: 'row', gap: 8 }}>
-                            <TouchableOpacity style={[s.assignPill, { backgroundColor: theme.accent, opacity: assignCount ? 1 : 0.4 }]} disabled={!assignCount} onPress={() => applyAssign(assign.presetId)}>
+                            <TouchableOpacity style={[s.assignPill, { backgroundColor: theme.accent, opacity: assignCount ? 1 : 0.4, borderRadius: corner('button', 12) }]} disabled={!assignCount} onPress={() => applyAssign(assign.presetId)}>
                                 <Text style={[s.assignPillText, { color: theme.onAccent }]}>Apply</Text>
                             </TouchableOpacity>
-                            <TouchableOpacity style={[s.assignPill, { borderWidth: 1, borderColor: base.border, opacity: assignCount ? 1 : 0.4 }]} disabled={!assignCount} onPress={() => applyAssign(null)}>
+                            <TouchableOpacity style={[s.assignPill, { borderWidth: 1, borderColor: base.border, opacity: assignCount ? 1 : 0.4, borderRadius: corner('button', 12) }]} disabled={!assignCount} onPress={() => applyAssign(null)}>
                                 <Text style={[s.assignPillText, { color: base.textFaint }]}>Remove EQ</Text>
                             </TouchableOpacity>
-                            <TouchableOpacity style={[s.assignPill, { borderWidth: 1, borderColor: base.border }]} onPress={() => setAssign(null)}>
+                            <TouchableOpacity style={[s.assignPill, { borderWidth: 1, borderColor: base.border, borderRadius: corner('button', 12) }]} onPress={() => setAssign(null)}>
                                 <Text style={[s.assignPillText, { color: base.textFaint }]}>Cancel</Text>
                             </TouchableOpacity>
                         </View>
@@ -377,8 +373,12 @@ export default function AllSongsScreen() {
     );
 }
 
-const HIT = { top: 12, bottom: 12, left: 12, right: 12 };
-const CELL_HIT = { top: 12, bottom: 12, left: 0, right: 0 };   // sideways touch zones may not overlap the neighbour (see topCell)
+// Top-row cells keep their full width but stop reaching down into the search
+// row. Sideways is 0 so the EQ and queue zones never overlap each other.
+const CELL_HIT = { top: 6, bottom: 0, left: 0, right: 0 };
+// Search row: the clear X and Sort sit next to each other; no upward reach and
+// a small downward reach only, so neither steals the other's tap.
+const SEARCH_HIT = { top: 0, bottom: 8, left: 12, right: 12 };
 
 // One song row. Memoized so that unrelated state changes on this screen
 // (opening the queue or EQ sheet, a cover finishing loading for another

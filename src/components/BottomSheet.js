@@ -4,6 +4,7 @@ import { PanGestureHandler, State } from 'react-native-gesture-handler';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useTheme } from '../context/ThemeContext';
 import { usePlayerFrame } from '../context/PlayerFrameContext';
+import { useCorners } from '../utils/corners';
 
 const { height: SCREEN_H } = Dimensions.get('window');
 
@@ -74,6 +75,7 @@ export function useSheetBottomPad(normalHeight) {
 export default function BottomSheet({ visible, onClose, header, children, height: normalHeightProp, expandable = false, footer = null, guard = null, selfPadded = false }) {
     const { base } = useTheme();
     const frame = usePlayerFrame();
+    const corner = useCorners();
     // The Player draws its content in its own frame. When that frame is the
     // rotated landscape one, the sheet is rendered inline inside it (no RN
     // Modal, which would be drawn in portrait window coordinates) and every
@@ -295,6 +297,8 @@ export default function BottomSheet({ visible, onClose, header, children, height
                 // contentContainerStyle, never as dead space below it.
                 paddingBottom: rotated ? 0 : (footer ? 0 : 34),
                 backgroundColor: base.surface,
+                borderTopLeftRadius: corner('sheet', 24),
+                borderTopRightRadius: corner('sheet', 24),
                 transform: [{ translateY: sheetY }],
             }]}>
                 <Animated.View style={{ paddingTop: topPad }}>

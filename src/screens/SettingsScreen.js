@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useRef, useMemo, useContext, startTransition } from 'react';
 import {
     View, Text, StyleSheet, ScrollView, Switch,
-    TouchableOpacity, StatusBar, TextInput,
+    TouchableOpacity, TextInput,
     Share, Alert, KeyboardAvoidingView, Platform, Dimensions, Animated,
 } from 'react-native';
 import { useScrollToTop } from '@react-navigation/native';
@@ -44,8 +44,11 @@ const ARTIST_SEPARATORS = [
     { id: 'none', label: 'None' },
 ];
 
-// Real record speeds for the DJ disc ('33' is 33 1/3 rpm).
+// Real record speeds for the DJ disc ('33' is 33 1/3 rpm). Off is the first
+// choice in the same row now; it stops the idle turn but keeps the scratch
+// maths on the 33 1/3 reference.
 const DISC_RPM_OPTIONS = [
+    { id: '0', label: 'Off' },
     { id: '33', label: '33\u2153 RPM' },
     { id: '45', label: '45 RPM' },
     { id: '78', label: '78 RPM' },
@@ -70,7 +73,7 @@ import {
     getEQOverrides, setEQOverrides,
     getBuiltinPreAmps, setBuiltinPreAmps,
     getShuffleMode,
-    getKeepPriorityOnPlaylistSwitch, setKeepPriorityOnPlaylistSwitch, getEQLayering, setEQLayering, subscribeEQLayering, setDeviceEQEnabled, resetPlayCounts, getPlayCountUndoInfo, restorePlayCounts,
+    getKeepPriorityOnPlaylistSwitch, setKeepPriorityOnPlaylistSwitch, getEQLayering, setEQLayering, subscribeEQLayering, resetPlayCounts, getPlayCountUndoInfo, restorePlayCounts,
     getPrevButtonMode, setPrevButtonMode,
     getRestartThresholdUnit, setRestartThresholdUnit, getRestartThresholdPct, setRestartThresholdPct,
     getRestartThresholdSec, setRestartThresholdSec,
@@ -284,7 +287,7 @@ function EQChipGrid({ presets, onReorder, scrollRef, base, renderChip }) {
 
 export default function SettingsScreen() {
     const navigation = useNavigation();
-    const { changeShuffleMode, eqPresetId, changeEQPreset, deviceEQOn, deviceEQMap, outputRoute, forgetDeviceEQ, holdPlaybackForReplace, releasePlaybackHold, replaceSongsInPlayback, dropSongsFromPlayback } = usePlayback();
+    const { changeShuffleMode, eqPresetId, changeEQPreset, holdPlaybackForReplace, releasePlaybackHold, replaceSongsInPlayback, dropSongsFromPlayback } = usePlayback();
     const { reload, scanPath, scanError, withBusy } = useLibrary();
     const { themeId, setTheme, theme, baseId, setBase, base, isLight, toggleLightMode } = useTheme();
     const corner = useCorners();
@@ -344,7 +347,7 @@ export default function SettingsScreen() {
     const displayPresets = useMemo(() => mergePresetsForDisplay(customPresets, eqOverrides, presetOrder), [customPresets, eqOverrides, presetOrder]);
     const [showImport, setShowImport] = useState(false);
     const [importText, setImportText] = useState('');
-    const { showPlayCount, setShowPlayCount, showSongCovers, setShowSongCovers, artistSeparator, setArtistSeparator, lyricsOn, setLyricsOn, djDisc, setDjDisc, autoShow, setAutoShow, playerRotation, setPlayerRotation, vizMode, setVizMode, playerVizCover, setPlayerVizCover, playerVizBehind, setPlayerVizBehind, djDiscSpin, setDjDiscSpin, djDiscTouch, setDjDiscTouch, setMiniPlayerShadow, performanceMode, setPerformanceMode, useVolumeTags, setUseVolumeTags, shadowsRaw, djDiscRpm, setDjDiscRpm, djDiscType, setDjDiscType, djDiscAssist, setDjDiscAssist, playerOutline, setPlayerOutline, detailOutline, setDetailOutline, setSongPillShadow, playerBtns, setPlayerBtnShown, lyricsResyncSec, setLyricsResyncSec, lyricsOffsetSec, setLyricsOffsetSec, lyricsGapSec, setLyricsGapSec, lyricsArrows, setLyricsArrows, keepScreenAwake, setKeepScreenAwake, coverShape, setCoverShape, corners, setCorners, showPlayerCover, setShowPlayerCover, setCoverShadow, backgroundImageEnabled, setBackgroundImageEnabled, backgroundImageUri, setBackgroundImageUri, crossfadeEnabled, setCrossfadeEnabled, crossfadeDuration, setCrossfadeDuration, crossfadeDurationEndOfTrack, setCrossfadeDurationEndOfTrack, withinTrackNorm, setWithinTrackNorm, betweenTrackNorm, setBetweenTrackNorm, silenceTrim, setSilenceTrim, preAmp, spatialWidth, setSpatialWidth, spatialBalance, setSpatialBalance, monoAudio, setMonoAudio, showPlaylistTrackCount, setShowPlaylistTrackCount, showPlaylistTitles, setShowPlaylistTitles, lyricsScrollLocked, setLyricsScrollLocked, artistDisplayJoin, setArtistDisplayJoin, topBarColor, setTopBarColor, bottomBarColor, setBottomBarColor, setPlaylistCoverShape, setPlaylistCoverShadow, playlistCards, setPlaylistCards, playlistArrow, setPlaylistArrow, ui, setUiShown } = usePreferences();
+    const { showPlayCount, setShowPlayCount, showSongCovers, setShowSongCovers, artistSeparator, setArtistSeparator, lyricsOn, setLyricsOn, djDisc, setDjDisc, autoShow, setAutoShow, playerRotation, setPlayerRotation, vizMode, setVizMode, playerVizCover, setPlayerVizCover, playerVizBehind, setPlayerVizBehind, djDiscTouch, setDjDiscTouch, setMiniPlayerShadow, useVolumeTags, setUseVolumeTags, shadowsRaw, djDiscRpm, setDjDiscRpm, djDiscType, setDjDiscType, djDiscAssist, setDjDiscAssist, playerOutline, setPlayerOutline, detailOutline, setDetailOutline, setSongPillShadow, playerBtns, setPlayerBtnShown, lyricsResyncSec, setLyricsResyncSec, lyricsOffsetSec, setLyricsOffsetSec, lyricsGapSec, setLyricsGapSec, lyricsArrows, setLyricsArrows, keepScreenAwake, setKeepScreenAwake, statusBar, setStatusBar, corners, setCorners, showPlayerCover, setShowPlayerCover, setCoverShadow, backgroundImageEnabled, setBackgroundImageEnabled, backgroundImageUri, setBackgroundImageUri, crossfadeEnabled, setCrossfadeEnabled, crossfadeDuration, setCrossfadeDuration, crossfadeDurationEndOfTrack, setCrossfadeDurationEndOfTrack, withinTrackNorm, setWithinTrackNorm, betweenTrackNorm, setBetweenTrackNorm, silenceTrim, setSilenceTrim, preAmp, spatialWidth, setSpatialWidth, spatialBalance, setSpatialBalance, monoAudio, setMonoAudio, showPlaylistTrackCount, setShowPlaylistTrackCount, showPlaylistTitles, setShowPlaylistTitles, lyricsScrollLocked, setLyricsScrollLocked, artistDisplayJoin, setArtistDisplayJoin, topBarColor, setTopBarColor, bottomBarColor, setBottomBarColor, setPlaylistCoverShadow, playlistCards, setPlaylistCards, playlistArrow, setPlaylistArrow, ui, setUiShown } = usePreferences();
     const [hdrH, onHdrLayout] = useMeasuredHeight(TOP_PAD + 48 + TOP_FADE);
 
     const [loaded, setLoaded] = useState(false);
@@ -435,13 +438,6 @@ export default function SettingsScreen() {
     // AsyncStorage and crossed the native bridge, not just the one value on
     // release. Same local-mirror pattern as lyricsResyncLocal/lyricsOffsetLocal above.
     const [crossfadeDurationLocal, setCrossfadeDurationLocal] = useState(crossfadeDuration);
-    // Output devices (car, headphones) seen so far, for the "No Autoplay on Connect" switches.
-    const [autoplayDevices, setAutoplayDevices] = useState([]);
-    useEffect(() => {
-        let alive = true;
-        AudioEngine.getAutoplayDevices().then(d => { if (alive) setAutoplayDevices(d); });
-        return () => { alive = false; };
-    }, []);
     // Same idea for the Spatial sliders: the value shown follows the slider live, and is only saved when it is let go.
     const [widthLocal, setWidthLocal] = useState(spatialWidth);
     const [balanceLocal, setBalanceLocal] = useState(spatialBalance);
@@ -815,7 +811,7 @@ export default function SettingsScreen() {
     const renderSwatch = ([id, t]) => (
         <TouchableOpacity key={id} onPress={() => setTheme(id)}
             style={[s.swatch, {
-                width: SWATCH_SIZE, height: SWATCH_SIZE, borderRadius: squircle(SWATCH_SIZE),
+                width: SWATCH_SIZE, height: SWATCH_SIZE, borderRadius: corner('swatch', squircle(SWATCH_SIZE)),
                 backgroundColor: t.accent,
             }, themeId === id && s.swatchActive,
             ]}>
@@ -843,7 +839,7 @@ export default function SettingsScreen() {
         return (
             <TouchableOpacity key={id} onPress={() => setBase(targetId)}
                 style={[s.swatch, {
-                    width: BASE_SWATCH_SIZE, height: BASE_SWATCH_SIZE, borderRadius: squircle(BASE_SWATCH_SIZE),
+                    width: BASE_SWATCH_SIZE, height: BASE_SWATCH_SIZE, borderRadius: corner('swatch', squircle(BASE_SWATCH_SIZE)),
                     backgroundColor: swatchColors.bg, borderWidth: 1, borderColor: swatchColors.border,
                 }, baseId === targetId && s.swatchActive]}>
                 {baseId === targetId && <Text style={{ color: theme.accent, fontWeight: '700', fontSize: 13 }}>✓</Text>}
@@ -936,14 +932,14 @@ export default function SettingsScreen() {
         playerButtons: () => ['sleep', 'speed', 'eq', 'queue', 'back', 'label'].forEach(n => setPlayerBtnShown(n, true)),
         playerCover: () => {
             setShowPlayerCover(true); setCoverShadow(true); setPlayerOutline(false);
-            setAutoShow('cover'); setLyricsOn(true); setDjDisc(false); setDjDiscSpin(true); setDjDiscTouch(true); setDjDiscRpm('33'); setDjDiscType('vinyl'); setDjDiscAssist(true);
+            setAutoShow('cover'); setLyricsOn(true); setDjDisc(false); setDjDiscTouch(true); setDjDiscRpm('33'); setDjDiscType('vinyl'); setDjDiscAssist(true);
             setLyricsResyncLocal(2); setLyricsResyncSec(2);
             setLyricsOffsetLocal(0); setLyricsOffsetSec(0);
             setLyricsGapLocal(0); setLyricsGapSec(0); setLyricsArrows(false);
             setLyricsScrollLocked(false);
         },
-        screen: () => { setTopBarColor(true); setBottomBarColor(true); setKeepScreenAwake(false); },
-        covers: () => { setCoverShape('rounded'); setPlaylistCoverShape('rounded'); setPlaylistCoverShadow(true); },
+        screen: () => { setTopBarColor(true); setBottomBarColor(true); setKeepScreenAwake(false); setStatusBar('show'); },
+        covers: () => { setCorners('default'); setPlaylistCoverShadow(true); },
         artists: () => { setArtistSeparator([';']); setArtistDisplayJoin('comma'); },
         album: () => { setAlbumFromFolderState(false); setAlbumFromFolder(false); },
     };
@@ -959,7 +955,7 @@ export default function SettingsScreen() {
         eq: 'Balance, width and the Specialized EQs switch go back to their defaults. EQ presets and the EQs you assigned are not touched.',
         playback: 'Volume leveling, shuffle, crossfade and fades, queue and the Previous button go back to their defaults.',
         screens: 'Every switch and option for the Playlists, All Songs, Playlist and Player screens goes back to its default.',
-        appearance: 'Cover shapes, shadows, colored top and bottom bars and keep-screen-awake go back to their defaults. Accent color, base color and the custom background are not touched.',
+        appearance: 'Shape, style, colored top and bottom bars and keep-screen-awake go back to their defaults. Accent color, base color and the custom background are not touched.',
         library: 'Artist separators, how artists are shown and Album From Folder Name go back to their defaults. Your music and its location are not touched.',
     };
     const askGroupReset = (key, title) => Alert.alert(
@@ -1006,7 +1002,8 @@ export default function SettingsScreen() {
     const chipRow = (items, isOn, onPick, extraStyle, multi) => (
         <ChipGroup items={items} isOn={isOn} onPick={onPick} extraStyle={extraStyle} multi={multi} s={s} theme={theme} />
     );
-    // Looks: shadows and outlines in one pick. Cover shape is its own toggle.
+    // Looks: shadows and outlines in one pick. This is the ONLY shadow/outline
+    // control in Settings — there are no per-item toggles.
     const LOOKS = {
         minimal: { cs: false, pcs: false, sps: false, mps: false, po: false, dout: false },
         soft: { cs: true, pcs: true, sps: true, mps: true, po: false, dout: false },
@@ -1015,28 +1012,51 @@ export default function SettingsScreen() {
     };
     const currentLook = () => ({ cs: shadowsRaw.coverShadow, pcs: shadowsRaw.playlistCoverShadow, sps: shadowsRaw.songPillShadow, mps: shadowsRaw.miniPlayerShadow, po: playerOutline, dout: detailOutline });
     const sameLook = (a, b) => !!a && !!b && ['cs', 'pcs', 'sps', 'mps', 'po', 'dout'].every(k => !!a[k] === !!b[k]);
-    const setRoundedCovers = (v) => { setCoverShape(v ? 'rounded' : 'square'); setPlaylistCoverShape(v ? 'rounded' : 'square'); };
     const applyLook = (L) => {
         setCoverShadow(L.cs); setPlaylistCoverShadow(L.pcs); setSongPillShadow(L.sps); setMiniPlayerShadow(L.mps);
         setPlayerOutline(L.po); setDetailOutline(L.dout);
     };
-    const LOOK_CHIPS = [{ id: 'minimal', label: 'Minimal' }, { id: 'soft', label: 'Soft' }, { id: 'sharp', label: 'Sharp' }, { id: 'bold', label: 'Bold' }];
+    const LOOK_CHIPS = [{ id: 'minimal', label: 'Minimal' }, { id: 'soft', label: 'Soft' }, { id: 'sharp', label: 'Outlined' }, { id: 'bold', label: 'Bold' }];
     const CORNER_CHIPS = [{ id: 'sharp', label: 'Sharp' }, { id: 'default', label: 'Default' }, { id: 'round', label: 'Round' }];
     const lookOn = (id) => sameLook(currentLook(), LOOKS[id]);
     const looksUi = (
         <>
             {chipRow(LOOK_CHIPS, lookOn, (id) => applyLook(LOOKS[id]))}
-            <Text style={s.chipNote}>Minimal: no shadows nor outlines.{'\n'}Soft: shadows only.{'\n'}Sharp: outlines only.{'\n'}Bold: shadows and outlines.</Text>
-            {toggle('Rounded Covers', 'Rounded covers round song and playlist covers', coverShape === 'rounded', setRoundedCovers)}
+            <Text style={s.chipNote}>Minimal: no shadows nor outlines.{'\n'}Soft: shadows only.{'\n'}Outlined: outlines only.{'\n'}Bold: shadows and outlines.</Text>
             <View style={[s.settingHeader, { borderTopWidth: 1, borderTopColor: base.border }]}>
-                <Text style={s.toggleLabel}>Corners</Text>
-                <Text style={s.toggleSub}>Song rows, buttons, chips, search boxes and Settings sections</Text>
+                <Text style={s.toggleLabel}>Shape</Text>
+                <Text style={s.toggleSub}>Corners of rows, buttons, covers, the mini player and Settings</Text>
             </View>
             {chipRow(CORNER_CHIPS, (id) => corners === id, setCorners, { paddingTop: 0 })}
+            <View style={[s.settingHeader, { borderTopWidth: 1, borderTopColor: base.border }]}>
+                <Text style={s.toggleLabel}>Status Bar</Text>
+                <Text style={s.toggleSub}>Show the iOS status bar everywhere, hide it only in the Player, or hide it everywhere</Text>
+            </View>
+            {chipRow(
+                [{ id: 'show', label: 'Show' }, { id: 'player', label: 'Hide in Player' }, { id: 'all', label: 'Hide everywhere' }],
+                (id) => statusBar === id,
+                setStatusBar,
+                { paddingTop: 0 }
+            )}
         </>
     );
-    const performanceToggle = toggle('Performance Mode', 'For older devices. Turns off shadows, loads lists slower, saves less stuff during your listening', performanceMode, setPerformanceMode, true);
     const volumeTagToggle = toggle('Use Volume Tags', 'If Match Volume is on, use the volume value stored in the song file (ReplayGain) if it has one', useVolumeTags, setUseVolumeTags);
+    // One chip row replaces the three separate volume switches. Match songs is
+    // between-track, Even out is within-track, Both is both, Off is neither.
+    const volumeMode = betweenTrackNorm && withinTrackNorm ? 'both' : betweenTrackNorm ? 'match' : withinTrackNorm ? 'even' : 'off';
+    const VOLUME_MODES = [{ id: 'off', label: 'Off' }, { id: 'match', label: 'Match songs' }, { id: 'even', label: 'Even out' }, { id: 'both', label: 'Both' }];
+    const volumeModeNote = {
+        off: 'No volume leveling changes the sound.',
+        match: 'Similar loudness between songs, judged through your current EQ.',
+        even: 'Evens out loud and quiet parts inside a song.',
+        both: 'Both: similar loudness between songs and even within each one.',
+    }[volumeMode];
+    const applyVolumeMode = (id) => {
+        const match = id === 'match' || id === 'both';
+        const even = id === 'even' || id === 'both';
+        if (betweenTrackNorm !== match) setBetweenTrackNorm(match);
+        if (withinTrackNorm !== even) setWithinTrackNorm(even);
+    };
     const askRestoreBackup = async () => {
         const list = await listAutoBackups();
         if (!list.length) { Alert.alert('No backups yet', 'A copy is made about once a day when the app opens, or tap Back Up Now.'); return; }
@@ -1068,7 +1088,6 @@ export default function SettingsScreen() {
 
     return (
         <ScreenBackground style={s.container}>
-            <StatusBar barStyle="light-content" />
             {/* Same bar as Playlists and All Songs: same height, same title
                 spot, and the same soft fade at the bottom. */}
             <View style={[s.header, !topBarColor && OVERLAY_HEADER]} pointerEvents={topBarColor ? 'auto' : 'box-none'} onLayout={onHdrLayout}>
@@ -1145,10 +1164,6 @@ export default function SettingsScreen() {
                     </View>
                     {looksUi}
                 </Section>
-                <Section title="Performance" only="simple">
-                    {performanceToggle}
-                </Section>
-
                 {/* EQ now runs for real through AudioEngine's AVAudioUnitEQ —
                     this whole section was left commented out from the old
                     react-native-track-player era (which had no real EQ) and
@@ -1248,34 +1263,6 @@ export default function SettingsScreen() {
                         <LiveSwitch value={eqLayerOn} onValueChange={v => { setEqLayerOn(v); setEQLayering(v); }}
                             trackColor={{ false: '#222', true: theme.accent }} thumbColor="#fff" />
                     </View>
-                    <View style={s.toggleRow}>
-                        <View style={{ flex: 1 }}>
-                            <Text style={s.toggleLabel}>Device EQs</Text>
-                            <Text style={s.toggleSub}>Remembers the EQ you use on each output (speaker, headphones, car) and brings it back when that output connects. A new output starts with the EQ you were just using. Songs and playlists with their own EQ still win over it.</Text>
-                        </View>
-                        <LiveSwitch value={deviceEQOn} onValueChange={v => setDeviceEQEnabled(v)}
-                            trackColor={{ false: '#222', true: theme.accent }} thumbColor="#fff" />
-                    </View>
-                    {deviceEQOn ? (
-                        <View style={{ paddingHorizontal: 24, paddingBottom: 0 }}>
-                            {Object.keys(deviceEQMap || {}).length === 0
-                                ? <Text style={[s.toggleSub, { paddingVertical: 8 }]}>No devices yet. Each output is added the first time it plays.</Text>
-                                : Object.entries(deviceEQMap).map(([key, r]) => {
-                                    const pname = [...BUILT_IN_PRESETS, ...customPresets].find(p => p.id === r.id)?.name || 'a deleted preset';
-                                    return (
-                                        <View key={key} style={{ flexDirection: 'row', alignItems: 'center', minHeight: 52, paddingVertical: 6, gap: 12, borderTopWidth: 1, borderTopColor: base.border }}>
-                                            <View style={{ flex: 1 }}>
-                                                <Text style={s.toggleLabel} numberOfLines={1}>{r.name || 'Device'}{outputRoute?.key === key ? '  (connected)' : ''}</Text>
-                                                <Text style={s.toggleSub} numberOfLines={1}>{pname}</Text>
-                                            </View>
-                                            <TouchableOpacity onPress={() => forgetDeviceEQ(key)} hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}>
-                                                <Text style={{ color: theme.accent, fontSize: 14, fontWeight: '700' }}>Forget</Text>
-                                            </TouchableOpacity>
-                                        </View>
-                                    );
-                                })}
-                        </View>
-                    ) : null}
                 </Section>
 
                 </>)}
@@ -1284,28 +1271,9 @@ export default function SettingsScreen() {
                 {!isHidden('playback') && (<>
 
                 <Section title="Volume Leveling">
-                    <View style={s.toggleRow}>
-                        <View style={{ flex: 1 }}>
-                            <Text style={s.toggleLabel}>Volume Normalization</Text>
-                            {/* This label used to say "Equalizes loudness between
-                                tracks" — but the actual implementation (Apple's
-                                Dynamics Processor) is compression WITHIN a
-                                track, not loudness matching across tracks. Split
-                                into two real, separate settings below. */}
-                            <Text style={s.toggleSub}>Evens out loud and quiet parts of the same song</Text>
-                        </View>
-                        <LiveSwitch value={withinTrackNorm} onValueChange={setWithinTrackNorm}
-                            trackColor={{ false: '#222', true: theme.accent }} thumbColor="#fff" />
-                    </View>
-                    <View style={[s.toggleRow, { borderTopWidth: 1, borderTopColor: base.border }]}>
-                        <View style={{ flex: 1 }}>
-                            <Text style={s.toggleLabel}>Match Volume</Text>
-                            <Text style={s.toggleSub}>Keeps different songs at a similar volume, judged by what you can hear through your current EQ (very low and very high sounds count less)</Text>
-                        </View>
-                        <LiveSwitch value={betweenTrackNorm} onValueChange={setBetweenTrackNorm}
-                            trackColor={{ false: '#222', true: theme.accent }} thumbColor="#fff" />
-                    </View>
-                    {volumeTagToggle}
+                    {chipRow(VOLUME_MODES, (id) => volumeMode === id, applyVolumeMode, { paddingTop: 8 })}
+                    <Text style={s.chipNote}>{volumeModeNote}</Text>
+                    {(volumeMode === 'match' || volumeMode === 'both') ? volumeTagToggle : null}
                 </Section>
 
                 {/* 3. Shuffle */}
@@ -1438,26 +1406,6 @@ export default function SettingsScreen() {
                         <LiveSwitch value={keepPriority} onValueChange={v => { setKeepPriority(v); setKeepPriorityOnPlaylistSwitch(v); }}
                             trackColor={{ false: '#222', true: theme.accent }} thumbColor="#fff" />
                     </View>
-                    </SubGroup>
-                </Section>
-
-                <Section title="Connected Devices">
-                    <SubGroup title="No Autoplay on Connect" first>
-                    {autoplayDevices.length === 0 ? (
-                        <View style={[s.toggleRow, { borderTopWidth: 0 }]}>
-                            <Text style={[s.toggleSub, { flex: 1, marginTop: 0 }]}>Connect your car or headphones once and they will show up here.</Text>
-                        </View>
-                    ) : autoplayDevices.map((d, i) => (
-                        <View key={d.name} style={[s.toggleRow, i === 0 && { borderTopWidth: 0 }]}>
-                            <View style={{ flex: 1 }}>
-                                <Text style={s.toggleLabel}>{d.name}</Text>
-                                <Text style={s.toggleSub}>Ignores the Play it sends when it connects. Press Play again to start.</Text>
-                            </View>
-                            <LiveSwitch value={!!d.blocked}
-                                onValueChange={v => { setAutoplayDevices(list => list.map(x => (x.name === d.name ? { ...x, blocked: v } : x))); AudioEngine.setAutoplayBlocked(d.name, v); }}
-                                trackColor={{ false: '#222', true: theme.accent }} thumbColor="#fff" />
-                        </View>
-                    ))}
                     </SubGroup>
                 </Section>
 
@@ -1668,7 +1616,6 @@ export default function SettingsScreen() {
                         ))}
                     </View>
                     {toggle('Scratch Speed Assist', 'While scratching, the speed clings to 0.5x, 1x, and 2x', djDiscAssist, setDjDiscAssist)}
-                    {toggle('Disc Spins', 'The disc turns while a song plays', djDiscSpin, setDjDiscSpin)}
                     {toggle('Touch & Scratch', 'Move or scratch the disc with your finger', djDiscTouch, setDjDiscTouch)}
                     </>)}
                     </SubGroup>
@@ -1948,10 +1895,6 @@ export default function SettingsScreen() {
                     </SubGroup>
                 </Section>
 
-                <Section title="Performance">
-                    {performanceToggle}
-                </Section>
-
                 </>)}
 
                 <GroupHeader title="Data" hidden={isHidden('data')} onToggleHidden={() => toggleGroupHidden('data')} />
@@ -2172,7 +2115,7 @@ function GroupHeader({ title, onReset, hidden, onToggleHidden }) {
 const SECTION_KW = {
     'EQ Presets': 'equalizer eq bass treble sound tone advanced custom parametric graphic q factor frequency band import export autoeq apo preset share pre-amp preamp gain',
     'Specialized EQs': 'eq equalizer playlist song assign override different layer specialized',
-    'Volume Leveling': 'volume normalize normalization loudness match replaygain tag pre-amp preamp gain',
+    'Volume Leveling': 'volume normalize normalization loudness match songs even out both off replaygain tag pre-amp preamp gain',
     'Crossfade & Fades': 'crossfade fade ramp pause play skip transition silence trim end of song',
     'Shuffle': 'shuffle random smart dumb cycle order playback',
     'Queue': 'queue up next priority playback keep switching playlists',
@@ -2182,16 +2125,15 @@ const SECTION_KW = {
     'Playlist Screen': 'playlist back search eq queue cover play shuffle buttons header',
     'Player': 'player buttons speed sleep timer eq queue shuffle loop cover lyrics disc vinyl cd dj scratch rpm auto show opens spin touch',
     'Previous Button': 'previous back restart threshold window rewind',
-    'Performance': 'performance older device shadows slow lists',
     'Spatial': 'spatial width wide stereo mono balance left right pan skew',
-    'Look': 'shadow outline border looks style cover pill mini player minimal soft bold sharp pictures screen awake top bar bottom bar tab color transparent',
+    'Look': 'shadow outline border looks style cover pill mini player minimal soft outlined bold shape corners sharp default round status bar pictures screen awake top bar bottom bar tab color transparent',
     'Accent Color': 'accent color theme',
     'Base Color': 'base color dark light theme',
     'Custom Background': 'background image picture wallpaper',
     'Artists & Albums': 'artists separator split join format album folder name',
-    'Music & Library': 'music location folder path files library rescan refresh scan performance older iphone slow lag fast battery',
+    'Music & Library': 'music location folder path files library rescan refresh scan iphone slow lag fast battery',
     'Listening Stats': 'stats listening plays most played hours top',
-    'Backup & Restore': 'backup restore export import settings covers pictures auto transfer device',
+    'Backup & Restore': 'backup restore export import settings covers pictures auto transfer',
     'Reset': 'reset defaults all',
     'Debug': 'debug log',
 };
@@ -2314,7 +2256,7 @@ const makeStyles = (base, corner = (_kind, fallback) => fallback) => StyleSheet.
     locPath: { fontSize: 11, marginTop: 4, lineHeight: 16 },
     locNote: { color: base.textFaint, fontSize: 11, marginTop: 8, lineHeight: 16 },
     sheetTitle: { color: base.text, fontSize: 16, fontWeight: '700', marginBottom: 4 },
-    nameInput: { backgroundColor: base.border, borderRadius: corner('search', 10), padding: 14, color: base.text, fontSize: 15, borderWidth: 1, marginBottom: 12 },
+    nameInput: { backgroundColor: base.border, borderRadius: corner('input', 10), padding: 14, color: base.text, fontSize: 15, borderWidth: 1, marginBottom: 12 },
     bandRow: { flexDirection: 'row', alignItems: 'center', marginVertical: 2 },
     bandHz: { color: base.textFaint, fontSize: 11, width: 36, textAlign: 'right', marginRight: 4 },
     bandVal: { color: base.textDim, fontSize: 11, width: 40, textAlign: 'right' },

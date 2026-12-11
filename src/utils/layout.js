@@ -1,10 +1,10 @@
 import { useState, useCallback } from 'react';
 import { Dimensions } from 'react-native';
 
-// The strip at the left edge (20% of the screen width) that belongs to the back swipe on song rows: SwipeableRow's
+// The strip at the left edge (15% of the screen width) that belongs to the back swipe on song rows: SwipeableRow's
 // edgeExclude uses it so a swipe that starts there goes back instead of queuing the song. (The back swipe itself
 // answers on the whole screen width, see App.js.)
-export const EDGE_SWIPE_WIDTH = Math.round(Dimensions.get('window').width * 0.2);
+export const EDGE_SWIPE_WIDTH = Math.round(Dimensions.get('window').width * 0.15);
 
 // React Navigation's own back and dismiss gestures close when (distance + velocity * impact) passes half the screen.
 // 0.5 (the Player's original value) lets a quick flick close from a short drag.

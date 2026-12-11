@@ -1,7 +1,6 @@
 import React, { createContext, useContext, useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { Image, AppState } from 'react-native';
 import AudioEngine from '../native/AudioEngine';
-import { setPerf } from '../utils/perf';
 import {
     getShowPlayCount, setShowPlayCount as persistShowPlayCount,
     getShowSongCovers, setShowSongCovers as persistShowSongCovers,
@@ -13,10 +12,9 @@ import {
     getVizMode, setVizMode as persistVizMode,
     getPlayerVizCover, setPlayerVizCover as persistPlayerVizCover,
     getPlayerVizBehind, setPlayerVizBehind as persistPlayerVizBehind,
-    getDjDiscSpin, setDjDiscSpin as persistDjDiscSpin,
+    getDjDiscSpin,
     getDjDiscTouch, setDjDiscTouch as persistDjDiscTouch,
     getMiniPlayerShadow, setMiniPlayerShadow as persistMiniPlayerShadow,
-    getPerformanceMode, setPerformanceMode as persistPerformanceMode,
     getUseVolumeTags, setUseVolumeTags as persistUseVolumeTags,
     getDjDiscRpm, setDjDiscRpm as persistDjDiscRpm, DISC_RPMS,
     getDjDiscType, setDjDiscType as persistDjDiscType,
@@ -30,7 +28,8 @@ import {
     getLyricsGapSec, setLyricsGapSec as persistLyricsGapSec,
     getLyricsArrows, setLyricsArrows as persistLyricsArrows,
     getKeepScreenAwake, setKeepScreenAwake as persistKeepScreenAwake,
-    getCoverShape, setCoverShape as persistCoverShape,
+    getStatusBar, setStatusBar as persistStatusBar,
+    getCoverShape,
     getCorners, setCorners as persistCorners,
     getShowPlayerCover, setShowPlayerCover as persistShowPlayerCover,
     getCoverShadow, setCoverShadow as persistCoverShadow,
@@ -50,7 +49,6 @@ import {
     getArtistDisplayJoin, setArtistDisplayJoin as persistArtistDisplayJoin,
     getTopBarColor, setTopBarColor as persistTopBarColor,
     getBottomBarColor, setBottomBarColor as persistBottomBarColor,
-    getPlaylistCoverShape, setPlaylistCoverShape as persistPlaylistCoverShape,
     getPlaylistCoverShadow, setPlaylistCoverShadow as persistPlaylistCoverShadow,
     getPlaylistCards, setPlaylistCards as persistPlaylistCards,
     getPlaylistArrow, setPlaylistArrow as persistPlaylistArrow,
@@ -82,11 +80,10 @@ const Ctx = createContext({
     vizMode: 'off', setVizMode: () => { },
     playerVizCover: false, setPlayerVizCover: () => { },
     playerVizBehind: false, setPlayerVizBehind: () => { },
-    djDiscSpin: true, setDjDiscSpin: () => { },
     djDiscTouch: true, setDjDiscTouch: () => { },
+    discSpinOn: true,
     autoShowLyrics: false, autoShowDisc: false,
     miniPlayerShadow: true, setMiniPlayerShadow: () => { },
-    performanceMode: false, setPerformanceMode: () => { },
     useVolumeTags: true, setUseVolumeTags: () => { },
     shadowsRaw: { coverShadow: true, playlistCoverShadow: true, songPillShadow: false, miniPlayerShadow: true },
     djDiscRpm: '33', setDjDiscRpm: () => { }, discRpmValue: 100 / 3,
@@ -101,7 +98,8 @@ const Ctx = createContext({
     lyricsGapSec: 0, setLyricsGapSec: () => { },
     lyricsArrows: false, setLyricsArrows: () => { },
     keepScreenAwake: false, setKeepScreenAwake: () => { },
-    coverShape: 'rounded', setCoverShape: () => { },
+    statusBar: 'show', setStatusBar: () => { },
+    coverShape: 'rounded',
     corners: 'default', setCorners: () => { },
     showPlayerCover: true, setShowPlayerCover: () => { },
     coverShadow: true, setCoverShadow: () => { },
@@ -129,7 +127,7 @@ const Ctx = createContext({
     artistDisplayJoin: 'comma', setArtistDisplayJoin: () => { },
     topBarColor: true, setTopBarColor: () => { },
     bottomBarColor: true, setBottomBarColor: () => { },
-    playlistCoverShape: 'rounded', setPlaylistCoverShape: () => { },
+    playlistCoverShape: 'rounded',
     playlistCoverShadow: true, setPlaylistCoverShadow: () => { },
     playlistCards: true, setPlaylistCards: () => { },
     playlistArrow: true, setPlaylistArrow: () => { },
@@ -149,11 +147,9 @@ export function PreferencesProvider({ children }) {
     const setPlayerVizCover = useCallback((v) => { setPlayerVizCoverState(v); persistPlayerVizCover(v); }, []);
     const [playerVizBehind, setPlayerVizBehindState] = useState(false);
     const setPlayerVizBehind = useCallback((v) => { setPlayerVizBehindState(v); persistPlayerVizBehind(v); }, []);
-    const [djDiscSpin, setDjDiscSpinState] = useState(true);
     const [djDiscTouch, setDjDiscTouchState] = useState(true);
     const [djDisc, setDjDiscState] = useState(false);
     const [miniPlayerShadow, setMiniPlayerShadowState] = useState(true);
-    const [performanceMode, setPerformanceModeState] = useState(false);
     const [useVolumeTags, setUseVolumeTagsState] = useState(true);
     // Auto-show lyrics and Auto Disc can never both be on.
     // The Player opens on ONE thing (autoShow); a view that is switched off
@@ -162,6 +158,10 @@ export function PreferencesProvider({ children }) {
     const autoShowDisc = djDisc && autoShow === 'disc';
     const lyricsMode = lyricsOn ? (autoShowLyrics ? 'auto' : 'manual') : 'off';
     const [djDiscRpm, setDjDiscRpmState] = useState('33');
+    // "Off" is a chip in the same row: the disc still scratches, it just does
+    // not turn by itself. The scratch/ease maths always uses the 33 1/3
+    // reference, so '0' must never turn into a zero speed there.
+    const discSpinOn = djDiscRpm !== '0';
     const [djDiscType, setDjDiscTypeState] = useState('vinyl');
     const [djDiscAssist, setDjDiscAssistState] = useState(true);
     const [playerOutline, setPlayerOutlineState] = useState(false);
@@ -177,8 +177,12 @@ export function PreferencesProvider({ children }) {
     const [lyricsGapSec, setLyricsGapSecState] = useState(0);
     const [lyricsArrows, setLyricsArrowsState] = useState(false);
     const [keepScreenAwake, setKeepScreenAwakeState] = useState(false);
-    const [coverShape, setCoverShapeState] = useState('rounded');
+    const [statusBar, setStatusBarState] = useState('show');
     const [corners, setCornersState] = useState('default');
+    // Shape is the single control now; coverShape / playlistCoverShape stay
+    // exposed under their old names so every caller keeps working.
+    const coverShape = corners === 'sharp' ? 'square' : 'rounded';
+    const playlistCoverShape = coverShape;
     const [showPlayerCover, setShowPlayerCoverState] = useState(true);
     const [coverShadow, setCoverShadowState] = useState(true);
     const [backgroundImageEnabled, setBackgroundImageEnabledState] = useState(false);
@@ -200,7 +204,6 @@ export function PreferencesProvider({ children }) {
     const [artistDisplayJoin, setArtistDisplayJoinState] = useState('comma');
     const [topBarColor, setTopBarColorState] = useState(true);
     const [bottomBarColor, setBottomBarColorState] = useState(true);
-    const [playlistCoverShape, setPlaylistCoverShapeState] = useState('rounded');
     const [playlistCoverShadow, setPlaylistCoverShadowState] = useState(true);
     const [playlistCards, setPlaylistCardsState] = useState(true);
     const [playlistArrow, setPlaylistArrowState] = useState(true);
@@ -229,13 +232,15 @@ export function PreferencesProvider({ children }) {
         getVizMode().then(setVizModeState);
         getPlayerVizCover().then(setPlayerVizCoverState);
         getPlayerVizBehind().then(setPlayerVizBehindState);
-        getDjDiscSpin().then(setDjDiscSpinState);
         getDjDiscTouch().then(setDjDiscTouchState);
         getDjDisc().then(setDjDiscState);
         getMiniPlayerShadow().then(setMiniPlayerShadowState);
-        getPerformanceMode().then(v => { setPerf(v); setPerformanceModeState(v); });
         getUseVolumeTags().then(v => { AudioEngine.setUseVolumeTags(v); setUseVolumeTagsState(v); });
-        getDjDiscRpm().then(setDjDiscRpmState);
+        // One-time: "Disc Spins" off became the RPM row's Off chip.
+        Promise.all([getDjDiscSpin(), getDjDiscRpm()]).then(([spin, rpm]) => {
+            if (!spin && rpm !== '0') { setDjDiscRpmState('0'); persistDjDiscRpm('0'); }
+            else setDjDiscRpmState(rpm);
+        });
         getDjDiscType().then(setDjDiscTypeState);
         getDjDiscAssist().then(setDjDiscAssistState);
         getPlayerOutline().then(setPlayerOutlineState);
@@ -247,8 +252,13 @@ export function PreferencesProvider({ children }) {
         getLyricsGapSec().then(setLyricsGapSecState);
         getLyricsArrows().then(setLyricsArrowsState);
         getKeepScreenAwake().then(setKeepScreenAwakeState);
-        getCoverShape().then(setCoverShapeState);
-        getCorners().then(setCornersState);
+        getStatusBar().then(setStatusBarState);
+        // One-time: a square cover from the old separate shape switch became
+        // the single Shape row's Sharp choice.
+        Promise.all([getCoverShape(), getCorners()]).then(([cs, cn]) => {
+            if (cs === 'square' && cn === 'default') { setCornersState('sharp'); persistCorners('sharp'); }
+            else setCornersState(cn);
+        });
         getShowPlayerCover().then(setShowPlayerCoverState);
         getCoverShadow().then(setCoverShadowState);
         getBackgroundImageEnabled().then(setBackgroundImageEnabledState);
@@ -309,7 +319,6 @@ export function PreferencesProvider({ children }) {
         getArtistDisplayJoin().then(setArtistDisplayJoinState);
         getTopBarColor().then(setTopBarColorState);
         getBottomBarColor().then(setBottomBarColorState);
-        getPlaylistCoverShape().then(setPlaylistCoverShapeState);
         getPlaylistCoverShadow().then(setPlaylistCoverShadowState);
         getPlaylistCards().then(setPlaylistCardsState);
         getPlaylistArrow().then(setPlaylistArrowState);
@@ -355,11 +364,9 @@ export function PreferencesProvider({ children }) {
         setDjDiscState(v); persistDjDisc(v);
         if (!v && autoShowRef.current === 'disc') { setAutoShowState('cover'); persistAutoShow('cover'); }
     }, []);
-    const setDjDiscSpin = useCallback((v) => { setDjDiscSpinState(v); persistDjDiscSpin(v); }, []);
     const setDjDiscTouch = useCallback((v) => { setDjDiscTouchState(v); persistDjDiscTouch(v); }, []);
     const setDjDiscType = useCallback((v) => { setDjDiscTypeState(v); persistDjDiscType(v); }, []);
     const setDjDiscAssist = useCallback((v) => { setDjDiscAssistState(v); persistDjDiscAssist(v); }, []);
-    const setPerformanceMode = useCallback((v) => { setPerf(v); setPerformanceModeState(v); persistPerformanceMode(v); }, []);
     const setUseVolumeTags = useCallback((v) => { AudioEngine.setUseVolumeTags(v); setUseVolumeTagsState(v); persistUseVolumeTags(v); }, []);
     const setMiniPlayerShadow = useCallback((v) => { setMiniPlayerShadowState(v); persistMiniPlayerShadow(v); }, []);
     const setDjDiscRpm = useCallback((v) => { setDjDiscRpmState(v); persistDjDiscRpm(v); }, []);
@@ -375,10 +382,6 @@ export function PreferencesProvider({ children }) {
     const setLyricsOffsetSec = useCallback((v) => {
         setLyricsOffsetSecState(v);
         persistLyricsOffsetSec(v);
-    }, []);
-    const setCoverShape = useCallback((v) => {
-        setCoverShapeState(v);
-        persistCoverShape(v);
     }, []);
     const setShowPlayerCover = useCallback((v) => {
         setShowPlayerCoverState(v);
@@ -400,6 +403,10 @@ export function PreferencesProvider({ children }) {
     const setKeepScreenAwake = useCallback((v) => {
         setKeepScreenAwakeState(v);
         persistKeepScreenAwake(v);
+    }, []);
+    const setStatusBar = useCallback((v) => {
+        setStatusBarState(v);
+        persistStatusBar(v);
     }, []);
     const setCrossfadeEnabled = useCallback((v) => {
         setCrossfadeEnabledState(v);
@@ -469,7 +476,6 @@ export function PreferencesProvider({ children }) {
 
     const setTopBarColor = useCallback((v) => { setTopBarColorState(v); persistTopBarColor(v); }, []);
     const setBottomBarColor = useCallback((v) => { setBottomBarColorState(v); persistBottomBarColor(v); }, []);
-    const setPlaylistCoverShape = useCallback((v) => { setPlaylistCoverShapeState(v); persistPlaylistCoverShape(v); }, []);
     const setCorners = useCallback((v) => { setCornersState(v); persistCorners(v); }, []);
     const setPlaylistCoverShadow = useCallback((v) => { setPlaylistCoverShadowState(v); persistPlaylistCoverShadow(v); }, []);
     const setPlaylistCards = useCallback((v) => { setPlaylistCardsState(v); persistPlaylistCards(v); }, []);
@@ -485,23 +491,24 @@ export function PreferencesProvider({ children }) {
         showPlayCount, setShowPlayCount,
         showSongCovers, setShowSongCovers,
         artistSeparator, setArtistSeparator,
-        lyricsMode, lyricsOn, setLyricsOn, djDisc, setDjDisc, autoShow, setAutoShow, playerRotation, setPlayerRotation, vizMode, setVizMode, playerVizCover, setPlayerVizCover, playerVizBehind, setPlayerVizBehind, djDiscSpin, setDjDiscSpin, djDiscTouch, setDjDiscTouch, autoShowLyrics, autoShowDisc,
-        miniPlayerShadow: performanceMode ? false : miniPlayerShadow, setMiniPlayerShadow,
-        performanceMode, setPerformanceMode, useVolumeTags, setUseVolumeTags,
+        lyricsMode, lyricsOn, setLyricsOn, djDisc, setDjDisc, autoShow, setAutoShow, playerRotation, setPlayerRotation, vizMode, setVizMode, playerVizCover, setPlayerVizCover, playerVizBehind, setPlayerVizBehind, djDiscTouch, setDjDiscTouch, autoShowLyrics, autoShowDisc, discSpinOn,
+        miniPlayerShadow, setMiniPlayerShadow,
+        useVolumeTags, setUseVolumeTags,
         shadowsRaw: { coverShadow, playlistCoverShadow, songPillShadow, miniPlayerShadow },
         djDiscType, setDjDiscType, djDiscAssist, setDjDiscAssist,
-        djDiscRpm, setDjDiscRpm, discRpmValue: DISC_RPMS[djDiscRpm] || 100 / 3,
-        playerOutline, setPlayerOutline, detailOutline, setDetailOutline, songPillShadow: performanceMode ? false : songPillShadow, setSongPillShadow,
+        djDiscRpm, setDjDiscRpm, discRpmValue: djDiscRpm === '0' ? 100 / 3 : (DISC_RPMS[djDiscRpm] || 100 / 3),
+        playerOutline, setPlayerOutline, detailOutline, setDetailOutline, songPillShadow, setSongPillShadow,
         playerBtns, setPlayerBtnShown,
         lyricsResyncSec, setLyricsResyncSec,
         lyricsOffsetSec, setLyricsOffsetSec,
         lyricsGapSec, setLyricsGapSec,
         lyricsArrows, setLyricsArrows,
         keepScreenAwake, setKeepScreenAwake,
-        coverShape, setCoverShape,
+        statusBar, setStatusBar,
+        coverShape,
         corners, setCorners,
         showPlayerCover, setShowPlayerCover,
-        coverShadow: performanceMode ? false : coverShadow, setCoverShadow,
+        coverShadow, setCoverShadow,
         backgroundImageEnabled, setBackgroundImageEnabled,
         backgroundImageUri, setBackgroundImageUri,
         crossfadeEnabled, setCrossfadeEnabled,
@@ -518,14 +525,14 @@ export function PreferencesProvider({ children }) {
         artistDisplayJoin, setArtistDisplayJoin,
         topBarColor, setTopBarColor,
         bottomBarColor, setBottomBarColor,
-        playlistCoverShape, setPlaylistCoverShape,
-        playlistCoverShadow: performanceMode ? false : playlistCoverShadow, setPlaylistCoverShadow,
+        playlistCoverShape,
+        playlistCoverShadow, setPlaylistCoverShadow,
         playlistCards, setPlaylistCards,
         playlistArrow, setPlaylistArrow,
         ui, setUiShown,
     }), [
-        showPlayCount, showSongCovers, artistSeparator, lyricsMode, lyricsOn, djDisc, autoShow, playerRotation, vizMode, playerVizCover, playerVizBehind, djDiscSpin, djDiscTouch, autoShowLyrics, autoShowDisc, miniPlayerShadow, performanceMode, useVolumeTags, djDiscType, djDiscAssist, djDiscRpm, playerOutline, detailOutline, songPillShadow, playerBtns,
-        lyricsResyncSec, lyricsOffsetSec, lyricsGapSec, lyricsArrows, keepScreenAwake, coverShape, corners, showPlayerCover, coverShadow,
+        showPlayCount, showSongCovers, artistSeparator, lyricsMode, lyricsOn, djDisc, autoShow, playerRotation, vizMode, playerVizCover, playerVizBehind, djDiscTouch, discSpinOn, autoShowLyrics, autoShowDisc, miniPlayerShadow, useVolumeTags, djDiscType, djDiscAssist, djDiscRpm, playerOutline, detailOutline, songPillShadow, playerBtns,
+        lyricsResyncSec, lyricsOffsetSec, lyricsGapSec, lyricsArrows, keepScreenAwake, statusBar, coverShape, corners, showPlayerCover, coverShadow,
         backgroundImageEnabled, backgroundImageUri,
         crossfadeEnabled, crossfadeDuration, crossfadeDurationEndOfTrack, withinTrackNorm, preAmp, spatialWidth, spatialBalance, monoAudio, betweenTrackNorm, silenceTrim,
         showPlaylistTrackCount, showPlaylistTitles, lyricsScrollLocked, artistDisplayJoin,

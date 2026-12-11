@@ -146,6 +146,9 @@ const AudioEngine = {
     getLastPlaybackRate: () => lastPlaybackRate,
     scratchBegin: () => NativeAudioEngine.scratchBegin(),
     scratchSetRate: (rate) => NativeAudioEngine.scratchSetRate(rate),
+    // While an ease runs, the disc may pass through zero speed without the
+    // "held still" silence gate closing (no stall/click on a backward release).
+    scratchPassThrough: (on) => { try { NativeAudioEngine.scratchPassThrough(!!on); } catch (e) { } },
     scratchResumePlay: () => { try { NativeAudioEngine.scratchResumePlay(); } catch (e) { } },
     // Stereo width (0 to 2, 1 = as recorded) and balance (-1 left to 1 right, 0 = centre).
     setSpatial: (width, balance) => { try { NativeAudioEngine.setSpatial(width, balance); } catch (e) { } },
@@ -208,9 +211,6 @@ const AudioEngine = {
     setWithinTrackNormEnabled: (enabled) => NativeAudioEngine.setWithinTrackNormEnabled(enabled),
     setBetweenTrackNormEnabled: (enabled) => NativeAudioEngine.setBetweenTrackNormEnabled(enabled),
     setSilenceTrimEnabled: (enabled) => NativeAudioEngine.setSilenceTrimEnabled(enabled),
-    // Output devices seen so far, each { name, blocked }; blocked = its automatic Play on connect is ignored.
-    getAutoplayDevices: async () => { try { return (await NativeAudioEngine.getAutoplayDevices()) || []; } catch (e) { return []; } },
-    setAutoplayBlocked: async (name, blocked) => { try { await NativeAudioEngine.setAutoplayBlocked(name, blocked); } catch (e) {} },
     setCrossfadeEnabled: (enabled) => { xfEstimate.on = !!enabled; return NativeAudioEngine.setCrossfadeEnabled(enabled); },
     // Kept name — this is now specifically the "on skip" duration (see
     // AudioEngine.swift), the JS-facing name stays the same for backward

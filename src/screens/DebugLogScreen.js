@@ -1,10 +1,11 @@
 import React, { useEffect, useMemo, useState, useRef, useCallback } from 'react';
-import { View, Text, StyleSheet, FlatList, TouchableOpacity, Share, StatusBar, ScrollView, Alert } from 'react-native';
+import { View, Text, StyleSheet, FlatList, TouchableOpacity, Share, ScrollView, Alert } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useTheme } from '../context/ThemeContext';
 import ScreenBackground from '../components/ScreenBackground';
 import { getDebugLogLines, clearDebugLog, subscribeDebugLog, getPreviousSession } from '../utils/debugLog';
 import { compactEntries, entryText, fmtClock } from '../utils/debugLogFormat';
+import { useCorners } from '../utils/corners';
 
 // Only the newest entries are mounted (the whole buffer is still shared).
 const MAX_RENDER = 400;
@@ -16,6 +17,7 @@ const TAG_ORDER = ['ERR', 'XFADE', 'TRIM', 'BAR', 'QUEUE', 'SEEK', 'RAMP', 'NP',
 export default function DebugLogScreen({ navigation }) {
     const { base, theme } = useTheme();
     const insets = useSafeAreaInsets();
+    const corner = useCorners();
     const [curLines, setLines] = useState(getDebugLogLines());
     const [showPrev, setShowPrev] = useState(false);
     const [tag, setTag] = useState('ALL');
@@ -85,7 +87,6 @@ export default function DebugLogScreen({ navigation }) {
 
     return (
         <ScreenBackground ownImage>
-            <StatusBar barStyle="light-content" />
             <View style={[s.header, { paddingTop: insets.top + 6 }]}>
                 <TouchableOpacity onPress={() => navigation.goBack()} hitSlop={BIG_HIT} style={s.backBtn} activeOpacity={0.6}>
                     <Text style={s.backChevron}>‹</Text>
@@ -98,9 +99,9 @@ export default function DebugLogScreen({ navigation }) {
             </View>
 
             {prev ? (
-                <View style={s.segment}>
+                <View style={[s.segment, { borderRadius: corner('group', 12) }]}>
                     {[[false, 'This session', curLines.length], [true, 'Previous', prev.lines.length]].map(([val, label, n]) => (
-                        <TouchableOpacity key={label} style={[s.segBtn, showPrev === val && { backgroundColor: theme.accent }]} onPress={() => setShowPrev(val)} activeOpacity={0.7}>
+                        <TouchableOpacity key={label} style={[s.segBtn, { borderRadius: corner('button', 10) }, showPrev === val && { backgroundColor: theme.accent }]} onPress={() => setShowPrev(val)} activeOpacity={0.7}>
                             <Text style={[s.segText, showPrev === val && { color: '#000' }]}>{label} · {n}</Text>
                         </TouchableOpacity>
                     ))}
@@ -111,12 +112,12 @@ export default function DebugLogScreen({ navigation }) {
             <View>
                 <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={s.chipRow}>
                     {chips.map(c => (
-                        <TouchableOpacity key={c} style={[s.chip, activeTag === c && { backgroundColor: theme.accent }]} onPress={() => setTag(c)} activeOpacity={0.7}>
+                        <TouchableOpacity key={c} style={[s.chip, { borderRadius: corner('chip', 18) }, activeTag === c && { backgroundColor: theme.accent }]} onPress={() => setTag(c)} activeOpacity={0.7}>
                             <Text style={[s.chipText, activeTag === c && { color: '#000' }]}>{c === 'ALL' ? 'All' : c}{c !== 'ALL' ? ` ${tagCounts.get(c)}` : ''}</Text>
                         </TouchableOpacity>
                     ))}
                     {routineCount > 0 ? (
-                        <TouchableOpacity style={[s.chip, s.chipOutline, showRoutine && { borderColor: theme.accent }]} onPress={() => setShowRoutine(v => !v)} activeOpacity={0.7}>
+                        <TouchableOpacity style={[s.chip, s.chipOutline, { borderRadius: corner('chip', 18) }, showRoutine && { borderColor: theme.accent }]} onPress={() => setShowRoutine(v => !v)} activeOpacity={0.7}>
                             <Text style={[s.chipText, showRoutine && { color: theme.accent }]}>{showRoutine ? 'Routine shown' : `Routine hidden ${routineCount}`}</Text>
                         </TouchableOpacity>
                     ) : null}
@@ -144,16 +145,16 @@ export default function DebugLogScreen({ navigation }) {
                     scrollEventThrottle={100}
                 />
                 <View style={s.floatCol} pointerEvents="box-none">
-                    <TouchableOpacity style={s.floatBtn} onPress={scrollToTop} activeOpacity={0.7} hitSlop={BIG_HIT}><Text style={s.floatText}>↑</Text></TouchableOpacity>
-                    {!atBottom ? <TouchableOpacity style={[s.floatBtn, { backgroundColor: theme.accent }]} onPress={() => { atBottomRef.current = true; setAtBottom(true); scrollToEnd(); }} activeOpacity={0.7} hitSlop={BIG_HIT}><Text style={[s.floatText, { color: '#000' }]}>↓</Text></TouchableOpacity> : null}
+                    <TouchableOpacity style={[s.floatBtn, { borderRadius: corner('button', 22) }]} onPress={scrollToTop} activeOpacity={0.7} hitSlop={BIG_HIT}><Text style={s.floatText}>↑</Text></TouchableOpacity>
+                    {!atBottom ? <TouchableOpacity style={[s.floatBtn, { borderRadius: corner('button', 22), backgroundColor: theme.accent }]} onPress={() => { atBottomRef.current = true; setAtBottom(true); scrollToEnd(); }} activeOpacity={0.7} hitSlop={BIG_HIT}><Text style={[s.floatText, { color: '#000' }]}>↓</Text></TouchableOpacity> : null}
                 </View>
             </View>
 
             <View style={[s.shareRow, { marginBottom: insets.bottom + 12 }]}>
-                <TouchableOpacity style={[s.shareBtn, s.shareBtnOutline, { borderColor: theme.accent }]} onPress={() => share(120000)} activeOpacity={0.8}>
+                <TouchableOpacity style={[s.shareBtn, s.shareBtnOutline, { borderRadius: corner('button', 14), borderColor: theme.accent }]} onPress={() => share(120000)} activeOpacity={0.8}>
                     <Text style={[s.shareBtnText, { color: theme.accent }]}>Last 2 min</Text>
                 </TouchableOpacity>
-                <TouchableOpacity style={[s.shareBtn, { backgroundColor: theme.accent, flex: 1.2 }]} onPress={() => share(0)} activeOpacity={0.8}>
+                <TouchableOpacity style={[s.shareBtn, { borderRadius: corner('button', 14), backgroundColor: theme.accent, flex: 1.2 }]} onPress={() => share(0)} activeOpacity={0.8}>
                     <Text style={s.shareBtnText}>Share Log</Text>
                 </TouchableOpacity>
             </View>

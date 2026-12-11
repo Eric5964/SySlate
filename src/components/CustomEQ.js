@@ -9,6 +9,7 @@ import { usePlayback, applyEQPreset } from '../context/PlaybackContext';
 import { usePreferences } from '../context/PreferencesContext';
 import { getCustomEQ, clearCustomEQ, getCustomPresets, setCustomPresets, getEQOverrides, setEQOverrides, getBuiltinPreAmps, setBuiltinPreAmps } from '../utils/storage';
 import { getPresetById } from '../utils/eq';
+import { useCorners } from '../utils/corners';
 import {
     defaultCustomEQ, sanitizeCustomEQ, bandsFromPreset, makeParamPreset, presetParamBands, toNativeArrays,
     FILTER_TYPES, FILTER_LABELS, GAIN_MIN, GAIN_MAX, freqToPos, posToFreq, qToPos, posToQ, formatFreq,
@@ -32,6 +33,7 @@ const uniqueName = (base, existing) => {
 export function AdvancedEQSheet({ visible, preset, s, onClose, onSaved }) {
     const { theme, base } = useTheme();
     const { eqPresetId } = usePlayback();
+    const corner = useCorners();
     const eqPresetIdRef = useRef(eqPresetId);
     eqPresetIdRef.current = eqPresetId;
     const [name, setName] = useState('');
@@ -130,7 +132,7 @@ export function AdvancedEQSheet({ visible, preset, s, onClose, onSaved }) {
                     {/* The graph is a second way into the same 10-band model: a dot drag writes
                         that band's gain (same snap and range as the Gain slider below), previews
                         the sound while held, and commits on release. Nothing new is stored. */}
-                    <View style={[st.card, { borderColor: base.border }]}>
+                    <View style={[st.card, { borderColor: base.border, borderRadius: corner('card', 12) }]}>
                         <View style={st.cardHead}>
                             <Text style={{ color: base.text, fontWeight: '700', fontSize: 13 }}>Graphical EQ</Text>
                             <Text style={{ color: base.textFaint, fontSize: 11 }}>Drag a dot up or down</Text>
@@ -138,7 +140,7 @@ export function AdvancedEQSheet({ visible, preset, s, onClose, onSaved }) {
                         <EQGraph bands={bands} base={base} accent={theme.accent}
                             onPreview={next => preview(next)} onCommit={(i, g) => commitBand(i, { g })} />
                     </View>
-                    <View style={[st.card, { borderColor: base.border }]}>
+                    <View style={[st.card, { borderColor: base.border, borderRadius: corner('card', 12) }]}>
                         <View style={st.cardHead}>
                             <Text style={{ color: base.text, fontWeight: '700', fontSize: 13 }}>Pre-amp</Text>
                             <Text style={{ color: base.textFaint, fontSize: 11 }}>Gain on top of this EQ</Text>
@@ -150,13 +152,13 @@ export function AdvancedEQSheet({ visible, preset, s, onClose, onSaved }) {
                         </SliderLine>
                     </View>
                     {bands.map((b, i) => (
-                        <View key={i} style={[st.card, { borderColor: base.border }]}>
+                        <View key={i} style={[st.card, { borderColor: base.border, borderRadius: corner('card', 12) }]}>
                             <View style={st.cardHead}>
                                 <Text style={{ color: base.text, fontWeight: '700', fontSize: 13 }}>Band {i + 1}</Text>
                                 <View style={st.typeRow}>
                                     {FILTER_TYPES.map(t => (
                                         <TouchableOpacity key={t} onPress={() => { setBand(i, { t }); commitBand(i, { t }); }}
-                                            style={[st.typeChip, { borderColor: b.t === t ? theme.accent : base.border }, b.t === t && { backgroundColor: theme.accent }]}>
+                                            style={[st.typeChip, { borderColor: b.t === t ? theme.accent : base.border, borderRadius: corner('chip', 8) }, b.t === t && { backgroundColor: theme.accent }]}>
                                             <Text style={{ color: b.t === t ? theme.onAccent : base.textFaint, fontSize: 11, fontWeight: '600' }}>{FILTER_LABELS[t]}</Text>
                                         </TouchableOpacity>
                                     ))}

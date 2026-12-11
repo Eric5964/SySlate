@@ -1,6 +1,6 @@
 import 'react-native-gesture-handler';
 import React, { useEffect, useState, useCallback, useMemo, useRef } from 'react';
-import { View, Text, Dimensions, Image, AppState, Animated, Alert, TouchableOpacity, useWindowDimensions } from 'react-native';
+import { View, Text, Dimensions, Image, AppState, Animated, Alert, TouchableOpacity, useWindowDimensions, StatusBar } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { autoBackupIfDue, listAutoBackups, restoreAutoBackup } from './utils/storage';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
@@ -139,16 +139,19 @@ const playerSlideLite = ({ current, inverted, layouts: { screen } }) => ({
 });
 
 // The Player opened while the phone is already sideways. The app itself stays
-// portrait and the Player draws its content rotated in place, so a slide-up
-// would move sideways; a short fade in/out is the only movement. No overlay
-// or dimming of the screen underneath.
-const playerFade = ({ current }) => ({
-    cardStyle: { opacity: current.progress },
-});
-const playerFadeSpec = {
-    open: { animation: 'timing', config: { duration: 160 } },
-    close: { animation: 'timing', config: { duration: 160 } },
+// portrait and the Player draws its content rotated in place, so the screen's
+// logical bottom is a physical side edge: '90deg' enters and leaves from the
+// physical LEFT, '-90deg' from the physical RIGHT. Same duration and easing as
+// the portrait slide. No overlay or dimming of the screen underneath.
+const playerLandscapeSlide = (deg) => ({ current, layouts: { screen } }) => {
+    const from = deg === '-90deg' ? screen.width : -screen.width;
+    return {
+        cardStyle: {
+            transform: [{ translateX: current.progress.interpolate({ inputRange: [0, 1], outputRange: [from, 0], extrapolate: 'clamp' }) }],
+        },
+    };
 };
+const playerLandscapeSpec = TransitionPresets.ModalSlideFromBottomIOS.transitionSpec;
 
 // Nesting these two inside their own stack (instead of PlaylistDetail living
 // at the top-level Root stack) keeps the tab bar visible while viewing a
@@ -363,18 +366,18 @@ function AppInner() {
         })();
     }, [playerReady]);
     const { ready: themeReady, base } = useTheme();
-    const { showSongCovers, keepScreenAwake, backgroundImageEnabled, backgroundImageUri, performanceMode } = usePreferences();
-    // Plainer screen transitions while iOS Low Power Mode or Performance Mode is on (see utils/liteMotion.js). The native
+    const { showSongCovers, keepScreenAwake, backgroundImageEnabled, backgroundImageUri, statusBar } = usePreferences();
+    // Plainer screen transitions while iOS Low Power Mode is on (see utils/liteMotion.js). The native
     // answer is asked again each time the app comes back to the front (Low Power Mode is usually switched in Control Center).
     const lowPowerRef = useRef(false);
     useEffect(() => {
         let alive = true;
-        const refresh = () => AudioEngine.isLowPowerMode().then(v => { if (alive) { lowPowerRef.current = !!v; liteMotion.on = lowPowerRef.current || !!performanceMode; } });
-        liteMotion.on = lowPowerRef.current || !!performanceMode;
+        const refresh = () => AudioEngine.isLowPowerMode().then(v => { if (alive) { lowPowerRef.current = !!v; liteMotion.on = lowPowerRef.current; } });
+        liteMotion.on = lowPowerRef.current;
         refresh();
         const sub = AppState.addEventListener('change', (st) => { if (st === 'active') refresh(); });
         return () => { alive = false; sub.remove(); };
-    }, [performanceMode]);
+    }, []);
     const playbackState = usePlaybackState();
 
     // Only while actively playing (not paused, not just "app is open") —
@@ -634,6 +637,12 @@ function AppInner() {
 
     return (
         <View style={{ flex: 1 }}>
+            {/* One app-wide status bar entry. The Player adds its own (hidden
+                for "Hide in Player"); "Hide everywhere" hides this one for
+                every screen. Safe-area insets are untouched either way.
+                Screens no longer push their own entries, so this one stays
+                authoritative. */}
+            <StatusBar barStyle="light-content" hidden={statusBar === 'all'} />
             {/* Rendered once, here, for the life of the app session — see
                 ScreenBackground.js's big comment for why this moved out of
                 every individual screen (each of which still controls
@@ -667,12 +676,15 @@ function AppInner() {
                                 name="Player"
                                 component={PlayerScreen}
                                 options={({ route }) => (route.params?.openedLandscape ? {
-                                    // Opened while the phone was sideways: short fade, no
-                                    // slide (a slide would move across the physical screen).
-                                    // The Player adds its own logical-down dismiss gesture;
-                                    // the navigator's screen-axis gesture is off.
-                                    cardStyleInterpolator: playerFade,
-                                    transitionSpec: playerFadeSpec,
+                                    // Opened while the phone was sideways: slide in/out
+                                    // along the Player's logical bottom, which is a
+                                    // physical side edge (direction from the route
+                                    // param, kept up to date as the frame flips).
+                                    // The Player adds its own logical-down dismiss
+                                    // gesture; the navigator's screen-axis gesture
+                                    // is off.
+                                    cardStyleInterpolator: playerLandscapeSlide(route.params?.landscapeDeg),
+                                    transitionSpec: playerLandscapeSpec,
                                     gestureEnabled: false,
                                     gestureResponseDistance: winH,
                                 } : {

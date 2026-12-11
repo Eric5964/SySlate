@@ -57,6 +57,10 @@ export const setAlbumFromFolder = (v) => safe(() => AsyncStorage.setItem('album_
 // actually gets applied.
 export const getKeepScreenAwake = () => safe(() => AsyncStorage.getItem('keep_screen_awake').then(v => v === 'true'), false);
 export const setKeepScreenAwake = (v) => safe(() => AsyncStorage.setItem('keep_screen_awake', String(v)), null);
+// The iOS status bar: 'show' (everywhere), 'player' (hidden only in the
+// Player), 'all' (hidden everywhere). Default: show, exactly as before.
+export const getStatusBar = () => safe(() => AsyncStorage.getItem('status_bar').then(v => (v === 'player' || v === 'all') ? v : 'show'), 'show');
+export const setStatusBar = (v) => safe(() => AsyncStorage.setItem('status_bar', (v === 'player' || v === 'all') ? v : 'show'), null);
 export const setEQPreset = (id) => safe(() => AsyncStorage.setItem('eq:global', id), null);
 // "EQ per playlist and song" (off by default). Off: the current EQ plays everywhere and the
 // assignments below are ignored (not deleted). On: song EQ, then playlist EQ, then current EQ.
@@ -70,47 +74,6 @@ export const setEQLayering = (v) => safe(async () => {
     eqLayeringSubs.forEach(f => { try { f(eqLayering); } catch { } });
 }, null);
 export const subscribeEQLayering = (f) => { eqLayeringSubs.add(f); return () => eqLayeringSubs.delete(f); };
-// "Device EQs" (on by default). On: the EQ you use is remembered for each output you listen on (speaker,
-// headphones, a car...) and comes back by itself when that output is connected; an output seen for the first time
-// starts with the EQ you were just using. It is the base layer: a song's or
-// playlist's own EQ (above) still wins over it. Off: the regular EQ plays everywhere; the saved devices are kept.
-let deviceEQEnabled = true;
-const deviceEQSubs = new Set();
-export const getDeviceEQEnabled = () => safe(async () => { deviceEQEnabled = (await AsyncStorage.getItem('device_eq_enabled')) !== 'false'; return deviceEQEnabled; }, true);
-export const setDeviceEQEnabled = (v) => safe(async () => {
-    deviceEQEnabled = !!v;
-    await AsyncStorage.setItem('device_eq_enabled', String(!!v));
-    deviceEQSubs.forEach(f => { try { f(deviceEQEnabled); } catch { } });
-}, null);
-export const subscribeDeviceEQEnabled = (f) => { deviceEQSubs.add(f); return () => deviceEQSubs.delete(f); };
-// { deviceKey: { id: presetId, name: "AirPods" } }
-export const getDeviceEQ = () => safe(async () => {
-    const v = await AsyncStorage.getItem('device_eq');
-    let m = null;
-    if (v) { try { m = JSON.parse(v); } catch { } }
-    if (!m) { const b = await readBackup(); if (b?.device_eq && typeof b.device_eq === 'object') m = b.device_eq; }
-    const out = {};
-    // 'none' is what the engine reports when nothing is connected; it is never a real output, so a
-    // map entry left behind by an old build that could save it is dropped instead of showing as a device.
-    if (m && typeof m === 'object') for (const [k, r] of Object.entries(m)) if (k !== 'none' && r && typeof r.id === 'string' && r.id.length < 80) out[k] = { id: r.id, name: String(r.name || '').slice(0, 80) };
-    // One Bluetooth device used to be saved once per port type (music vs calls), so a car showed up twice. They are now one
-    // entry keyed by the device name; of the old ones the music (A2DP) entry wins.
-    const BT = /^(BluetoothA2DPOutput|BluetoothHFP|BluetoothLE)\|/;
-    const merged = {};
-    const a2dp = {};
-    for (const [k, r] of Object.entries(out)) {
-        if (!BT.test(k) || !r.name) { merged[k] = r; continue; }
-        const nk = `bluetooth|${r.name}`;
-        const isA2 = k.startsWith('BluetoothA2DPOutput|');
-        if (!(nk in merged) || (isA2 && !a2dp[nk])) merged[nk] = r;
-        if (isA2) a2dp[nk] = true;
-    }
-    return merged;
-}, {});
-export const setDeviceEQ = (map) => safe(async () => {
-    await AsyncStorage.setItem('device_eq', JSON.stringify(map || {}));
-    await writeBackup({ device_eq: map || {} });
-}, null);
 // An EQ chosen on purpose for a whole playlist: { "doc:Folder": presetId } (stable path, like song_eq).
 export const getPlaylistEQ = () => safe(async () => {
     const v = await AsyncStorage.getItem('playlist_eq');
@@ -625,8 +588,9 @@ export const getPlayerVizBehind = () => safe(() => AsyncStorage.getItem('player_
 export const setPlayerVizBehind = (v) => safe(() => AsyncStorage.setItem('player_viz_behind', String(v)), null);
 // Disc spinning (idle turning) and disc touch (moving / scratching it with a
 // finger) are separate switches. Both default on.
+// Old "Disc Spins" switch: read once at launch to migrate a stored Off into
+// the RPM row's Off chip. There is no setter any more.
 export const getDjDiscSpin = () => safe(() => AsyncStorage.getItem('dj_disc_spin').then(v => v !== 'false'), true);
-export const setDjDiscSpin = (v) => safe(() => AsyncStorage.setItem('dj_disc_spin', String(v)), null);
 export const getDjDiscTouch = () => safe(() => AsyncStorage.getItem('dj_disc_touch').then(v => v !== 'false'), true);
 export const setDjDiscTouch = (v) => safe(() => AsyncStorage.setItem('dj_disc_touch', String(v)), null);
 export const getDjDisc = () => safe(() => AsyncStorage.getItem('dj_disc').then(v => v === '1'), false);
@@ -653,7 +617,9 @@ export const getAutoShowDisc = () => safe(async () => {
 }, false);
 export const setAutoShowDisc = (v) => safe(() => AsyncStorage.setItem('auto_show_disc', String(v)), null);
 // How fast the DJ disc turns: a real record speed ('33' is 33 1/3 rpm).
-export const DISC_RPMS = { '33': 100 / 3, '45': 45, '78': 78 };
+// '0' is the "Off" chip: no idle turn, but the scratch maths keeps using the
+// 33 1/3 reference (100 / 3), so nothing ever divides or multiplies by zero.
+export const DISC_RPMS = { '0': 100 / 3, '33': 100 / 3, '45': 45, '78': 78 };
 // Vinyl record or CD for the DJ disc.
 export const getDjDiscType = () => safe(() => AsyncStorage.getItem('dj_disc_type').then(v => (v === 'cd' ? 'cd' : 'vinyl')), 'vinyl');
 export const setDjDiscType = (v) => safe(() => AsyncStorage.setItem('dj_disc_type', v === 'cd' ? 'cd' : 'vinyl'), null);
@@ -686,11 +652,6 @@ export const setDetailOutline = (v) => safe(() => AsyncStorage.setItem('detail_o
 // Shadow under the song pills (All Songs, Playlist screen and the queue).
 export const getMiniPlayerShadow = () => safe(() => AsyncStorage.getItem('mini_player_shadow').then(v => v !== 'false'), true);
 export const setMiniPlayerShadow = (v) => safe(() => AsyncStorage.setItem('mini_player_shadow', String(v)), null);
-// Performance mode: one switch for older iPhones (no shadows, lighter lists,
-// fewer background saves, no debug capture). Stored values are never changed
-// by it, so turning it off brings everything back as it was.
-export const getPerformanceMode = () => safe(() => AsyncStorage.getItem('performance_mode').then(v => v === 'true'), false);
-export const setPerformanceMode = (v) => safe(() => AsyncStorage.setItem('performance_mode', String(v)), null);
 // Use the song's own volume tag (ReplayGain) for Match Volume when it has one.
 export const getUseVolumeTags = () => safe(() => AsyncStorage.getItem('use_volume_tags').then(v => v !== 'false'), true);
 export const setUseVolumeTags = (v) => safe(() => AsyncStorage.setItem('use_volume_tags', String(v)), null);
@@ -1764,7 +1725,7 @@ export const exportAllSettings = async () => {
     // them away, and import could never restore them.
     // Added this round: corners (Sharp/Default/Round) — a live appearance
     // setting, so it has to survive export/import like cover_shape does.
-    const keys = ['theme_id', 'base_color_id', 'base_color_id_pre_light', 'shuffle_mode', 'shuffle_on', 'crossfade', 'crossfade_enabled', 'crossfade_duration', 'crossfade_duration_eot', 'crossfade_duration_skip', 'skip_crossfade', 'vol_norm', 'between_track_norm', 'stats_range', 'device_eq_enabled', 'device_eq', 'silence_trim', 'audio_ramp', 'ramp_on_pause', 'custom_eq_presets', 'hidden_eq_presets', 'eq_preset_overrides', 'eq_builtin_preamps', 'eq_preset_order', 'custom_eq', 'song_eq', 'playlist_eq', 'eq_layering', 'preamp_db', 'eq:global', 'spatial_width', 'spatial_balance', 'mono_audio', 'show_premade_settings', 'show_play_count', 'show_song_covers', 'keep_priority_on_switch', 'artist_separator', 'lyrics_mode', 'lyrics_resync_sec', 'lyrics_offset_sec', 'lyrics_gap_sec', 'lyrics_arrows', 'prev_button_mode', 'restart_threshold_sec', 'album_from_folder', 'keep_screen_awake', 'cover_shape', 'corners', 'cover_shadow', 'show_player_cover', 'last_session', 'show_playlist_track_count', 'show_playlist_titles', 'lyrics_scroll_locked', 'artist_display_join', 'dj_disc', 'dj_disc_auto', 'playback_rate', 'player_btn_sleep', 'player_btn_speed', 'player_btn_eq', 'player_btn_queue', 'player_btn_label', 'player_btn_back', 'top_bar_color', 'bottom_bar_color', 'bg_image_enabled', 'playlist_cover_shape', 'playlist_cover_shadow', 'playlist_cards', 'playlist_arrow', 'dj_disc_rpm', 'dj_disc_type', 'dj_disc_assist', 'dj_disc_spin', 'dj_disc_touch', 'auto_show', 'viz_mode', 'player_viz_cover', 'player_viz_behind', 'performance_mode', 'use_volume_tags', 'settings_hidden_groups', 'player_outline', 'detail_outline', 'song_pill_shadow', 'mini_player_shadow', 'restart_threshold_unit', 'restart_threshold_pct', 'settings_mode', 'my_look', ...UI_TOGGLE_NAMES.map(n => `ui_${n}`)];
+    const keys = ['theme_id', 'base_color_id', 'base_color_id_pre_light', 'shuffle_mode', 'shuffle_on', 'crossfade', 'crossfade_enabled', 'crossfade_duration', 'crossfade_duration_eot', 'crossfade_duration_skip', 'skip_crossfade', 'vol_norm', 'between_track_norm', 'stats_range', 'silence_trim', 'audio_ramp', 'ramp_on_pause', 'custom_eq_presets', 'hidden_eq_presets', 'eq_preset_overrides', 'eq_builtin_preamps', 'eq_preset_order', 'custom_eq', 'song_eq', 'playlist_eq', 'eq_layering', 'preamp_db', 'eq:global', 'spatial_width', 'spatial_balance', 'mono_audio', 'show_premade_settings', 'show_play_count', 'show_song_covers', 'keep_priority_on_switch', 'artist_separator', 'lyrics_mode', 'lyrics_resync_sec', 'lyrics_offset_sec', 'lyrics_gap_sec', 'lyrics_arrows', 'prev_button_mode', 'restart_threshold_sec', 'album_from_folder', 'keep_screen_awake', 'status_bar', 'cover_shape', 'corners', 'cover_shadow', 'show_player_cover', 'last_session', 'show_playlist_track_count', 'show_playlist_titles', 'lyrics_scroll_locked', 'artist_display_join', 'dj_disc', 'dj_disc_auto', 'playback_rate', 'player_btn_sleep', 'player_btn_speed', 'player_btn_eq', 'player_btn_queue', 'player_btn_label', 'player_btn_back', 'top_bar_color', 'bottom_bar_color', 'bg_image_enabled', 'playlist_cover_shape', 'playlist_cover_shadow', 'playlist_cards', 'playlist_arrow', 'dj_disc_rpm', 'dj_disc_type', 'dj_disc_assist', 'dj_disc_touch', 'auto_show', 'viz_mode', 'player_viz_cover', 'player_viz_behind', 'use_volume_tags', 'settings_hidden_groups', 'player_outline', 'detail_outline', 'song_pill_shadow', 'mini_player_shadow', 'restart_threshold_unit', 'restart_threshold_pct', 'settings_mode', 'my_look', ...UI_TOGGLE_NAMES.map(n => `ui_${n}`)];
     const pairs = await AsyncStorage.multiGet(keys);
     const obj = {};
     pairs.forEach(([k, v]) => { if (v !== null) obj[k] = v; });
@@ -1838,14 +1799,14 @@ export const importAllSettings = async (jsonString) => {
 
     const ONE_ZERO_KEYS = new Set(['dj_disc', 'dj_disc_auto', 'lyrics_arrows', 'player_btn_sleep', 'player_btn_speed', 'player_btn_eq', 'player_btn_queue', 'player_btn_label', 'player_btn_back', ...UI_TOGGLE_NAMES.map(n => `ui_${n}`)]);
     const BOOL_KEYS = new Set([
-        'crossfade_enabled', 'vol_norm', 'between_track_norm', 'silence_trim', 'device_eq_enabled',
+        'crossfade_enabled', 'vol_norm', 'between_track_norm', 'silence_trim',
         'ramp_on_pause', 'show_play_count', 'show_song_covers',
         'keep_priority_on_switch', 'album_from_folder', 'keep_screen_awake', 'eq_layering',
         'show_player_cover', 'bg_image_enabled', 'player_viz_cover', 'player_viz_behind',
         'show_premade_settings', 'cover_shadow',
         'show_playlist_track_count', 'show_playlist_titles', 'lyrics_scroll_locked',
         'top_bar_color', 'bottom_bar_color', 'playlist_cover_shadow', 'playlist_cards', 'playlist_arrow',
-        'player_outline', 'detail_outline', 'song_pill_shadow', 'mini_player_shadow', 'dj_disc_assist', 'dj_disc_spin', 'dj_disc_touch', 'performance_mode', 'use_volume_tags', 'mono_audio',
+        'player_outline', 'detail_outline', 'song_pill_shadow', 'mini_player_shadow', 'dj_disc_assist', 'dj_disc_touch', 'use_volume_tags', 'mono_audio',
     ]);
     // [min, max] — matches each setting's own slider bounds in
     // SettingsScreen.js (see e.g. the Crossfade Duration / Audio Ramp /
@@ -1920,21 +1881,6 @@ export const importAllSettings = async (jsonString) => {
                 const m = JSON.parse(value); const clean = {};
                 if (m && typeof m === 'object') for (const [k, id] of Object.entries(m)) if (typeof k === 'string' && typeof id === 'string' && id.length < 80) clean[k] = id;
                 toWrite.push([key, JSON.stringify(clean)]);
-            } catch { }
-        } else if (key === 'device_eq') {
-            // { "portType|uid": { id: presetId, name: "AirPods" } } — same shape getDeviceEQ accepts,
-            // so an imported map can never put a non-string preset id (or an unbounded name) into it.
-            try {
-                const m = JSON.parse(value); const clean = {};
-                if (m && typeof m === 'object' && !Array.isArray(m)) {
-                    for (const [k, r] of Object.entries(m)) {
-                        if (typeof k === 'string' && k.length <= 200 && k !== 'none' && r && typeof r === 'object'
-                            && typeof r.id === 'string' && r.id.length < 80) {
-                            clean[k] = { id: r.id, name: String(r.name || '').slice(0, 80) };
-                        }
-                    }
-                }
-                if (Object.keys(clean).length) toWrite.push([key, JSON.stringify({ ...(await getDeviceEQ()), ...clean })]);
             } catch { }
         } else if (key === 'custom_eq') {
             try { const c = sanitizeCustomEQ(JSON.parse(value)); if (c) toWrite.push([key, JSON.stringify(c)]); } catch { }
@@ -2077,6 +2023,8 @@ export const importAllSettings = async (jsonString) => {
             } catch { }
         } else if (key === 'stats_range') {
             if (STATS_RANGES.some(r => r.id === value)) toWrite.push([key, value]);
+        } else if (key === 'status_bar') {
+            if (value === 'show' || value === 'player' || value === 'all') toWrite.push([key, value]);
         } else if (STRING_KEYS.has(key)) {
             if (value.length <= 500) toWrite.push([key, value]);
         }
@@ -2101,7 +2049,7 @@ export const importAllSettings = async (jsonString) => {
     // actually accepted, in the same shape writeBackup stores.
     const BACKUP_MIRRORED = {
         custom_eq_presets: JSON.parse, hidden_eq_presets: JSON.parse, eq_preset_order: JSON.parse,
-        eq_preset_overrides: JSON.parse, custom_eq: JSON.parse, song_eq: JSON.parse, playlist_eq: JSON.parse, device_eq: JSON.parse, playlist_sort_orders: JSON.parse,
+        eq_preset_overrides: JSON.parse, custom_eq: JSON.parse, song_eq: JSON.parse, playlist_eq: JSON.parse, playlist_sort_orders: JSON.parse,
         playlist_order: JSON.parse, settings_hidden_groups: JSON.parse,
         my_look: JSON.parse,
         playlist_view_format: (v) => v,

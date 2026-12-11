@@ -12,9 +12,9 @@ import { usePreferences } from '../context/PreferencesContext';
 // rows/cards/groups a much softer corner. The fallback is always used for any
 // kind a future style does not list.
 export const CORNER_RADII = {
-    sharp: { row: 6, card: 8, button: 6, chip: 4, search: 6, group: 8 },
+    sharp: { row: 6, card: 8, button: 6, chip: 4, search: 6, group: 8, mini: 8, sheet: 12, tile: 8, input: 6, swatch: 8, bar: 4 },
     default: null,
-    round: { row: 28, card: 24, button: 999, chip: 999, search: 999, group: 24 },
+    round: { row: 28, card: 24, button: 999, chip: 999, search: 999, group: 24, mini: 24, sheet: 24, tile: 24, input: 999, swatch: 999, bar: 12 },
 };
 
 export function cornerRadius(style, kind, fallback) {

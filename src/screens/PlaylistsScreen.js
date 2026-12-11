@@ -1,6 +1,6 @@
 import React, { useContext, useState, useEffect, useLayoutEffect, useCallback, useMemo, memo, useRef } from 'react';
 import {
-    View, Text, ScrollView, TouchableOpacity, Pressable, StyleSheet, StatusBar, Image, Alert, Dimensions, Animated, PanResponder, Easing, AppState,
+    View, Text, ScrollView, TouchableOpacity, Pressable, StyleSheet, Image, Alert, Dimensions, Animated, PanResponder, Easing, AppState,
 } from 'react-native';
 import * as ImagePicker from 'expo-image-picker';
 import { pickImage } from '../utils/pickImage';
@@ -159,11 +159,12 @@ const PlaylistRow = memo(function PlaylistRow({ item, index, format, numCols, co
 
     if (format.startsWith('grid')) {
         const size = CELL_SIZES[numCols];
-        const r = squircle(size, shape);
+        const r = corner('tile', squircle(size, shape));
+        const cardR = corner('tile', cardRadius(size, CARD_INSET, shape));
         return (
             <Animated.View style={wrapStyle} onLayout={(e) => onItemLayout(index, e.nativeEvent.layout)}>
                 <Pressable
-                    style={[s.gridItem, { width: size, marginHorizontal: CELL_MARGIN, marginVertical: CELL_MARGIN_V }]}
+                    style={[s.gridItem, { width: size, marginHorizontal: CELL_MARGIN, marginVertical: CELL_MARGIN_V, borderRadius: corner('tile', 14) }]}
                     {...handlers}
                 >
                     {({ pressed }) => (<>
@@ -173,8 +174,8 @@ const PlaylistRow = memo(function PlaylistRow({ item, index, format, numCols, co
                             style={[
                                 s.card,
                                 { top: -CARD_INSET, left: -CARD_INSET, right: -CARD_INSET, bottom: -(CARD_INSET + (hasText ? CARD_BOTTOM_EXTRA : 0)), backgroundColor: base.surface,
-                                  borderTopLeftRadius: cardRadius(size, CARD_INSET, shape), borderTopRightRadius: cardRadius(size, CARD_INSET, shape),
-                                  borderBottomLeftRadius: Math.round(cardRadius(size, CARD_INSET, shape) * 0.75), borderBottomRightRadius: Math.round(cardRadius(size, CARD_INSET, shape) * 0.75) },
+                                  borderTopLeftRadius: cardR, borderTopRightRadius: cardR,
+                                  borderBottomLeftRadius: Math.round(cardR * 0.75), borderBottomRightRadius: Math.round(cardR * 0.75) },
                                 shadowOn && COVER_SHADOW,
                             ]}
                         />
@@ -639,7 +640,6 @@ export default function PlaylistsScreen() {
     return (
         <Animated.View style={{ flex: 1 }}>
         <ScreenBackground style={s.container}>
-            <StatusBar barStyle="light-content" />
             {/* Same top row as All Songs and the Player: title where the back
                 arrow sits, buttons in the exact same top-right spots as EQ
                 and queue (same sizes, same gap, same top padding). */}
@@ -649,18 +649,18 @@ export default function PlaylistsScreen() {
                 {editMode ? <Pressable style={StyleSheet.absoluteFill} onPress={exitEdit} /> : null}
                 <Text style={[s.title, { color: base.text, flex: 1, marginLeft: 16 }]}>Playlists</Text>
                 {editMode ? (
-                    <TouchableOpacity onPress={exitEdit} style={[s.doneBtn, { borderRadius: corner('button', 0) }]} hitSlop={HIT}>
+                    <TouchableOpacity onPress={exitEdit} style={[s.doneBtn, { borderRadius: corner('button', 0) }]} hitSlop={CELL_HIT}>
                         <Text style={[s.doneText, { color: theme.accent }]}>Done</Text>
                     </TouchableOpacity>
                 ) : (
                     <View style={{ flexDirection: 'row', gap: 6 }}>
                         {ui.pl_layout !== false && (
-                            <TouchableOpacity onPress={cycleFormat} style={[s.btn, { borderRadius: corner('button', 0) }]} hitSlop={HIT}>
+                            <TouchableOpacity onPress={cycleFormat} style={[s.btn, { borderRadius: corner('button', 0) }]} hitSlop={CELL_HIT}>
                                 <FormatIcon id={format} color={theme.accent} />
                             </TouchableOpacity>
                         )}
                         {ui.pl_reload !== false && (
-                            <TouchableOpacity onPress={reload} style={[s.btn, { borderRadius: corner('button', 0) }]} hitSlop={HIT}>
+                            <TouchableOpacity onPress={reload} style={[s.btn, { borderRadius: corner('button', 0) }]} hitSlop={CELL_HIT}>
                                 <Text style={[s.btnText, { color: theme.accent }]}>↻</Text>
                             </TouchableOpacity>
                         )}
@@ -760,7 +760,9 @@ export default function PlaylistsScreen() {
     );
 }
 
-const HIT = { top: 14, bottom: 14, left: 14, right: 14 };
+// Top-right buttons sit 6 px apart; side reach is 0 so their touch zones
+// cannot overlap each other, and the bottom stops above the list.
+const CELL_HIT = { top: 6, bottom: 0, left: 0, right: 0 };
 
 const s = StyleSheet.create({
     container: { flex: 1 },

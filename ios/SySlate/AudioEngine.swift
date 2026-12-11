@@ -226,6 +226,13 @@ class AudioEngine: RCTEventEmitter {
     // intervene in an in-progress crossfade. See settleCrossfadeToIncoming.
     private var crossfadeOwnerToken: UInt64 = 0
     private var crossfadeFadeTimer: CrossfadeFadeHandle?
+    // When the running crossfade's fade clock started and how long it is. An
+    // EQ change that lands during (or just after) the fade is morphed over
+    // what is left of it instead of jumping.
+    private var crossfadeStartedAt: Date?
+    private var crossfadeLengthSeconds: Double = 0
+    private var crossfadeEndedAt: Date?
+    private var eqMorphTimer: Timer?
     // The crossfade's volume curve runs on its own high-priority queue, not on the main thread (the main thread is busy
     // with the UI and React Native, and a late step was a small unevenness in the fade).
     private let crossfadeFadeQueue = DispatchQueue(label: "syslate.crossfade.fade", qos: .userInteractive)
@@ -506,6 +513,10 @@ class AudioEngine: RCTEventEmitter {
     override init() {
         super.init()
         beginDeviceOrientationTrackingIfNeeded()
+        // The old per-device "no autoplay on connect" list is gone. Clear it
+        // once so nothing stale is left in UserDefaults.
+        UserDefaults.standard.removeObject(forKey: "blockAutoplayDevices")
+        UserDefaults.standard.removeObject(forKey: "knownOutputDevices")
         activeNode = nodeA
 
         var normalizerDesc = AudioComponentDescription()
@@ -892,12 +903,6 @@ class AudioEngine: RCTEventEmitter {
     // loaded (a skip or the next track). Remember the load this applies to;
     // the next play() then loads the current song again at its position.
     private var staleScheduleToken: UInt64? = nil
-    // When an output device (Bluetooth, car, headphones) last connected. A Play
-    // command arriving right after is the device resuming on its own, not the
-    // user, and is ignored (see handleRemotePlayPause).
-    private var lastDeviceConnectAt: Date? = nil
-    // When a Play right after a device connected was last ignored. A second Play a moment later is the person pressing, not the device, and goes through.
-    private var lastIgnoredRemotePlayAt: Date? = nil
     // The output devices (by id) as of the last look. A device that connected while the app was
     // asleep sends no route-change notification until later (or never), so the app only finds out
     // when something else wakes it, such as the car's automatic Play. Comparing against this
@@ -908,42 +913,6 @@ class AudioEngine: RCTEventEmitter {
         defer { knownOutputUIDs = cur }
         guard let known = knownOutputUIDs else { return false }
         return !cur.subtracting(known).isEmpty
-    }
-
-    // MARK: - Devices that must not start playing on their own
-    // A car (or speaker) that sends Play the moment it connects is told apart from a person
-    // pressing Play on headphones by a per-device switch in Settings, not by guessing from
-    // timing: only a device switched on there has its automatic Play ignored.
-    private let blockedDevicesKey = "blockAutoplayDevices"
-    private let knownDevicesKey = "knownOutputDevices"
-    private func blockedDeviceNames() -> [String] { UserDefaults.standard.stringArray(forKey: blockedDevicesKey) ?? [] }
-    private func currentExternalOutputName() -> String? {
-        AVAudioSession.sharedInstance().currentRoute.outputs
-            .first(where: { $0.portType != .builtInSpeaker && $0.portType != .builtInReceiver })?.portName
-    }
-    private func rememberCurrentDevice() {
-        guard let name = currentExternalOutputName(), !name.isEmpty else { return }
-        var known = UserDefaults.standard.stringArray(forKey: knownDevicesKey) ?? []
-        known.removeAll { $0 == name }
-        known.insert(name, at: 0)
-        UserDefaults.standard.set(Array(known.prefix(12)), forKey: knownDevicesKey)
-    }
-
-    @objc(getAutoplayDevices:rejecter:)
-    func getAutoplayDevices(_ resolve: RCTPromiseResolveBlock, rejecter reject: RCTPromiseRejectBlock) {
-        rememberCurrentDevice()
-        let blocked = blockedDeviceNames()
-        let known = UserDefaults.standard.stringArray(forKey: knownDevicesKey) ?? []
-        resolve(known.map { ["name": $0, "blocked": blocked.contains($0)] as [String: Any] })
-    }
-
-    @objc(setAutoplayBlocked:blocked:resolver:rejecter:)
-    func setAutoplayBlocked(_ name: String, blocked: NSNumber, resolver resolve: RCTPromiseResolveBlock, rejecter reject: RCTPromiseRejectBlock) {
-        var list = blockedDeviceNames()
-        list.removeAll { $0 == name }
-        if blocked.boolValue { list.append(name) }
-        UserDefaults.standard.set(list, forKey: blockedDevicesKey)
-        resolve(nil)
     }
 
     // MARK: - Click guards around route and engine changes
@@ -1149,14 +1118,11 @@ class AudioEngine: RCTEventEmitter {
               let reason = AVAudioSession.RouteChangeReason(rawValue: reasonValue) else { return }
 
         // A new output appeared under any route-change reason (a car often reports something other
-        // than "new device"): it counts as a device connecting, so its automatic Play is ignored.
+        // than "new device"): claim Now Playing again so the lock screen and car follow it.
         if newOutputAppearedSinceLastLook(), reason != .newDeviceAvailable {
-            lastDeviceConnectAt = Date()
-            lastIgnoredRemotePlayAt = nil
             scheduleNowPlayingClaimForNewOutput()
         }
-        rememberCurrentDevice()
-        sendEvent(withName: "OutputRouteChanged", body: outputRouteInfo())   // Device EQs (JS) follow the output
+        sendEvent(withName: "OutputRouteChanged", body: outputRouteInfo())
         markOutputCold()
         coldWakeExtra = true
         markScheduledAudioStale()
@@ -1167,8 +1133,6 @@ class AudioEngine: RCTEventEmitter {
         savePlaybackSnapshot(force: true)
         debugLog("[POP] route change: reason=\(reasonValue) state=\(state) engineRunning=\(engine.isRunning) mixerVol=\(engine.mainMixerNode.outputVolume) route=\(currentOutputsDescription())")
         if reason == .newDeviceAvailable {
-            lastDeviceConnectAt = Date()
-            lastIgnoredRemotePlayAt = nil
             scheduleNowPlayingClaimForNewOutput()
             // The output hardware is switching while sound is playing: keep the
             // mixer quiet through the switch and the engine reconfiguring.
@@ -1385,38 +1349,13 @@ class AudioEngine: RCTEventEmitter {
     // with it until the real state change lands.
     private func handleRemotePlayPause(wantsPlay: Bool) {
         debugLog("[NP] remote \(wantsPlay ? "PLAY" : "PAUSE") command received (engine state=\(state))")
-        // A Bluetooth device / car that connects often sends "play" by itself
-        // if the song was playing when it last disconnected. That used to start
-        // playback silently (no volume). Nothing starts on connect now: a Play
-        // that arrives within a few seconds of a device connecting while paused
-        // is ignored, and the system keeps showing paused. Press Play again.
-        // The window is 8 s for a device switched on in Settings, and a second Play more than 0.7 s after the ignored one is let
-        // through: a person pressing Play on the headphones soon after connecting used to be ignored too.
         // A device that connected while the app was asleep: find out now, and prepare the output
         // for the new route (the song then plays against it instead of progressing silently).
-        // That Play counts as the device's own and is ignored below; pressing Play again plays.
         if wantsPlay, state != .playing, newOutputAppearedSinceLastLook() {
             debugLog("[NP] a new output device appeared while the app was asleep")
             markOutputCold()
             coldWakeExtra = true
             markScheduledAudioStale()
-            lastDeviceConnectAt = Date()
-            lastIgnoredRemotePlayAt = nil
-        }
-        // Only a device switched on in Settings (Connected Devices) has its Play ignored; anything
-        // else, such as headphones, plays at once.
-        rememberCurrentDevice()
-        let blockedNow = currentExternalOutputName().map { blockedDeviceNames().contains($0) } ?? false
-        let secondPress = lastIgnoredRemotePlayAt.map { Date().timeIntervalSince($0) > 0.7 } ?? false
-        if wantsPlay, state != .playing, blockedNow, !secondPress, let at = lastDeviceConnectAt, Date().timeIntervalSince(at) < 8.0 {
-            lastIgnoredRemotePlayAt = Date()
-            debugLog("[NP] ignored remote PLAY right after a device connected (no auto play on connect)")
-            displayedAsPaused = nil
-            displayedAsPausedAt = nil
-            updateNowPlayingInfo()
-            MPNowPlayingInfoCenter.default().playbackState = .paused
-            reassertPausedToSystem()
-            return
         }
         // iOS says paused but the sound is on (it lost track of us after an interruption or
         // another app's audio). Starting a play here restarted the fade-in for nothing and
@@ -1484,8 +1423,8 @@ class AudioEngine: RCTEventEmitter {
     // its unique id), `name` is what the device calls itself.
     private func outputRouteInfo() -> [String: Any] {
         guard let o = AVAudioSession.sharedInstance().currentRoute.outputs.first else { return ["key": "none", "name": "No output", "type": "none"] }
-        // One Bluetooth device shows up as different ports (A2DP for music, HFP for calls) with different uids, which made a
-        // car appear twice in Device EQs. Bluetooth is keyed by its name instead, so it is one device.
+        // One Bluetooth device shows up as different ports (A2DP for music, HFP for calls) with different uids.
+        // Bluetooth is keyed by its name instead, so it is one device.
         let bt = o.portType == .bluetoothA2DP || o.portType == .bluetoothHFP || o.portType == .bluetoothLE
         let key = bt ? "bluetooth|\(o.portName)" : "\(o.portType.rawValue)|\(o.uid)"
         return ["key": key, "name": o.portName, "type": o.portType.rawValue]
@@ -3077,6 +3016,8 @@ class AudioEngine: RCTEventEmitter {
         nodeC.stop()
         killDyingNode()
         isCrossfading = false
+        crossfadeStartedAt = nil
+        crossfadeEndedAt = Date()
     }
 
     // A song that was fading out when another song was tapped keeps fading to silence by itself
@@ -3426,6 +3367,9 @@ class AudioEngine: RCTEventEmitter {
             }
         }
         let duration = fadeLength
+        crossfadeStartedAt = Date()
+        crossfadeLengthSeconds = duration
+        crossfadeEndedAt = nil
         incomingNode.stop()
         // Same lead-in/trailing-cut math loadAndScheduleCurrentTrack uses —
         // see startCrossfade's comment for why this used to always be
@@ -3454,6 +3398,9 @@ class AudioEngine: RCTEventEmitter {
         // audio does. 50ms of slip on a multi-second crossfade is not
         // audible.
         debugLog(String(format: "[XFADE] arm: outgoingTrailingCut=%.2fs", currentTrailingCutSeconds))
+        if currentTailIsNaturalFade {
+            debugLog("[XFADE] outgoing has a natural fade, outgoing level held")
+        }
         debugLog(String(format: "[POP] crossfade arm: duration=%.1fs leadIn=%.2fs incomingVol=%.3f outgoingVol=%.3f mixerVol=%.3f", duration, leadInSeconds, incomingNode.volume, outgoingNode.volume, engine.mainMixerNode.outputVolume))
         // The fade clock starts when the incoming song really starts playing (50 ms after it is scheduled), not when it was
         // scheduled: starting it earlier lowered the old song 50 ms before the new one came in, a small dip every time.
@@ -3519,6 +3466,7 @@ class AudioEngine: RCTEventEmitter {
         // taken from the clock, so a late tick catches up instead of slowing the fade. Equal-power curve: outgoing
         // follows cos(t*pi/2), incoming sin(t*pi/2), so the combined loudness stays constant through the fade.
         // The halfway moment (title/art/lock screen switch) and the handover at the end run on the main thread.
+        let holdOutgoing = currentTailIsNaturalFade
         let fadeSource = DispatchSource.makeTimerSource(flags: .strict, queue: crossfadeFadeQueue)
         handle.attach(fadeSource)
         fadeSource.schedule(deadline: .now() + stepInterval, repeating: stepInterval, leeway: .milliseconds(1))
@@ -3537,7 +3485,10 @@ class AudioEngine: RCTEventEmitter {
             let currentStep = handle.step
             let t = Float(currentStep) / Float(steps)
             let angle = t * .pi / 2
-            outgoingNode.volume = outgoingVolumeStart * cos(angle)
+            // A song whose own ending is already a fade does not get a
+            // second, stacked fade-out: hold its level and let the recording
+            // finish the fade itself.
+            outgoingNode.volume = holdOutgoing ? outgoingVolumeStart : (outgoingVolumeStart * cos(angle))
             incomingNode.volume = self.crossfadeTargetVolume * sin(angle)   // read live: a fade-in asked for mid-crossfade can raise it
             let wantMid = !handle.midpointSent && currentStep >= steps / 2
             if wantMid { handle.midpointSent = true }
@@ -3571,11 +3522,21 @@ class AudioEngine: RCTEventEmitter {
                     guard let self = self, token == self.playbackToken, !handle.isCancelled else { return }
                     handle.cancel()
                     self.crossfadeFadeTimer = nil
+                // Read the OUTGOING node directly: after the midpoint
+                // announcement currentPositionSeconds() already describes
+                // the incoming song.
+                var outgoingPos = self.segmentStartOffsetSeconds
+                if let pt = self.safePlayerTime(outgoingNode), pt.sampleRate > 0 {
+                    outgoingPos = self.segmentStartOffsetSeconds + Double(pt.sampleTime) / pt.sampleRate
+                }
+                let audibleEnd = max(0, self.currentDurationSeconds() - self.currentTrailingCutSeconds)
                 outgoingNode.stop()
                 outgoingNode.volume = 0
 
                 self.activeNode = incomingNode
                 self.isCrossfading = false
+                self.crossfadeEndedAt = Date()
+                self.crossfadeStartedAt = nil
                 self.currentFile = file
                 self.activeNodeTrack = track
                 self.currentFileSampleRate = sampleRate
@@ -3607,6 +3568,7 @@ class AudioEngine: RCTEventEmitter {
                 }
                 self.lastLivePositionSeconds = incomingNow
                 self.lastLivePositionAt = Date()
+                self.debugLog(String(format: "[XFADE] done: outgoing pos=%.2f audibleEnd=%.2f (diff %.2f), incoming pos=%.2f", outgoingPos, audibleEnd, audibleEnd - outgoingPos, incomingNow))
                 self.crossfadeIncomingFile = nil
                 self.crossfadeIncomingTrack = nil
                 self.crossfadeIncomingIndex = nil
@@ -4094,6 +4056,8 @@ class AudioEngine: RCTEventEmitter {
             // whatever just interrupted it (pause or seek).
             playbackToken &+= 1
             isCrossfading = false
+            crossfadeStartedAt = nil
+            crossfadeEndedAt = Date()
             crossfadeIncomingNode = nil
             crossfadeAnnouncedIncoming = false
             // The incoming song was still being opened, so nothing has changed audibly: the song on the
@@ -4111,6 +4075,8 @@ class AudioEngine: RCTEventEmitter {
 
         activeNode = incomingNode
         isCrossfading = false
+        crossfadeStartedAt = nil
+        crossfadeEndedAt = Date()
         // runCrossfade starts the incoming node on a 50ms delay (its own
         // comment explains why), and that closure bails the moment
         // isCrossfading is false, which is exactly the state this just
@@ -4779,7 +4745,10 @@ class AudioEngine: RCTEventEmitter {
                 g += (gTgt - g) * gr
                 // Held still = true silence (not the one sample the disc
                 // is parked on, which sounds like a DC click when it starts or stops).
-                let mt: Float = abs(cur) > 0.02 ? 1 : 0
+                // During a release/edge ease the speed legitimately crosses
+                // zero (backward -> forward); that must not be treated as
+                // "held", or the disc dips to silence and clicks back in.
+                let mt: Float = core.keepMotion ? 1 : (abs(cur) > 0.02 ? 1 : 0)
                 mg += (mt - mg) * 0.003
                 var spd = cur
                 let absNow = ws + pos / fr
@@ -4982,6 +4951,7 @@ class AudioEngine: RCTEventEmitter {
                     // the same spot, always add up to one level.
                     core.gainRate = 0.0018
                     core.motion = carrying ? 1 : 0
+                    core.keepMotion = false
                     self.scratchForcePlay = false
                     core.level = self.volume * self.currentGainCorrection
                     self.scratchWindowStartSeconds = windowStart
@@ -5117,6 +5087,13 @@ class AudioEngine: RCTEventEmitter {
         scratchCore.target = max(-4, min(4, rate.floatValue))
     }
 
+    // JS says an ease (release/edge) is running: keep the motion gate open
+    // even when the smoothed speed passes through zero.
+    @objc(scratchPassThrough:)
+    func scratchPassThrough(_ on: NSNumber) {
+        scratchCore.keepMotion = on.boolValue
+    }
+
     // JS says the scratch that began while paused should play on when it ends.
     @objc(scratchResumePlay)
     func scratchResumePlay() {
@@ -5131,7 +5108,10 @@ class AudioEngine: RCTEventEmitter {
     @objc(scratchEnd:rejecter:)
     func scratchEnd(_ resolve: @escaping RCTPromiseResolveBlock, rejecter reject: @escaping RCTPromiseRejectBlock) {
         DispatchQueue.main.async { [weak self] in
-            guard let self = self, self.scratchActive else { resolve(nil); return }
+            guard let self = self, self.scratchActive else {
+                self?.scratchCore.keepMotion = false
+                resolve(nil); return
+            }
             let core = self.scratchCore
             let carryOn = self.scratchWasPlaying || self.scratchForcePlay
             self.scratchForcePlay = false
@@ -5153,6 +5133,9 @@ class AudioEngine: RCTEventEmitter {
                     let finalSec = max(0, core.windowStart + core.pos / fileRate)
                     self.scratchActive = false
                     self.stopScratchRefillTimer()
+                    // The disc is no longer being held/eased: let the normal
+                    // "held still = silence" gate work again.
+                    core.keepMotion = false
                     // During the overlap both copies must run at the same
                     // rate. At 1x the player is raw (bypass on); at any other
                     // speed its stretch stays ON, so the player plays at
@@ -5161,7 +5144,12 @@ class AudioEngine: RCTEventEmitter {
                     // once the disc is silent.
                     self.timePitchNode.bypass = abs(self.playbackRate - 1) < 0.001
                     self.activeNode.volume = 0
-                    let lead = self.scratchHandoverLead
+                    // A release that is still moving backward must hand the
+                    // player over BEHIND the disc, not ahead: over the overlap
+                    // the disc keeps moving back while the player moves
+                    // forward, so the same positive lead would double the gap.
+                    let dir: Double = core.cur < -0.02 ? -1 : 1
+                    let lead = self.scratchHandoverLead * dir
                     // Already silent from the line above, so this seek's own
                     // click-free dip is skipped and cannot fight tickSwap.
                     self.seekWithinCurrentTrack(startAtSeconds: finalSec + lead, autoPlay: true)
@@ -5231,9 +5219,13 @@ class AudioEngine: RCTEventEmitter {
                                 var applied: Double = 0
                                 if abs(off) < 0.4, abs(off) > 0.005 {
                                     applied = max(-0.03, min(0.03, 0.6 * off))
-                                    self.scratchHandoverLead = max(0, min(0.3, self.scratchHandoverLead + applied))
+                                    // `lead` is signed by the disc's direction
+                                    // at the hand-over; the stored value is a
+                                    // forward-direction magnitude, so flip the
+                                    // correction when the hand-over was backward.
+                                    self.scratchHandoverLead = max(0, min(0.3, self.scratchHandoverLead + applied * dir))
                                 }
-                                self.debugLog(String(format: "[SCRATCH] handover: player was %.0f ms behind the disc, lead %.0f ms -> %.0f ms (+%.0f ms), swap began %.0f ms after the release", off * 1000, lead * 1000, self.scratchHandoverLead * 1000, applied * 1000, swapT0!.timeIntervalSince(waitT0) * 1000))
+                                self.debugLog(String(format: "[SCRATCH] handover: player was %.0f ms behind the disc, lead %.0f ms -> %.0f ms (+%.0f ms, dir %+.0f), swap began %.0f ms after the release", off * 1000, lead * 1000, self.scratchHandoverLead * dir * 1000, applied * 1000, dir, swapT0!.timeIntervalSince(waitT0) * 1000))
                             }
                         }
                         let done = el >= stepSec * Double(steps)
@@ -5279,6 +5271,7 @@ class AudioEngine: RCTEventEmitter {
                     guard let self = self, self.scratchActive else { resolve(nil); return }
                     self.scratchActive = false
                     self.stopScratchRefillTimer()
+                    core.keepMotion = false
                     self.timePitchNode.bypass = abs(self.playbackRate - 1) < 0.001
                     self.seekWithinCurrentTrack(startAtSeconds: finalSec, autoPlay: false)
                     // Paused: the bar and the lock screen read the spot the disc left it at (not the one from before).
@@ -6100,7 +6093,7 @@ class AudioEngine: RCTEventEmitter {
     // (32Hz..16kHz). A "flat" preset is just all zeros — no special-casing
     // needed, the EQ node stays attached and active either way, it's just
     // a no-op at that point.
-    private func applyEQBandValues(_ bands: [NSNumber]) {
+    private func applyEQBandShape() {
         // Every call puts each band back on its fixed frequency, width and filter type before setting the gain.
         // This used to happen only when the custom EQ had been used, tracked by a flag; if that flag was ever
         // out of step (an engine rebuild, a route change) a normal preset could be left on the custom EQ's
@@ -6113,14 +6106,79 @@ class AudioEngine: RCTEventEmitter {
             eqNode.bands[i].bandwidth = 1.0
             eqNode.bands[i].bypass = false
         }
+    }
+
+    private func applyEQBandValues(_ bands: [NSNumber]) {
+        applyEQBandShape()
         for (i, gain) in bands.enumerated() where i < eqNode.bands.count {
             eqNode.bands[i].gain = gain.floatValue
         }
     }
 
+    // --- EQ changes that land in the middle of a crossfade -----------------
+    // During the overlap both songs are audible, so swapping every band at
+    // once is heard as a step. Frequencies, bandwidths and filter types still
+    // apply at once (a different band layout has to be in place before the
+    // gain curve means anything), but the gains and global gain are morphed
+    // over what is left of the fade. A second change reads the gains that are
+    // on the node at that moment, so it ramps from there instead of jumping
+    // back to the original preset.
+    private func eqChangeIsInsideCrossfade() -> Bool {
+        if isCrossfading { return true }
+        if let ended = crossfadeEndedAt, Date().timeIntervalSince(ended) < 0.3 { return true }
+        return false
+    }
+
+    private func eqMorphRemainingSeconds() -> Double {
+        if isCrossfading, let started = crossfadeStartedAt {
+            return max(0, started.addingTimeInterval(crossfadeLengthSeconds).timeIntervalSinceNow)
+        }
+        if let ended = crossfadeEndedAt {
+            return max(0, 0.3 - Date().timeIntervalSince(ended))
+        }
+        return 0
+    }
+
+    private func startEQGainMorph(targetGains: [Float], targetGlobal: Float, applyShape: (() -> Void)? = nil) {
+        eqMorphTimer?.invalidate()
+        eqMorphTimer = nil
+        applyShape?()
+        let count = min(eqNode.bands.count, targetGains.count)
+        guard count > 0 else { return }
+        let startGains = (0..<count).map { eqNode.bands[$0].gain }
+        let startGlobal = eqNode.globalGain
+        let remaining = eqMorphRemainingSeconds()
+        // At least half a second so a change near the very end is still
+        // heard as a smooth move, never longer than the crossfade itself.
+        let duration = min(max(0.5, crossfadeLengthSeconds), max(0.5, remaining))
+        let began = Date()
+        let timer = Timer(timeInterval: 1.0 / 60.0, repeats: true) { [weak self] t in
+            guard let self = self else { t.invalidate(); return }
+            let p = min(1.0, max(0.0, Date().timeIntervalSince(began) / duration))
+            let f = Float(p)
+            for i in 0..<count {
+                self.eqNode.bands[i].gain = startGains[i] + (targetGains[i] - startGains[i]) * f
+            }
+            self.eqNode.globalGain = startGlobal + (targetGlobal - startGlobal) * f
+            if p >= 1.0 {
+                t.invalidate()
+                if self.eqMorphTimer === t { self.eqMorphTimer = nil }
+            }
+        }
+        eqMorphTimer = timer
+        RunLoop.main.add(timer, forMode: .common)
+        debugLog(String(format: "[XFADE] EQ morphed over %.2fs (crossfade %.2fs)", duration, crossfadeLengthSeconds))
+    }
+
     @objc(setEQBands:resolver:rejecter:)
     func setEQBands(_ bands: [NSNumber], resolver resolve: RCTPromiseResolveBlock, rejecter reject: RCTPromiseRejectBlock) {
-        applyEQBandValues(bands)
+        if eqChangeIsInsideCrossfade() {
+            startEQGainMorph(targetGains: bands.map { $0.floatValue },
+                             targetGlobal: eqNode.globalGain,
+                             applyShape: { [weak self] in guard let self = self else { return }; self.applyEQBandShape() })
+        } else {
+            applyEQBandValues(bands)
+        }
         scheduleLoudnessRefresh()
         resolve(nil)
     }
@@ -6132,9 +6190,15 @@ class AudioEngine: RCTEventEmitter {
     @objc(setEQBandsWithPreAmp:preAmp:resolver:rejecter:)
     func setEQBandsWithPreAmp(_ bands: [NSNumber], preAmp: NSNumber, resolver resolve: RCTPromiseResolveBlock, rejecter reject: RCTPromiseRejectBlock) {
         let newGain = min(12, max(-12, preAmp.floatValue))
-        if newGain < eqNode.globalGain { eqNode.globalGain = newGain }   // going quieter: lower the pre-amp first
-        applyEQBandValues(bands)
-        eqNode.globalGain = newGain
+        if eqChangeIsInsideCrossfade() {
+            startEQGainMorph(targetGains: bands.map { $0.floatValue },
+                             targetGlobal: newGain,
+                             applyShape: { [weak self] in guard let self = self else { return }; self.applyEQBandShape() })
+        } else {
+            if newGain < eqNode.globalGain { eqNode.globalGain = newGain }   // going quieter: lower the pre-amp first
+            applyEQBandValues(bands)
+            eqNode.globalGain = newGain
+        }
         applyLoudnessForEQNow()
         resolve(nil)
     }
@@ -6142,22 +6206,34 @@ class AudioEngine: RCTEventEmitter {
     // Custom (parametric) EQ: every band gets its own frequency (Hz), gain (dB), bandwidth (octaves,
     // JS converts Q to this) and filter type (0 = peak, 1 = low shelf, 2 = high shelf).
     private var eqCustomActive = false
-    private func applyEQParametricValues(_ freqs: [NSNumber], gains: [NSNumber], bandwidths: [NSNumber], types: [NSNumber]) {
+    private func applyEQParametricShape(_ freqs: [NSNumber], bandwidths: [NSNumber], types: [NSNumber]) {
         eqCustomActive = true
-        for i in 0..<eqNode.bands.count where i < freqs.count && i < gains.count && i < bandwidths.count {
+        for i in 0..<eqNode.bands.count where i < freqs.count && i < bandwidths.count {
             let band = eqNode.bands[i]
             let t = i < types.count ? types[i].intValue : 0
             band.filterType = t == 1 ? .lowShelf : (t == 2 ? .highShelf : .parametric)
             band.frequency = min(20000, max(20, freqs[i].floatValue))
             band.bandwidth = min(5, max(0.05, bandwidths[i].floatValue))
-            band.gain = min(24, max(-24, gains[i].floatValue))
             band.bypass = false
+        }
+    }
+
+    private func applyEQParametricValues(_ freqs: [NSNumber], gains: [NSNumber], bandwidths: [NSNumber], types: [NSNumber]) {
+        applyEQParametricShape(freqs, bandwidths: bandwidths, types: types)
+        for i in 0..<eqNode.bands.count where i < gains.count {
+            eqNode.bands[i].gain = min(24, max(-24, gains[i].floatValue))
         }
     }
 
     @objc(setEQParametric:gains:bandwidths:types:resolver:rejecter:)
     func setEQParametric(_ freqs: [NSNumber], gains: [NSNumber], bandwidths: [NSNumber], types: [NSNumber], resolver resolve: RCTPromiseResolveBlock, rejecter reject: RCTPromiseRejectBlock) {
-        applyEQParametricValues(freqs, gains: gains, bandwidths: bandwidths, types: types)
+        if eqChangeIsInsideCrossfade() {
+            startEQGainMorph(targetGains: gains.map { min(24, max(-24, $0.floatValue)) },
+                             targetGlobal: eqNode.globalGain,
+                             applyShape: { [weak self] in guard let self = self else { return }; self.applyEQParametricShape(freqs, bandwidths: bandwidths, types: types) })
+        } else {
+            applyEQParametricValues(freqs, gains: gains, bandwidths: bandwidths, types: types)
+        }
         scheduleLoudnessRefresh()
         resolve(nil)
     }
@@ -6165,9 +6241,15 @@ class AudioEngine: RCTEventEmitter {
     @objc(setEQParametricWithPreAmp:gains:bandwidths:types:preAmp:resolver:rejecter:)
     func setEQParametricWithPreAmp(_ freqs: [NSNumber], gains: [NSNumber], bandwidths: [NSNumber], types: [NSNumber], preAmp: NSNumber, resolver resolve: RCTPromiseResolveBlock, rejecter reject: RCTPromiseRejectBlock) {
         let newGain = min(12, max(-12, preAmp.floatValue))
-        if newGain < eqNode.globalGain { eqNode.globalGain = newGain }
-        applyEQParametricValues(freqs, gains: gains, bandwidths: bandwidths, types: types)
-        eqNode.globalGain = newGain
+        if eqChangeIsInsideCrossfade() {
+            startEQGainMorph(targetGains: gains.map { min(24, max(-24, $0.floatValue)) },
+                             targetGlobal: newGain,
+                             applyShape: { [weak self] in guard let self = self else { return }; self.applyEQParametricShape(freqs, bandwidths: bandwidths, types: types) })
+        } else {
+            if newGain < eqNode.globalGain { eqNode.globalGain = newGain }
+            applyEQParametricValues(freqs, gains: gains, bandwidths: bandwidths, types: types)
+            eqNode.globalGain = newGain
+        }
         applyLoudnessForEQNow()
         resolve(nil)
     }
@@ -6183,7 +6265,12 @@ class AudioEngine: RCTEventEmitter {
     // trying to guard against every possible band+preamp combination.
     @objc(setPreAmp:resolver:rejecter:)
     func setPreAmp(_ db: NSNumber, resolver resolve: RCTPromiseResolveBlock, rejecter reject: RCTPromiseRejectBlock) {
-        eqNode.globalGain = min(12, max(-12, db.floatValue))
+        let target = min(12, max(-12, db.floatValue))
+        if eqChangeIsInsideCrossfade() {
+            startEQGainMorph(targetGains: eqNode.bands.map { $0.gain }, targetGlobal: target)
+        } else {
+            eqNode.globalGain = target
+        }
         scheduleLoudnessRefresh()
         resolve(nil)
     }
@@ -6673,6 +6760,10 @@ final class ScratchCore {
     var gainTarget: Float = 0
     var gainRate: Float = 0.0035
     var motion: Float = 0
+    // Set while a release/edge ease is running: the speed may cross zero on
+    // its way from backward to forward, and that is not "held still", so the
+    // silence gate must stay open through it (no stall/click).
+    var keepMotion = false
     var level: Float = 1
     // Absolute song time (seconds) of the first frame in `left`/`right`.
     var windowStart: Double = 0

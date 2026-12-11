@@ -4,6 +4,7 @@ import PureSlider from './PureSlider';
 import { usePlayback } from '../context/PlaybackContext';
 import { useTheme } from '../context/ThemeContext';
 import BottomSheet from './BottomSheet';
+import { useCorners } from '../utils/corners';
 
 const DURATIONS = [15, 30, 45, 60, 90];
 
@@ -23,6 +24,7 @@ function formatRemaining(ms) {
 
 export default function SleepTimerSheet({ visible, onClose }) {
     const { theme, base } = useTheme();
+    const corner = useCorners();
     const { sleepTimerEndAt, sleepAtTrackEnd, setSleepTimer, setSleepTimerAtTrackEnd, cancelSleepTimer } = usePlayback();
     const [now, setNow] = useState(Date.now());
     const [customOpen, setCustomOpen] = useState(false);
@@ -47,7 +49,7 @@ export default function SleepTimerSheet({ visible, onClose }) {
     return (
         <BottomSheet visible={visible} onClose={onClose} expandable header={<Text style={[s.sheetTitle, { color: base.text }]}>Sleep Timer</Text>}
             footer={customOpen ? (
-                <TouchableOpacity style={[s.startBtn, { backgroundColor: theme.accent }]} onPress={() => { setSleepTimer(customMin); onClose(); }}>
+                <TouchableOpacity style={[s.startBtn, { backgroundColor: theme.accent, borderRadius: corner('button', 12) }]} onPress={() => { setSleepTimer(customMin); onClose(); }}>
                     <Text style={[s.startText, { color: theme.onAccent }]}>Start</Text>
                 </TouchableOpacity>
             ) : null}>
