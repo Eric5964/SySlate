@@ -56,8 +56,8 @@ export default function PlaybackSpeedSheet({ visible, onClose }) {
                             <TouchableOpacity key={p} activeOpacity={0.7}
                                 style={[s.chip, { borderColor: on ? theme.accent : base.border, backgroundColor: on ? tint(theme.accent, 'transparent') : 'transparent', borderRadius: cardR }]}
                                 onPress={() => { setPlaybackRate(p); onClose(); }}>
-                                <Text style={[s.chipNum, { color: on ? theme.accent : base.text }]}>{formatSpeed(p)}</Text>
-                                {p === 1 ? <Text style={[s.chipUnit, { color: on ? theme.accent : base.textDim }]}>normal</Text> : null}
+                                <Text maxFontSizeMultiplier={1.15} style={[s.chipNum, { color: on ? theme.accent : base.text }]}>{formatSpeed(p)}</Text>
+                                {p === 1 ? <Text maxFontSizeMultiplier={1.15} style={[s.chipUnit, { color: on ? theme.accent : base.textDim }]}>normal</Text> : null}
                             </TouchableOpacity>
                         );
                     })}
@@ -68,7 +68,7 @@ export default function PlaybackSpeedSheet({ visible, onClose }) {
                     <Text style={[s.customTitle, { color: customOpen || !isPreset ? theme.accent : base.text }]}>
                         {!isPreset ? `Custom (${formatSpeed(playbackRate)})` : 'Custom speed'}
                     </Text>
-                    <Text style={[s.chipUnit, { color: base.textDim }]}>{MIN_SPEED}× to {MAX_SPEED}×</Text>
+                    <Text maxFontSizeMultiplier={1.15} style={[s.chipUnit, { color: base.textDim }]}>{MIN_SPEED}× to {MAX_SPEED}×</Text>
                 </TouchableOpacity>
                 {customOpen && (
                     <View style={[s.customBox, { borderColor: base.border, borderRadius: cardR }]}>

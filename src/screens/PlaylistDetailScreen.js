@@ -362,7 +362,7 @@ export default function PlaylistDetailScreen() {
                         <View collapsable={false} style={s.coverWrap}>
                             {/* Card-style outline, same look as the cards on the Playlists screen. */}
                             {detailOutline && (
-                                <View pointerEvents="none" style={[{ position: 'absolute', width: 186, height: 186, top: COVER_TOP_PAD - 3, borderRadius: corner('tile', cardRadius(180, 3, coverShape)), backgroundColor: base.surface }, playlistCoverShadow && COVER_SHADOW]} />
+                                <View pointerEvents="none" style={[{ position: 'absolute', width: 186, height: 186, top: COVER_TOP_PAD - 3, borderRadius: (() => { const cr = corner('tile', squircle(180, coverShape)); return cr > 0 ? cr + 3 : 0; })(), backgroundColor: base.surface }, playlistCoverShadow && COVER_SHADOW]} />
                             )}
                             <TouchableOpacity
                                 style={[s.cover, { backgroundColor: bg, overflow: 'hidden', borderRadius: corner('tile', squircle(180, coverShape)) }]}

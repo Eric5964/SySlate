@@ -261,7 +261,7 @@ export default function PlayerScreen() {
     // Player tends to stay mounted for the whole session, this is likely
     // why play count looked "off" here even after confirming the actual
     // preference was on.
-    const { playerVizCover, playerVizBehind, showPlayCount, artistSeparator, lyricsResyncSec, lyricsScrollSpeed, lyricsOffsetSec, lyricsGapSec, lyricsArrows, coverShape, showPlayerCover, coverShadow, lyricsScrollLocked, artistDisplayJoin, lyricsMode, djDisc, djDiscType, djDiscAssist, discSpinOn, djDiscTouch, autoShowLyrics, autoShowDisc, discRpmValue, playerOutline, playerBtns, crossfadeEnabled, crossfadeDuration, crossfadeDurationEndOfTrack, playerRotation, statusBar } = usePreferences();
+    const { playerVizCover, playerVizBehind, showPlayCount, artistSeparator, lyricsResyncSec, lyricsOffsetSec, lyricsGapSec, lyricsArrows, coverShape, showPlayerCover, coverShadow, lyricsScrollLocked, artistDisplayJoin, lyricsMode, djDisc, djDiscType, djDiscAssist, discSpinOn, djDiscTouch, autoShowLyrics, autoShowDisc, discRpmValue, playerOutline, playerBtns, crossfadeEnabled, crossfadeDuration, crossfadeDurationEndOfTrack, playerRotation, statusBar } = usePreferences();
 
     // The app never rotates. When the phone is physically sideways and the
     // Player's rotation setting is Auto, the Player draws its content rotated
@@ -1612,7 +1612,7 @@ export default function PlayerScreen() {
     // scrollTo: that one takes about half a second and restarts with a fresh ease-in on every call, which for fast
     // lyrics (a line every few hundred ms) made the list lag behind the lit line and move in jerks. A new target
     // here starts from where the list is right now and never has an ease-in, so quick changes blend together.
-    const lyricsTweenRef = useRef({ raf: null, pos: 0 });
+    const lyricsTweenRef = useRef({ raf: null, pos: 0, at: 0 });   // at: when JS last moved the list (scroll events arrive a frame or two late, and an echo of our own move must not overwrite pos)
     const cancelLyricsTween = () => {
         const tw = lyricsTweenRef.current;
         if (tw.raf != null) { cancelAnimationFrame(tw.raf); tw.raf = null; }
@@ -1626,17 +1626,16 @@ export default function PlayerScreen() {
         const from = tw.pos;
         const dist = target - from;
         if (!animated || Math.abs(dist) < 0.5 || Math.abs(dist) > COVER * 1.6) {
-            tw.pos = target;
+            tw.pos = target; tw.at = Date.now();
             lyricsScrollRef.current?.scrollTo({ y: target, animated: false });
             return;
         }
         const t0 = Date.now();
-        const speed = lyricsScrollSpeed === 0 ? 0.6 : lyricsScrollSpeed === 2 ? 1.6 : 1;   // Fast / Normal / Smooth
-        const dur = Math.min(260, Math.max(140, Math.abs(dist) * 2.2)) * speed;
+        const dur = Math.min(260, Math.max(140, Math.abs(dist) * 2.2));
         const step = () => {
             const k = Math.min(1, (Date.now() - t0) / dur);
             const e = 1 - Math.pow(1 - k, 3);
-            tw.pos = from + dist * e;
+            tw.pos = from + dist * e; tw.at = Date.now();
             lyricsScrollRef.current?.scrollTo({ y: tw.pos, animated: false });
             tw.raf = k < 1 ? requestAnimationFrame(step) : null;
         };
@@ -1670,10 +1669,21 @@ export default function PlayerScreen() {
     // to scroll, which a first line does not do (it sits where the list already is): "lyrics don't
     // show up until the second line", sometimes for 30 s. The value is now put back to 0 together
     // with the list whenever the set of lines changes.
-    useEffect(() => {
+    // A layout effect, so the hide below lands before the new lines are first painted: as a normal effect the new song's
+    // rows were drawn for one frame at the old song's scroll offset before lyricsShown went to 0.
+    useLayoutEffect(() => {
         lyricsScrollY.setValue(0);
         lyricsOffsetRef.current = 0;
         scrollLyrics(0, false);
+        if (showingLyrics && lyricsPlacedRef.current) {
+            // Back to "not placed yet" together with the hide, or a new set of lines for the same song (lines read late,
+            // a Blank Line Gap change) would stay hidden: nothing else would put the flag back.
+            if (lyricsShownAnimRef.current) { lyricsShownAnimRef.current.stop(); lyricsShownAnimRef.current = null; }
+            lyricsShown.setValue(0);
+            lyricsPlacedRef.current = false;
+            lyricsWaitSince.current = Date.now();
+            setLyricsPlaced(false);
+        }
     }, [lyricsSetKey]);
     // Bumped every time a row's real Y position lands via onLayout — the
     // scroll-to-line effect below depends on this so it re-runs once the
@@ -1789,11 +1799,32 @@ export default function PlayerScreen() {
             if (waited > 700) console.log(`[LYRICS] put on its line after ${waited} ms`);
         }
     };
-    useEffect(() => { lyricsShown.setValue(lyricsPlaced || !showingLyrics ? 1 : 0); }, [lyricsPlaced, showingLyrics, lyricsShown]);
+    // Hidden at once while a song's lyrics are being put on their line (the old text must never show on the new
+    // song), then faded in as soon as they are ready: no pop, and the wait itself is short (see markLyricsPlaced).
+    const lyricsShownAnimRef = useRef(null);
+    useEffect(() => {
+        if (lyricsShownAnimRef.current) { lyricsShownAnimRef.current.stop(); lyricsShownAnimRef.current = null; }
+        // Closing: 1 again so the lyrics fade out with their layer, but only if they were showing (this runs before the
+        // reset effect below, so the ref still holds the state they were left in). Closed before they were placed, the
+        // layer was still near 0 and setting 1 here made it pop up to whatever it had reached.
+        if (!showingLyrics) { if (lyricsPlacedRef.current) lyricsShown.setValue(1); return; }
+        if (!lyricsPlaced) { lyricsShown.setValue(0); return; }
+        const anim = Animated.timing(lyricsShown, { toValue: 1, duration: 300, easing: Easing.out(Easing.cubic), useNativeDriver: true });
+        lyricsShownAnimRef.current = anim;
+        anim.start(() => { if (lyricsShownAnimRef.current === anim) lyricsShownAnimRef.current = null; });
+    }, [lyricsPlaced, showingLyrics, lyricsShown]);
     useEffect(() => {
         if (!showingLyrics || lyricsPlaced) return undefined;
-        const id = setTimeout(() => { console.log('[LYRICS] shown without a measured position (timeout)'); markLyricsPlaced(); }, 250);
-        return () => clearTimeout(id);
+        // Shown after 250 ms even without a position, but not while NO row has been measured yet (the list would then be
+        // drawn at the top and jump): that gets up to 700 ms in total, and rows that are measured end the wait on their own.
+        let id = null;
+        const check = () => {
+            if (lyricsRowYRef.current.size === 0 && lyricsData?.length && Date.now() - lyricsWaitSince.current < 700) { id = setTimeout(check, 100); return; }
+            console.log('[LYRICS] shown without a measured position (timeout)');
+            markLyricsPlaced();
+        };
+        id = setTimeout(check, 250);
+        return () => { if (id) clearTimeout(id); };
     }, [showingLyrics, lyricsPlaced]);
     useEffect(() => {
         if (!showingLyrics) {
@@ -2465,7 +2496,7 @@ export default function PlayerScreen() {
                                         [{ nativeEvent: { contentOffset: { y: lyricsScrollY } } }],
                                         {
                                             useNativeDriver: true,
-                                            listener: (e) => { lyricsOffsetRef.current = e.nativeEvent.contentOffset.y; if (lyricsTweenRef.current.raf == null) lyricsTweenRef.current.pos = e.nativeEvent.contentOffset.y; },
+                                            listener: (e) => { lyricsOffsetRef.current = e.nativeEvent.contentOffset.y; const tw = lyricsTweenRef.current; if (tw.raf == null && Date.now() - tw.at > 150) tw.pos = e.nativeEvent.contentOffset.y; },
                                         }
                                     )}
                                     scrollEventThrottle={16}
@@ -2512,6 +2543,7 @@ export default function PlayerScreen() {
                                         return (
                                             <Text
                                                 key={i}
+                                                allowFontScaling={false}
                                                 onLayout={onRowLayout}
                                                 style={[s.lyricLine, shadow, { color: textColor }, i === activeLine && s.lyricLineActive]}
                                             >
@@ -2530,7 +2562,9 @@ export default function PlayerScreen() {
                             <Animated.View pointerEvents="none" style={{ position: 'absolute', top: 0, height: COVER, left: -28, right: -28, opacity: lyricsOpacity }}>
                                 {(() => {
                                     const color = (activeLine >= 0 && lyricsData[activeLine]?.text) ? lyricActiveColor : lyricIdleColor;
-                                    const top = (COVER) * 0.5 - 57 / 2 + 4;   // the triangle glyph sits above the middle of its line box
+                                    // Measured on a screenshot: with +4 the triangle's middle sat about 3 pt below the middle of the lit line (between the
+                                    // middle of the lowercase letters and the middle of the capitals). +1 puts it on it.
+                                    const top = (COVER) * 0.5 - 57 / 2 + 1;
                                     // The arrow layer is inset 28 pt beyond the
                                     // lyrics box, so in a rotated frame its own left
                                     // edge is 28 pt before the box (which starts at
@@ -2539,8 +2573,8 @@ export default function PlayerScreen() {
                                     const leftInset = frameRotated ? 30 : 2;
                                     return (
                                         <>
-                                            <Text style={[s.lyricArrow, { left: leftInset, top, color }]}>{'\u25B8'}</Text>
-                                            <Text style={[s.lyricArrow, { right: frameRotated ? 30 : 2, top, color }]}>{'\u25C2'}</Text>
+                                            <Text allowFontScaling={false} style={[s.lyricArrow, { left: leftInset, top, color }]}>{'\u25B8'}</Text>
+                                            <Text allowFontScaling={false} style={[s.lyricArrow, { right: frameRotated ? 30 : 2, top, color }]}>{'\u25C2'}</Text>
                                         </>
                                     );
                                 })()}

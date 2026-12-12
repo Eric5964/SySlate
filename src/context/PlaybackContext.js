@@ -120,6 +120,12 @@ export async function applyEQPreset(id) {
 }
 const stampQids = (tracks) => tracks.map(stampQid);
 
+// 0 = no crossfade running, 1 = first half, 2 = second half. A failed or missing native call counts as "none running", so a
+// tap or a queue pick is never dropped just because the phase could not be read (it used to throw out of the tap's run()).
+const crossfadePhase = async () => {
+    try { return (await AudioEngine.getCrossfadePhase()) || 0; } catch { return 0; }
+};
+
 export function PlaybackProvider({ children, engineReady = true, onRestored }) {
     const onRestoredRef = useRef(onRestored);
     onRestoredRef.current = onRestored;
@@ -1147,7 +1153,8 @@ export function PlaybackProvider({ children, engineReady = true, onRestored }) {
         // ramping already." Now consistent with the rest of this file.
         setPlayBlocked(false);   // choosing a song lifts the block after a replaced song
         if (isTransitionLocked()) { queueAction(() => jumpToQueueIndex(realIndex)); return; }
-        emitSkipPress();   // the DJ disc dims right away, before the song changes
+        // (The DJ disc is dimmed further down, once any crossfade this pick waits for is over: dimming it at the tap
+        // held it dim for the whole wait, and for good-looking nothing if a newer pick replaced this one.)
         // Same lock as add/promote/remove/move (see serialQueue's own
         // comment): this reads the native queue, then the priority zone, then
         // issues several remove/add/skip calls, and a swipe that landed in one
@@ -1159,13 +1166,14 @@ export function PlaybackProvider({ children, engineReady = true, onRestored }) {
             try {
                 // A song picked in the queue while a crossfade is running waits for it to finish, then plays. Only the newest
                 // pick is kept: an older one gives up the moment a newer one arrives.
-                let phase = await AudioEngine.getCrossfadePhase();
+                let phase = await crossfadePhase();
                 for (let i = 0; i < 200 && phase !== 0; i++) {
                     await new Promise(r => setTimeout(r, 100));
                     if (queueJumpTokenRef.current !== myJump) return;
-                    phase = await AudioEngine.getCrossfadePhase();
+                    phase = await crossfadePhase();
                 }
                 if (queueJumpTokenRef.current !== myJump) return;
+                emitSkipPress();   // the DJ disc dims now, right before the song changes
                 const currentIndex = await AudioEngine.getCurrentTrack();
                 if (currentIndex === null || currentIndex === undefined) return;
                 // `<=` and not `===`: the queue sheet builds its rows from the
@@ -1602,6 +1610,8 @@ export function PlaybackProvider({ children, engineReady = true, onRestored }) {
     const runExclusivePlayAction = (fn) => {
         const entry = {};
         latestPendingRef.current = entry;
+        // One counter for song taps AND queue-sheet picks, so whichever came last wins even when they are held across paths.
+        const myPick = ++queueJumpTokenRef.current;
         // An earlier action is still running (ramping out, loading or ramping in): ramp out right now and
         // let this one, the newest, be the only one that ramps in.
         if (actionRunningRef.current) preemptForNewAction();
@@ -1611,13 +1621,13 @@ export function PlaybackProvider({ children, engineReady = true, onRestored }) {
             // A tap during a crossfade (either half) is held until the crossfade is over, then plays. Only ONE tap is held:
             // a newer tap replaces it (the loop gives up as soon as one arrives), so clicking a lot never makes a chain.
             {
-                let phase = await AudioEngine.getCrossfadePhase();
+                let phase = await crossfadePhase();
                 if (phase !== 0) {
                     console.log(`[PLAY] tap held until the crossfade is done (phase ${phase})`);
                     for (let i = 0; i < 200 && phase !== 0; i++) {
                         await new Promise(r => setTimeout(r, 100));
-                        if (latestPendingRef.current !== null) return;   // a newer tap took over while this one waited
-                        phase = await AudioEngine.getCrossfadePhase();
+                        if (latestPendingRef.current !== null || queueJumpTokenRef.current !== myPick) return;   // a newer tap or queue pick took over while this one waited
+                        phase = await crossfadePhase();
                     }
                 }
             }

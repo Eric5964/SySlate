@@ -6056,12 +6056,16 @@ class AudioEngine: RCTEventEmitter {
                 group.enter()
                 copyQueue.async {
                     copyOne(job.0, playlist: job.1, rel: job.2)
-                    var n = 0
-                    locked { doneJobs += 1; n = doneJobs }
-                    if n % reportEvery == 0 || n == totalJobs {
-                        let doneNow = n
-                        DispatchQueue.main.async { [weak self] in
-                            self?.sendEvent(withName: "ImportProgress", body: ["done": doneNow, "total": totalJobs])
+                    // The count and its dispatch to the main queue happen under the same lock, so the events reach JS in
+                    // count order (two files finishing together could otherwise deliver 51 before 50, and the final
+                    // "all done" reading before the one under it).
+                    locked {
+                        doneJobs += 1
+                        let doneNow = doneJobs
+                        if doneNow % reportEvery == 0 || doneNow == totalJobs {
+                            DispatchQueue.main.async { [weak self] in
+                                self?.sendEvent(withName: "ImportProgress", body: ["done": doneNow, "total": totalJobs])
+                            }
                         }
                     }
                     slots.signal()

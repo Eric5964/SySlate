@@ -55,8 +55,7 @@ export default function SleepTimerSheet({ visible, onClose }) {
         <BottomSheet visible={visible} onClose={onClose} expandable guard={guard}
             header={(
                 <View style={{ paddingHorizontal: 24 }}>
-                    <Text style={[s.sheetTitle, { color: base.text }]}>Sleep Timer</Text>
-                    <Text style={[s.sheetSub, { color: base.textDim }]}>Pause playback automatically</Text>
+                    <Text style={[s.sheetTitle, { color: base.text, marginBottom: 6 }]}>Sleep Timer</Text>
                 </View>
             )}
             footer={customOpen ? (
@@ -72,7 +71,7 @@ export default function SleepTimerSheet({ visible, onClose }) {
                     <View style={[s.activeCard, { backgroundColor: tint(theme.accent, base.border), borderColor: theme.accent, borderRadius: cardR }]}>
                         <View style={{ flex: 1 }}>
                             <Text style={[s.activeLabel, { color: base.textDim }]}>{sleepAtTrackEnd ? 'Pausing' : 'Pausing in'}</Text>
-                            <Text style={[s.activeBig, { color: theme.accent }]} numberOfLines={1}>
+                            <Text maxFontSizeMultiplier={1.15} style={[s.activeBig, { color: theme.accent }]} numberOfLines={1}>
                                 {sleepAtTrackEnd ? 'End of this track' : formatRemaining(sleepTimerEndAt - now)}
                             </Text>
                         </View>
@@ -87,15 +86,15 @@ export default function SleepTimerSheet({ visible, onClose }) {
                         <TouchableOpacity key={min} activeOpacity={0.7}
                             style={[s.chip, { borderColor: base.border, borderRadius: cardR }]}
                             onPress={() => { setSleepTimer(min); onClose(); }}>
-                            <Text style={[s.chipNum, { color: base.text }]}>{min}</Text>
-                            <Text style={[s.chipUnit, { color: base.textDim }]}>min</Text>
+                            <Text maxFontSizeMultiplier={1.15} style={[s.chipNum, { color: base.text }]}>{min}</Text>
+                            <Text maxFontSizeMultiplier={1.15} style={[s.chipUnit, { color: base.textDim }]}>min</Text>
                         </TouchableOpacity>
                     ))}
                     <TouchableOpacity activeOpacity={0.7}
                         style={[s.chip, { borderColor: customOpen ? theme.accent : base.border, backgroundColor: customOpen ? tint(theme.accent, 'transparent') : 'transparent', borderRadius: cardR }]}
                         onPress={() => setCustomOpen(o => !o)}>
-                        <Text style={[s.chipNum, { color: customOpen ? theme.accent : base.text }]}>···</Text>
-                        <Text style={[s.chipUnit, { color: customOpen ? theme.accent : base.textDim }]}>custom</Text>
+                        <Text maxFontSizeMultiplier={1.15} style={[s.chipNum, { color: customOpen ? theme.accent : base.text }]}>···</Text>
+                        <Text maxFontSizeMultiplier={1.15} style={[s.chipUnit, { color: customOpen ? theme.accent : base.textDim }]}>custom</Text>
                     </TouchableOpacity>
                 </View>
 

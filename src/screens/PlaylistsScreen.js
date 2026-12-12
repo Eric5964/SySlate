@@ -160,7 +160,9 @@ const PlaylistRow = memo(function PlaylistRow({ item, index, format, numCols, co
     if (format.startsWith('grid')) {
         const size = CELL_SIZES[numCols];
         const r = corner('tile', squircle(size, shape));
-        const cardR = corner('tile', cardRadius(size, CARD_INSET, shape));
+        // The card keeps an even border around the cover: the cover's own radius plus the inset. (Taking the Rounded
+        // Appearance radius for the card as well made the border thicker at the corners.)
+        const cardR = r > 0 ? r + CARD_INSET : 0;
         return (
             <Animated.View style={wrapStyle} onLayout={(e) => onItemLayout(index, e.nativeEvent.layout)}>
                 <Pressable

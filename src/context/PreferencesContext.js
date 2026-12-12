@@ -24,7 +24,6 @@ import {
     getSongPillShadow, setSongPillShadow as persistSongPillShadow,
     getPlayerBtn, setPlayerBtn,
     getLyricsResyncSec, setLyricsResyncSec as persistLyricsResyncSec,
-    getLyricsScrollSpeed, setLyricsScrollSpeed as persistLyricsScrollSpeed,
     getLyricsOffsetSec, setLyricsOffsetSec as persistLyricsOffsetSec,
     getLyricsGapSec, setLyricsGapSec as persistLyricsGapSec,
     getLyricsArrows, setLyricsArrows as persistLyricsArrows,
@@ -95,7 +94,6 @@ const Ctx = createContext({
     songPillShadow: false, setSongPillShadow: () => { },
     playerBtns: { sleep: true, speed: true, eq: true, queue: true, label: true, back: true }, setPlayerBtnShown: () => { },
     lyricsResyncSec: 2, setLyricsResyncSec: () => { },
-    lyricsScrollSpeed: 1, setLyricsScrollSpeed: () => { },
     lyricsOffsetSec: 0, setLyricsOffsetSec: () => { },
     lyricsGapSec: 0, setLyricsGapSec: () => { },
     lyricsArrows: false, setLyricsArrows: () => { },
@@ -175,7 +173,6 @@ export function PreferencesProvider({ children }) {
         setPlayerBtn(name, v);
     }, []);
     const [lyricsResyncSec, setLyricsResyncSecState] = useState(2);
-    const [lyricsScrollSpeed, setLyricsScrollSpeedState] = useState(1);
     const [lyricsOffsetSec, setLyricsOffsetSecState] = useState(0);
     const [lyricsGapSec, setLyricsGapSecState] = useState(0);
     const [lyricsArrows, setLyricsArrowsState] = useState(false);
@@ -251,7 +248,6 @@ export function PreferencesProvider({ children }) {
         getSongPillShadow().then(setSongPillShadowState);
         ['sleep', 'speed', 'eq', 'queue', 'label', 'back'].forEach(n => getPlayerBtn(n).then(v => setPlayerBtns(prev => ({ ...prev, [n]: v }))));
         getLyricsResyncSec().then(setLyricsResyncSecState);
-        getLyricsScrollSpeed().then(setLyricsScrollSpeedState);
         getLyricsOffsetSec().then(setLyricsOffsetSecState);
         getLyricsGapSec().then(setLyricsGapSecState);
         getLyricsArrows().then(setLyricsArrowsState);
@@ -381,7 +377,6 @@ export function PreferencesProvider({ children }) {
         setLyricsResyncSecState(v);
         persistLyricsResyncSec(v);
     }, []);
-    const setLyricsScrollSpeed = useCallback((v) => { setLyricsScrollSpeedState(v); persistLyricsScrollSpeed(v); }, []);
     const setLyricsGapSec = useCallback((v) => { setLyricsGapSecState(v); persistLyricsGapSec(v); }, []);
     const setLyricsArrows = useCallback((v) => { setLyricsArrowsState(v); persistLyricsArrows(v); }, []);
     const setLyricsOffsetSec = useCallback((v) => {
@@ -505,7 +500,6 @@ export function PreferencesProvider({ children }) {
         playerOutline, setPlayerOutline, detailOutline, setDetailOutline, songPillShadow, setSongPillShadow,
         playerBtns, setPlayerBtnShown,
         lyricsResyncSec, setLyricsResyncSec,
-        lyricsScrollSpeed, setLyricsScrollSpeed,
         lyricsOffsetSec, setLyricsOffsetSec,
         lyricsGapSec, setLyricsGapSec,
         lyricsArrows, setLyricsArrows,
@@ -538,7 +532,7 @@ export function PreferencesProvider({ children }) {
         ui, setUiShown,
     }), [
         showPlayCount, showSongCovers, artistSeparator, lyricsMode, lyricsOn, djDisc, autoShow, playerRotation, vizMode, playerVizCover, playerVizBehind, djDiscTouch, discSpinOn, autoShowLyrics, autoShowDisc, miniPlayerShadow, useVolumeTags, djDiscType, djDiscAssist, djDiscRpm, playerOutline, detailOutline, songPillShadow, playerBtns,
-        lyricsResyncSec, lyricsScrollSpeed, lyricsOffsetSec, lyricsGapSec, lyricsArrows, keepScreenAwake, statusBar, coverShape, corners, showPlayerCover, coverShadow,
+        lyricsResyncSec, lyricsOffsetSec, lyricsGapSec, lyricsArrows, keepScreenAwake, statusBar, coverShape, corners, showPlayerCover, coverShadow,
         backgroundImageEnabled, backgroundImageUri,
         crossfadeEnabled, crossfadeDuration, crossfadeDurationEndOfTrack, withinTrackNorm, preAmp, spatialWidth, spatialBalance, monoAudio, betweenTrackNorm, silenceTrim,
         showPlaylistTrackCount, showPlaylistTitles, lyricsScrollLocked, artistDisplayJoin,
