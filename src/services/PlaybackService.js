@@ -132,18 +132,10 @@ export function forceReleaseFade() {
     AudioEngine.cancelVolumeRamp().catch(() => { });
 }
 
-// Instead of silently dropping a play/pause/skip that arrives while a ramp
-// is mid-flight, up to 2 are remembered and run in order, one at a time, as
-// each transition finishes. Was a single slot (the latest request always
-// overwriting whatever was already queued) — per "when pressing songs a
-// few times, it cuts off a crossfade, just let it happen & only queue like
-// 2 songs", the in-flight transition should always get to finish
-// undisturbed (that already happens — nothing here ever interrupts an
-// active one), and rapid taps beyond that should queue up to a couple deep
-// rather than only the very last tap surviving. A 3rd+ tap while 2 are
-// already pending replaces the 2nd (most recent) slot rather than growing
-// further — still bounded, just not down to 1.
-let pendingQueue = []; // [{ run: () => void }], length 0-2
+// Instead of silently dropping a song tap that arrives while a ramp is mid-flight, ONE is remembered and run as soon as
+// the transition finishes. A newer tap replaces the remembered one (it never grows into a chain), and the in-flight
+// transition always gets to finish undisturbed.
+let pendingQueue = []; // [{ run: () => void }], length 0-1
 
 // Set by PlaybackContext: asked when Previous would go back from the FIRST song of the queue (which natively wraps to the
 // end of the loaded window, not to the song that really comes before it). It returns true when it handled the press.
@@ -151,11 +143,7 @@ let backWrapHandler = null;
 export const setBackWrapHandler = (fn) => { backWrapHandler = fn; };
 
 export function queueAction(run) {
-    if (pendingQueue.length < 2) {
-        pendingQueue.push({ run });
-    } else {
-        pendingQueue[1] = { run };
-    }
+    pendingQueue = [{ run }];   // one slot: the newest wins
 }
 
 function drainPending() {

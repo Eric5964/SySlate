@@ -261,7 +261,7 @@ export default function PlayerScreen() {
     // Player tends to stay mounted for the whole session, this is likely
     // why play count looked "off" here even after confirming the actual
     // preference was on.
-    const { playerVizCover, playerVizBehind, showPlayCount, artistSeparator, lyricsResyncSec, lyricsOffsetSec, lyricsGapSec, lyricsArrows, coverShape, showPlayerCover, coverShadow, lyricsScrollLocked, artistDisplayJoin, lyricsMode, djDisc, djDiscType, djDiscAssist, discSpinOn, djDiscTouch, autoShowLyrics, autoShowDisc, discRpmValue, playerOutline, playerBtns, crossfadeEnabled, crossfadeDuration, crossfadeDurationEndOfTrack, playerRotation, statusBar } = usePreferences();
+    const { playerVizCover, playerVizBehind, showPlayCount, artistSeparator, lyricsResyncSec, lyricsScrollSpeed, lyricsOffsetSec, lyricsGapSec, lyricsArrows, coverShape, showPlayerCover, coverShadow, lyricsScrollLocked, artistDisplayJoin, lyricsMode, djDisc, djDiscType, djDiscAssist, discSpinOn, djDiscTouch, autoShowLyrics, autoShowDisc, discRpmValue, playerOutline, playerBtns, crossfadeEnabled, crossfadeDuration, crossfadeDurationEndOfTrack, playerRotation, statusBar } = usePreferences();
 
     // The app never rotates. When the phone is physically sideways and the
     // Player's rotation setting is Auto, the Player draws its content rotated
@@ -1608,10 +1608,39 @@ export default function PlayerScreen() {
     // Every programmatic scroll also records the offset here, so a frame swap
     // (which remounts the native ScrollView) can mount the new one exactly
     // where the old one was without waiting for an onScroll event.
+    // Animated moves are run here (about 200 ms, ease-out, frame by frame) instead of by the native animated
+    // scrollTo: that one takes about half a second and restarts with a fresh ease-in on every call, which for fast
+    // lyrics (a line every few hundred ms) made the list lag behind the lit line and move in jerks. A new target
+    // here starts from where the list is right now and never has an ease-in, so quick changes blend together.
+    const lyricsTweenRef = useRef({ raf: null, pos: 0 });
+    const cancelLyricsTween = () => {
+        const tw = lyricsTweenRef.current;
+        if (tw.raf != null) { cancelAnimationFrame(tw.raf); tw.raf = null; }
+    };
+    useEffect(() => () => cancelLyricsTween(), []);
     const scrollLyrics = (y, animated) => {
         const target = Math.max(0, y);
+        const tw = lyricsTweenRef.current;
+        cancelLyricsTween();
         lyricsOffsetRef.current = target;
-        lyricsScrollRef.current?.scrollTo({ y: target, animated });
+        const from = tw.pos;
+        const dist = target - from;
+        if (!animated || Math.abs(dist) < 0.5 || Math.abs(dist) > COVER * 1.6) {
+            tw.pos = target;
+            lyricsScrollRef.current?.scrollTo({ y: target, animated: false });
+            return;
+        }
+        const t0 = Date.now();
+        const speed = lyricsScrollSpeed === 0 ? 0.6 : lyricsScrollSpeed === 2 ? 1.6 : 1;   // Fast / Normal / Smooth
+        const dur = Math.min(260, Math.max(140, Math.abs(dist) * 2.2)) * speed;
+        const step = () => {
+            const k = Math.min(1, (Date.now() - t0) / dur);
+            const e = 1 - Math.pow(1 - k, 3);
+            tw.pos = from + dist * e;
+            lyricsScrollRef.current?.scrollTo({ y: tw.pos, animated: false });
+            tw.raf = k < 1 ? requestAnimationFrame(step) : null;
+        };
+        tw.raf = requestAnimationFrame(step);
     };
     const lyricsRowYRef = useRef(new Map());
     const lyricsRowHRef = useRef(new Map());   // each row's height (a long line wraps to 2 or 3 lines)
@@ -1686,6 +1715,8 @@ export default function PlayerScreen() {
         else lyricsFrameEpochRef.current += 1;
         lyricsRowYRef.current.clear();
         lyricsRowHRef.current.clear();
+        cancelLyricsTween();
+        lyricsTweenRef.current.pos = lyricsOffsetRef.current;   // the rebuilt list starts at the offset it was given
         // The list is rebuilt, so a drag in progress is over: back to following the song (see onScrollBeginDrag).
         if (lyricsResyncTimer.current) { clearTimeout(lyricsResyncTimer.current); lyricsResyncTimer.current = null; }
         setLyricsManualScroll(false);
@@ -1761,7 +1792,7 @@ export default function PlayerScreen() {
     useEffect(() => { lyricsShown.setValue(lyricsPlaced || !showingLyrics ? 1 : 0); }, [lyricsPlaced, showingLyrics, lyricsShown]);
     useEffect(() => {
         if (!showingLyrics || lyricsPlaced) return undefined;
-        const id = setTimeout(() => { console.log('[LYRICS] shown without a measured position (timeout)'); markLyricsPlaced(); }, 450);
+        const id = setTimeout(() => { console.log('[LYRICS] shown without a measured position (timeout)'); markLyricsPlaced(); }, 250);
         return () => clearTimeout(id);
     }, [showingLyrics, lyricsPlaced]);
     useEffect(() => {
@@ -1817,9 +1848,9 @@ export default function PlayerScreen() {
             let target;
             // Halfway between the BOTTOM of the line before and the TOP of the line after (the line before can be 2 or 3
             // lines tall). The 17 is half of a one-line row: the spot an active line's middle rests on.
-            if (hasPrev && hasNext) target = (yPrev + (lyricsRowHRef.current.get(prev) ?? 34) + yNext) / 2 - 17;
-            else if (hasPrev) target = yPrev;
-            else if (hasNext) target = yNext;
+            if (hasPrev && hasNext) target = (yPrev + (lyricsRowHRef.current.get(prev) ?? 34) + yNext) / 2;
+            else if (hasPrev) target = yPrev + 17;
+            else if (hasNext) target = yNext + 17;
             else return;
             scrollLyrics(Math.max(0, target - (COVER) * 0.5), !skipAnimation);
             if (effectiveLyricsProgress.duration > 0) {
@@ -1849,7 +1880,10 @@ export default function PlayerScreen() {
             // "starts at the top, then scrolls down by itself." Only
             // consuming the flags once duration>0 confirms this -1 is the
             // real, stable answer (not a placeholder) closes that gap.
-            const isRealPosition = effectiveLyricsProgress.duration > 0;
+            // A song that has only just started (this Player was open when it changed) is at its start, where the list
+            // already is (the first line sits on the middle at offset 0): it is shown at once instead of waiting for the
+            // first position reading, which used to keep the lyrics hidden for the first second or more.
+            const isRealPosition = effectiveLyricsProgress.duration > 0 || (trackChangedAtRef.current > 0 && Date.now() - trackChangedAtRef.current < 3000);
             // Before the first line: sit exactly where the first line will sit once it is the
             // active one, so when it lights up nothing has to move. (Used to scroll to 0, which
             // is only the same spot when the first row happens to be near the top.) The first
@@ -1857,7 +1891,7 @@ export default function PlayerScreen() {
             const firstIdx = Math.max(0, (lyricsData || []).findIndex(l => l.text));   // an empty first timestamp has no row
             const firstY = lyricsRowYRef.current.get(firstIdx);
             if (firstY === undefined && lyricsData?.length) return;
-            const preRollY = firstY === undefined ? 0 : Math.max(0, firstY - (COVER) * 0.5);
+            const preRollY = firstY === undefined ? 0 : Math.max(0, firstY + 17 - (COVER) * 0.5);
             scrollLyrics(preRollY, !skipAnimation);
             if (isRealPosition) {
                 wasShowingLyricsRef.current = true;
@@ -1891,7 +1925,7 @@ export default function PlayerScreen() {
         // instead means the used/empty space splits evenly top and bottom —
         // matching how the cover fills that box symmetrically, which is the
         // actual ask ("symmetrical around the song cover").
-        scrollLyrics(Math.max(0, y - (COVER) * 0.5), !skipAnimation);
+        scrollLyrics(Math.max(0, y + 17 - (COVER) * 0.5), !skipAnimation);
         wasShowingLyricsRef.current = true;
         lyricsJustJumpedRef.current = false;
         markLyricsPlaced();
@@ -2424,14 +2458,14 @@ export default function PlayerScreen() {
                                     // Half the box above the first line and below the last one (in points: a percent padding is
                                     // a share of the WIDTH, which was 40 percent here, so the first line sat above the middle and
                                     // the view could never put it, or the last line, where every other line sits). 7 is a row's margin.
-                                    contentContainerStyle={[s.lyricsContent, { paddingTop: (COVER) * 0.5 - 7, paddingBottom: (COVER) * 0.5 }]}
+                                    contentContainerStyle={[s.lyricsContent, { paddingTop: (COVER) * 0.5 - 24, paddingBottom: (COVER) * 0.5 }]}
                                     showsVerticalScrollIndicator={false}
                                     scrollEnabled={showingLyrics && !lyricsScrollLocked}
                                     onScroll={Animated.event(
                                         [{ nativeEvent: { contentOffset: { y: lyricsScrollY } } }],
                                         {
                                             useNativeDriver: true,
-                                            listener: (e) => { lyricsOffsetRef.current = e.nativeEvent.contentOffset.y; },
+                                            listener: (e) => { lyricsOffsetRef.current = e.nativeEvent.contentOffset.y; if (lyricsTweenRef.current.raf == null) lyricsTweenRef.current.pos = e.nativeEvent.contentOffset.y; },
                                         }
                                     )}
                                     scrollEventThrottle={16}
@@ -2441,6 +2475,7 @@ export default function PlayerScreen() {
                                         if (h > 0 && !lyricsPlacedRef.current) setLyricsLayoutVersion(v => v + 1);
                                     }}
                                     onScrollBeginDrag={() => {
+                                        cancelLyricsTween();
                                         if (lyricsResyncTimer.current) clearTimeout(lyricsResyncTimer.current);
                                         setLyricsManualScroll(true);
                                         // Safety net: if the drag is taken over (the rotated close gesture, a remount) the end events
@@ -2495,7 +2530,7 @@ export default function PlayerScreen() {
                             <Animated.View pointerEvents="none" style={{ position: 'absolute', top: 0, height: COVER, left: -28, right: -28, opacity: lyricsOpacity }}>
                                 {(() => {
                                     const color = (activeLine >= 0 && lyricsData[activeLine]?.text) ? lyricActiveColor : lyricIdleColor;
-                                    const top = (COVER) * 0.5 + 17 - 57 / 2 + 4;   // the triangle glyph sits above the middle of its line box
+                                    const top = (COVER) * 0.5 - 57 / 2 + 4;   // the triangle glyph sits above the middle of its line box
                                     // The arrow layer is inset 28 pt beyond the
                                     // lyrics box, so in a rotated frame its own left
                                     // edge is 28 pt before the box (which starts at
@@ -2505,7 +2540,7 @@ export default function PlayerScreen() {
                                     return (
                                         <>
                                             <Text style={[s.lyricArrow, { left: leftInset, top, color }]}>{'\u25B8'}</Text>
-                                            <Text style={[s.lyricArrow, { right: 2, top, color }]}>{'\u25C2'}</Text>
+                                            <Text style={[s.lyricArrow, { right: frameRotated ? 30 : 2, top, color }]}>{'\u25C2'}</Text>
                                         </>
                                     );
                                 })()}

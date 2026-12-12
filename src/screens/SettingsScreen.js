@@ -7,7 +7,7 @@ import {
 import * as FileSystem from 'expo-file-system';
 import { useScrollToTop } from '@react-navigation/native';
 import { useNavigation } from '@react-navigation/native';
-import BottomSheet from '../components/BottomSheet';
+import BottomSheet, { useSheetGuard } from '../components/BottomSheet';
 import AudioEngine from '../native/AudioEngine';
 import { useLibrary } from '../context/LibraryContext';
 import { usePlayback } from '../context/PlaybackContext';
@@ -348,6 +348,8 @@ export default function SettingsScreen() {
     const displayPresets = useMemo(() => mergePresetsForDisplay(customPresets, eqOverrides, presetOrder), [customPresets, eqOverrides, presetOrder]);
     const [showImport, setShowImport] = useState(false);
     const [importText, setImportText] = useState('');
+    const eqSheet = useSheetGuard();       // swipe-to-close from the empty parts of the sheets
+    const importSheet = useSheetGuard();
     const [importFile, setImportFile] = useState(null);   // { name, text } of a settings file picked from Files
     const pickSettingsFile = async () => {
         try {
@@ -363,7 +365,7 @@ export default function SettingsScreen() {
             setImportFile({ name: a.name || 'settings file', text });
         } catch (e) { Alert.alert('Could not read the file', String(e?.message ?? e)); }
     };
-    const { showPlayCount, setShowPlayCount, showSongCovers, setShowSongCovers, artistSeparator, setArtistSeparator, lyricsOn, setLyricsOn, djDisc, setDjDisc, autoShow, setAutoShow, playerRotation, setPlayerRotation, vizMode, setVizMode, playerVizCover, setPlayerVizCover, playerVizBehind, setPlayerVizBehind, djDiscTouch, setDjDiscTouch, setMiniPlayerShadow, useVolumeTags, setUseVolumeTags, shadowsRaw, djDiscRpm, setDjDiscRpm, djDiscType, setDjDiscType, djDiscAssist, setDjDiscAssist, playerOutline, setPlayerOutline, detailOutline, setDetailOutline, setSongPillShadow, playerBtns, setPlayerBtnShown, lyricsResyncSec, setLyricsResyncSec, lyricsOffsetSec, setLyricsOffsetSec, lyricsGapSec, setLyricsGapSec, lyricsArrows, setLyricsArrows, keepScreenAwake, setKeepScreenAwake, statusBar, setStatusBar, corners, setCorners, showPlayerCover, setShowPlayerCover, setCoverShadow, backgroundImageEnabled, setBackgroundImageEnabled, backgroundImageUri, setBackgroundImageUri, crossfadeEnabled, setCrossfadeEnabled, crossfadeDuration, setCrossfadeDuration, crossfadeDurationEndOfTrack, setCrossfadeDurationEndOfTrack, withinTrackNorm, setWithinTrackNorm, betweenTrackNorm, setBetweenTrackNorm, silenceTrim, setSilenceTrim, preAmp, spatialWidth, setSpatialWidth, spatialBalance, setSpatialBalance, monoAudio, setMonoAudio, showPlaylistTrackCount, setShowPlaylistTrackCount, showPlaylistTitles, setShowPlaylistTitles, lyricsScrollLocked, setLyricsScrollLocked, artistDisplayJoin, setArtistDisplayJoin, topBarColor, setTopBarColor, bottomBarColor, setBottomBarColor, setPlaylistCoverShadow, playlistCards, setPlaylistCards, playlistArrow, setPlaylistArrow, ui, setUiShown } = usePreferences();
+    const { showPlayCount, setShowPlayCount, showSongCovers, setShowSongCovers, artistSeparator, setArtistSeparator, lyricsOn, setLyricsOn, djDisc, setDjDisc, autoShow, setAutoShow, playerRotation, setPlayerRotation, vizMode, setVizMode, playerVizCover, setPlayerVizCover, playerVizBehind, setPlayerVizBehind, djDiscTouch, setDjDiscTouch, setMiniPlayerShadow, useVolumeTags, setUseVolumeTags, shadowsRaw, djDiscRpm, setDjDiscRpm, djDiscType, setDjDiscType, djDiscAssist, setDjDiscAssist, playerOutline, setPlayerOutline, detailOutline, setDetailOutline, setSongPillShadow, playerBtns, setPlayerBtnShown, lyricsResyncSec, setLyricsResyncSec, lyricsScrollSpeed, setLyricsScrollSpeed, lyricsOffsetSec, setLyricsOffsetSec, lyricsGapSec, setLyricsGapSec, lyricsArrows, setLyricsArrows, keepScreenAwake, setKeepScreenAwake, statusBar, setStatusBar, corners, setCorners, showPlayerCover, setShowPlayerCover, setCoverShadow, backgroundImageEnabled, setBackgroundImageEnabled, backgroundImageUri, setBackgroundImageUri, crossfadeEnabled, setCrossfadeEnabled, crossfadeDuration, setCrossfadeDuration, crossfadeDurationEndOfTrack, setCrossfadeDurationEndOfTrack, withinTrackNorm, setWithinTrackNorm, betweenTrackNorm, setBetweenTrackNorm, silenceTrim, setSilenceTrim, preAmp, spatialWidth, setSpatialWidth, spatialBalance, setSpatialBalance, monoAudio, setMonoAudio, showPlaylistTrackCount, setShowPlaylistTrackCount, showPlaylistTitles, setShowPlaylistTitles, lyricsScrollLocked, setLyricsScrollLocked, artistDisplayJoin, setArtistDisplayJoin, topBarColor, setTopBarColor, bottomBarColor, setBottomBarColor, setPlaylistCoverShadow, playlistCards, setPlaylistCards, playlistArrow, setPlaylistArrow, ui, setUiShown } = usePreferences();
     const [hdrH, onHdrLayout] = useMeasuredHeight(TOP_PAD + 48 + TOP_FADE);
 
     const [loaded, setLoaded] = useState(false);
@@ -949,7 +951,7 @@ export default function SettingsScreen() {
         playerCover: () => {
             setShowPlayerCover(true); setCoverShadow(true); setPlayerOutline(false);
             setAutoShow('cover'); setLyricsOn(true); setDjDisc(false); setDjDiscTouch(true); setDjDiscRpm('33'); setDjDiscType('vinyl'); setDjDiscAssist(true);
-            setLyricsResyncLocal(2); setLyricsResyncSec(2);
+            setLyricsResyncLocal(2); setLyricsResyncSec(2); setLyricsScrollSpeed(1);
             setLyricsOffsetLocal(0); setLyricsOffsetSec(0);
             setLyricsGapLocal(0); setLyricsGapSec(0); setLyricsArrows(false);
             setLyricsScrollLocked(false);
@@ -1572,6 +1574,11 @@ export default function SettingsScreen() {
                         onSlidingComplete={v => { setLyricsResyncLocal(v); setLyricsResyncSec(v); }}
                         minimumTrackTintColor={theme.accent} thumbTintColor={theme.accent} />
                     <View style={s.sliderEnds}><Text style={s.sliderEnd}>0s</Text><Text style={s.sliderEnd}>6s</Text></View>
+                    <View style={[s.settingHeader, { borderTopWidth: 1, borderTopColor: base.border, marginTop: 14 }]}>
+                        <Text style={s.toggleLabel}>Scroll Speed</Text>
+                        <Text style={s.toggleSub}>How quickly the lyrics glide to the next line</Text>
+                    </View>
+                    {chipRow([{ id: 0, label: 'Fast' }, { id: 1, label: 'Normal' }, { id: 2, label: 'Smooth' }], (id) => lyricsScrollSpeed === id, setLyricsScrollSpeed)}
                     <Text style={[s.sliderSub, { paddingTop: 14 }]}>Sync Offset</Text>
                     <Text style={s.sliderNote}>
                         Adjusts lyrics timing, positive shows lines sooner
@@ -2012,7 +2019,7 @@ export default function SettingsScreen() {
                 showNewEQ to true, but the sheet it's supposed to open was
                 dead code, so nothing ever appeared. That's the actual
                 "adding a custom preset doesn't work" bug. */}
-            <BottomSheet visible={showNewEQ} onClose={closeEQSheet} expandable header={<Text style={[s.sheetTitle, { paddingHorizontal: 24 }]}>{editingId ? 'Edit EQ Preset' : 'New EQ Preset'}</Text>}
+            <BottomSheet visible={showNewEQ} onClose={closeEQSheet} expandable guard={eqSheet.guard} header={<Text style={[s.sheetTitle, { paddingHorizontal: 24 }]}>{editingId ? 'Edit EQ Preset' : 'New EQ Preset'}</Text>}
                 footer={(
                     <View>
                         {editingIsBuiltIn && !!eqOverrides[editingId] && (
@@ -2040,7 +2047,8 @@ export default function SettingsScreen() {
                             placeholder="Preset name..." placeholderTextColor="#444"
                         />
                     )}
-                    <ScrollView style={{ flex: 1 }} showsVerticalScrollIndicator={false}>
+                    <ScrollView style={{ flex: 1 }} showsVerticalScrollIndicator={false} scrollEventThrottle={16} scrollEnabled={!eqSheet.contentDragging}
+                        onScroll={(e) => { eqSheet.guard.current.atTop = e.nativeEvent.contentOffset.y <= 2; }}>
                         {/* Per direct feedback: premade preset bands should
                             not be draggable at all — bands are only ever
                             editable for a genuine custom preset now.
@@ -2078,7 +2086,7 @@ export default function SettingsScreen() {
                 </KeyboardAvoidingView>
             </BottomSheet>
 
-            <BottomSheet visible={showImport} onClose={() => { Keyboard.dismiss(); setShowImport(false); }}
+            <BottomSheet visible={showImport} guard={importSheet.guard} onClose={() => { Keyboard.dismiss(); setShowImport(false); }}
                 footer={(
                     <TouchableOpacity disabled={!importFile && !importText.trim()} style={[s.saveBtn, { backgroundColor: theme.accent, marginTop: 0, opacity: (importFile || importText.trim()) ? 1 : 0.4 }]} onPress={async () => {
                         Keyboard.dismiss();
@@ -2092,8 +2100,13 @@ export default function SettingsScreen() {
                     </TouchableOpacity>
                 )}>
                 {/* Tapping anywhere outside the text box closes the keyboard (it used to stay up and cover the Apply button). */}
-                <TouchableWithoutFeedback onPress={Keyboard.dismiss} accessible={false}>
-                    <View style={{ flex: 1, paddingHorizontal: 20 }}>
+                {/* A plain view that only listens (never takes the touch), so a drag still reaches the sheet's swipe-to-close,
+                    and it is tall enough that the empty space below the contents counts too. A touch that ends anywhere but
+                    on the text box closes the keyboard. */}
+                <View
+                    style={{ flex: 1, paddingHorizontal: 20 }}
+                    onTouchEnd={() => Keyboard.dismiss()}
+                >
                         <Text style={s.sheetTitle}>Import Settings</Text>
                         <Text style={{ color: base.textFaint, fontSize: 13, marginBottom: 14 }}>Choose an exported settings file, or paste its contents.</Text>
                         {importFile ? (
@@ -2112,16 +2125,18 @@ export default function SettingsScreen() {
                                     <Text style={{ color: theme.accent, fontSize: 15, fontWeight: '700' }}>Choose File</Text>
                                 </TouchableOpacity>
                                 <Text style={{ color: base.textFaint, fontSize: 12, textAlign: 'center', marginVertical: 12 }}>or paste</Text>
+                                {/* a touch on the text box itself stays there: it must not close the keyboard it is opening */}
+                                <View onTouchEnd={(e) => e.stopPropagation()}>
                                 <TextInput
                                     style={[s.nameInput, { height: 110, textAlignVertical: 'top' }]}
                                     value={importText} onChangeText={setImportText}
                                     placeholder="Paste the exported text here" placeholderTextColor={base.textFaint}
                                     multiline autoCorrect={false} autoCapitalize="none"
                                 />
+                                </View>
                             </>
                         )}
-                    </View>
-                </TouchableWithoutFeedback>
+                </View>
             </BottomSheet>
         </ScreenBackground>
     );

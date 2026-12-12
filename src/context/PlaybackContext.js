@@ -1154,8 +1154,18 @@ export function PlaybackProvider({ children, engineReady = true, onRestored }) {
         // of those gaps computed its own insert/removal positions from a stale
         // priorityRef and native index. Exactly the class of bug the other four
         // were already protected from.
+        const myJump = ++queueJumpTokenRef.current;
         return serialQueue(async () => {
             try {
+                // A song picked in the queue while a crossfade is running waits for it to finish, then plays. Only the newest
+                // pick is kept: an older one gives up the moment a newer one arrives.
+                let phase = await AudioEngine.getCrossfadePhase();
+                for (let i = 0; i < 200 && phase !== 0; i++) {
+                    await new Promise(r => setTimeout(r, 100));
+                    if (queueJumpTokenRef.current !== myJump) return;
+                    phase = await AudioEngine.getCrossfadePhase();
+                }
+                if (queueJumpTokenRef.current !== myJump) return;
                 const currentIndex = await AudioEngine.getCurrentTrack();
                 if (currentIndex === null || currentIndex === undefined) return;
                 // `<=` and not `===`: the queue sheet builds its rows from the
@@ -1585,6 +1595,7 @@ export function PlaybackProvider({ children, engineReady = true, onRestored }) {
     // strictly FIFO and every single one played out in full — tapping
     // through several songs felt like each tap got added to a playback
     // queue instead of the latest tap just taking over.
+    const queueJumpTokenRef = useRef(0);   // the newest song picked in the queue sheet (older ones give up while held)
     const playActionLockRef = useRef(Promise.resolve());
     const latestPendingRef = useRef(null);
     const actionRunningRef = useRef(false);
@@ -1597,19 +1608,17 @@ export function PlaybackProvider({ children, engineReady = true, onRestored }) {
         const run = async () => {
             if (latestPendingRef.current !== entry) return; // superseded before it got a turn
             latestPendingRef.current = null;
-            // Same rule as a skip: a tap during the FIRST half of a crossfade is ignored, during the SECOND half it waits for
-            // the crossfade to finish (native used to cut the running crossfade short and start the new one at once).
+            // A tap during a crossfade (either half) is held until the crossfade is over, then plays. Only ONE tap is held:
+            // a newer tap replaces it (the loop gives up as soon as one arrives), so clicking a lot never makes a chain.
             {
-                const phase = await AudioEngine.getCrossfadePhase();
-                // The ignored tap never set a visualizer marker (that happens inside the action), and the marker that is there belongs to the
-                // song still crossfading in. Clearing it here sent the row visualizer back to the old song until the halfway point.
-                if (phase === 1) { console.log('[PLAY] ignored: first half of a crossfade'); return; }
-                if (phase === 2) {
-                    for (let i = 0; i < 80; i++) {
+                let phase = await AudioEngine.getCrossfadePhase();
+                if (phase !== 0) {
+                    console.log(`[PLAY] tap held until the crossfade is done (phase ${phase})`);
+                    for (let i = 0; i < 200 && phase !== 0; i++) {
                         await new Promise(r => setTimeout(r, 100));
-                        if ((await AudioEngine.getCrossfadePhase()) === 0) break;
+                        if (latestPendingRef.current !== null) return;   // a newer tap took over while this one waited
+                        phase = await AudioEngine.getCrossfadePhase();
                     }
-                    if (latestPendingRef.current !== null) return;   // a newer tap took over while this one waited
                 }
             }
             setPlayBlocked(false);   // starting a song lifts the block after a replaced song
