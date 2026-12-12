@@ -128,6 +128,7 @@ export default function DJDisc({ size, artwork, accent, shadow = false, outline 
     const snapped = useRef(0);
     const draggingRef = useRef(false);
     const scratchingRef = useRef(false);
+    const pendingRpmOffResetRef = useRef(false);
     const lastAngle = useRef(null);
     // Where in the song the scratch is (seconds), worked out from the speeds
     // sent to native, so the disc can be stopped at the end limit without
@@ -319,8 +320,9 @@ export default function DJDisc({ size, artwork, accent, shadow = false, outline 
     // RPM set to Off: the disc goes back to upright (no leftover turn from the idle spin or an earlier scratch)
     // and stays there. Scratching still turns it while a finger is on it.
     useEffect(() => {
-        if (spinOn) return;
-        if (draggingRef.current || scratchingRef.current) return;
+        if (spinOn) { pendingRpmOffResetRef.current = false; return; }
+        if (draggingRef.current || scratchingRef.current) { pendingRpmOffResetRef.current = true; return; }
+        pendingRpmOffResetRef.current = false;
         stopSpin();
         spin.setValue(0);
         lag.setValue(0);
@@ -719,8 +721,22 @@ export default function DJDisc({ size, artwork, accent, shadow = false, outline 
             userRotVal.current += d;
             userRot.setValue(userRotVal.current);
         },
-        onPanResponderRelease: () => { console.log('[DISC] finger lifted after ' + (Date.now() - grantAt.current) + 'ms'); finishScratch(); },
-        onPanResponderTerminate: () => { console.log('[DISC] touch cancelled by the system after ' + (Date.now() - grantAt.current) + 'ms'); finishScratch(); },
+        onPanResponderRelease: () => {
+            console.log('[DISC] finger lifted after ' + (Date.now() - grantAt.current) + 'ms');
+            finishScratch();
+            if (pendingRpmOffResetRef.current && !live.current.spin && !draggingRef.current && !scratchingRef.current) {
+                pendingRpmOffResetRef.current = false;
+                stopSpin(); spin.setValue(0); lag.setValue(0); lagVal.current = 0; userRot.setValue(0); userRotVal.current = 0; savedDisc = null;
+            }
+        },
+        onPanResponderTerminate: () => {
+            console.log('[DISC] touch cancelled by the system after ' + (Date.now() - grantAt.current) + 'ms');
+            finishScratch();
+            if (pendingRpmOffResetRef.current && !live.current.spin && !draggingRef.current && !scratchingRef.current) {
+                pendingRpmOffResetRef.current = false;
+                stopSpin(); spin.setValue(0); lag.setValue(0); lagVal.current = 0; userRot.setValue(0); userRotVal.current = 0; savedDisc = null;
+            }
+        },
     }).current;
 
     // The finger is followed by native gesture handlers (not the JS touch responder) so the Player's

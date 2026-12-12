@@ -1,4 +1,4 @@
-import React, { useEffect, useState, useRef, useCallback, useMemo, startTransition } from 'react';
+import React, { useEffect, useLayoutEffect, useState, useRef, useCallback, useMemo, startTransition } from 'react';
 import { View, Text, TouchableOpacity, StyleSheet, Animated, Easing, AppState, useWindowDimensions, PanResponder, StatusBar } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { playerArtUri } from '../utils/embeddedArt';
@@ -147,7 +147,11 @@ export default function PlayerScreen() {
     const P_H = Math.max(winW, winH);
     // Phones: the cover fills the width (as always). Tablets: COVER would be taller than the room above the
     // controls, so the cover is limited by the screen height, and the info / progress / buttons stay a readable width.
-    const COVER = P_W >= 600 ? Math.round(Math.min(P_W - 56, P_H * 0.42, 560)) : P_W - 56;
+    // Short phones (iPhone 7 / SE: 375x667): the stack around the cover (top bar, title, bar, buttons, bottom margin) needs about 375pt plus the top padding and the bottom inset, so the
+    // cover is limited by the height that is left, or the bottom of the Player ran off the screen. Tall phones are unchanged.
+    const COVER = P_W >= 600
+        ? Math.round(Math.min(P_W - 56, P_H * 0.42, 560))
+        : Math.round(Math.min(P_W - 56, Math.max(190, P_H - TOP_PAD - insets.bottom - 375)));
     const CONTENT_W = Math.min(P_W, CONTENT_MAX);
     const lyricNeutral = isNeutralColor(theme.accent);
     const lyricActiveColor = lyricNeutral ? base.text : theme.accent;
@@ -1222,6 +1226,33 @@ export default function PlayerScreen() {
         if (!flipped && isPlaying && !moved && prev.at > 0) return;
         lyricSample.current = { pos, at: Date.now(), moving: moved || (isPlaying && prev.moving && !flipped) };
     }, [effectiveLyricsProgress.position, effectiveLyricsProgress.duration, currentTrack?.id, isPlaying]);
+    // The lyrics' OWN clock source. While playing, native is asked for the position every 250 ms and the answer is stamped
+    // at the middle of the round trip. The lines used to run off `progress`, which has been matched, smoothed, held and
+    // estimated on its way (and stamped when React got round to the effect, which after a rotation is late): that is where
+    // the lyrics drifted away from the song and snapped back later. Answers for another song, and answers that took long
+    // (a stalled JS thread would make the stamp wrong), are thrown away.
+    const nativeLyricSample = useRef({ pos: 0, at: 0, id: null });
+    const lyricTrackRef = useRef({ id: null, qid: null });
+    lyricTrackRef.current = { id: currentTrack?.id ?? null, qid: currentTrack?._qid ?? null };
+    useEffect(() => {
+        if (!showingLyrics || !isPlaying) return undefined;
+        let cancelled = false;
+        const poll = () => {
+            const t0 = Date.now();
+            AudioEngine.getProgress().then(p => {
+                if (cancelled || !p || !(p.duration > 0)) return;
+                const t1 = Date.now();
+                if (t1 - t0 > 350) return;
+                const me = lyricTrackRef.current;
+                if (!me.id || !p.id || p.id !== me.id) return;
+                if (me.qid && p.qid && p.qid !== me.qid) return;
+                nativeLyricSample.current = { pos: p.position, at: (t0 + t1) / 2, id: me.id };
+            }).catch(() => { });
+        };
+        poll();
+        const id = setInterval(poll, 250);
+        return () => { cancelled = true; clearInterval(id); };
+    }, [showingLyrics, isPlaying, currentTrack?.id, currentTrack?._qid]);
     const [liveLine, setLiveLine] = useState(null);
     const liveClampRef = useRef({ d: null, pos: 0 });
     const lyricsLive = !!(showingLyrics && isPlaying && lyricsData && effectiveLyricsProgress.duration > 0);
@@ -1230,21 +1261,21 @@ export default function PlayerScreen() {
         const rate = playbackRate || 1;
         const tick = () => {
             const hold = lyricSeekRef.current;
-            const smp = (hold && hold.id === (currentTrack?._qid ?? currentTrack?.id ?? null)) ? { pos: hold.pos, at: hold.at, moving: true } : lyricSample.current;
+            const ns = nativeLyricSample.current;
+            const nativeFresh = ns.id && ns.id === lyricTrackRef.current.id && Date.now() - ns.at < 2500;
+            const smp = (hold && hold.id === (currentTrack?._qid ?? currentTrack?.id ?? null)) ? { pos: hold.pos, at: hold.at, moving: true }
+                : nativeFresh ? { pos: ns.pos, at: ns.at, moving: true }
+                : lyricSample.current;
             const carry = smp.moving ? Math.min(Math.max(0, (Date.now() - smp.at) / 1000), LYRIC_CARRY_MAX_SEC) : 0;
             let pos = smp.pos + carry * rate;
             // Readings come a little late, so a fresh one can sit slightly BEHIND the position already carried forward.
             // That stepped the line back and forward again (fast lyrics jumped up and down). Time only goes forward here;
             // a real jump back (a seek, a restart) is far larger than the jitter and is taken as it is.
             const last = liveClampRef.current;
-            if (last.d === lyricsData && !hold && pos < last.pos && last.pos - pos < 1.2) pos = last.pos;
+            if (last.d === lyricsData && !hold && pos < last.pos && last.pos - pos < 0.25) pos = last.pos;
             liveClampRef.current = { d: lyricsData, pos };
             const idx = activeLyricIndex(lyricsData, pos + lyricsOffsetSec);
-            // Per-word files: how many words of the line have started (-1 = none, so also nothing is lit before the first)
-            let w = -1;
-            const ws = idx >= 0 ? lyricsData[idx]?.words : null;
-            if (ws) { const pw = pos + lyricsOffsetSec; for (let k = 0; k < ws.length; k++) { if (ws[k].t <= pw) w = k; else break; } }
-            setLiveLine(prev => ((prev && prev.d === lyricsData && prev.i === idx && prev.w === w) ? prev : { d: lyricsData, i: idx, w }));
+            setLiveLine(prev => ((prev && prev.d === lyricsData && prev.i === idx) ? prev : { d: lyricsData, i: idx }));
         };
         tick();
         const id = setInterval(tick, 60);
@@ -1422,6 +1453,14 @@ export default function PlayerScreen() {
             if (s.inCover && lyricsDragRef.current && lyricsOffsetRef.current > 1) return false;
             const l = mapLogicalDelta(g.dx || 0, g.dy || 0);
             return l.y > 14 && l.y > Math.abs(l.x) * 1.35;
+        },
+        // ROOT CAUSE of the lyrics going out of sync in landscape: this pan takes the touch over from the lyrics list in the
+        // middle of its drag. The list had already reported "drag began" (manual scroll mode: stop following the song) and,
+        // having lost the touch, never reports that the drag ended, so the mode stayed on and the list stopped following the
+        // lit line. The list's drag is over the moment this pan owns the touch.
+        onPanResponderGrant: () => {
+            if (lyricsResyncTimer.current) { clearTimeout(lyricsResyncTimer.current); lyricsResyncTimer.current = null; }
+            setLyricsManualScroll(false);
         },
         onPanResponderTerminationRequest: () => true,
         onPanResponderRelease: (_e, g) => {
@@ -1635,6 +1674,22 @@ export default function PlayerScreen() {
     // the ScrollView below), and this only re-checks the placement once the
     // new rows report their layout. Marking it as a jump keeps that re-check
     // an instant snap instead of a visible animated catch-up under the veil.
+    // The rows' positions of the OLD layout (different width, so different wrapping) must not be used to place the line in
+    // the new one: they are forgotten in the same commit that recreates the rows (before any new row reports), and the
+    // placing waits for the fresh measurements and then snaps once.
+    // The rows are remounted together with that clearing (the key below includes this counter): a row whose frame did not
+    // change would not report its position again, and the placing would wait for a measurement that never comes.
+    const lyricsFrameEpochRef = useRef(0);
+    const lyricsFrameFirstRunRef = useRef(true);
+    useLayoutEffect(() => {
+        if (lyricsFrameFirstRunRef.current) lyricsFrameFirstRunRef.current = false;
+        else lyricsFrameEpochRef.current += 1;
+        lyricsRowYRef.current.clear();
+        lyricsRowHRef.current.clear();
+        // The list is rebuilt, so a drag in progress is over: back to following the song (see onScrollBeginDrag).
+        if (lyricsResyncTimer.current) { clearTimeout(lyricsResyncTimer.current); lyricsResyncTimer.current = null; }
+        setLyricsManualScroll(false);
+    }, [frameRotated, frameW, frameH]);
     useEffect(() => {
         lyricsJustJumpedRef.current = true;
         setLyricsLayoutVersion(v => v + 1);
@@ -1836,8 +1891,7 @@ export default function PlayerScreen() {
         // instead means the used/empty space splits evenly top and bottom —
         // matching how the cover fills that box symmetrically, which is the
         // actual ask ("symmetrical around the song cover").
-        const activeRowH = lyricsRowHRef.current.get(activeLine) ?? 34;
-        scrollLyrics(Math.max(0, y + (activeRowH - 34) / 2 - (COVER) * 0.5), !skipAnimation);
+        scrollLyrics(Math.max(0, y - (COVER) * 0.5), !skipAnimation);
         wasShowingLyricsRef.current = true;
         lyricsJustJumpedRef.current = false;
         markLyricsPlaced();
@@ -2389,6 +2443,11 @@ export default function PlayerScreen() {
                                     onScrollBeginDrag={() => {
                                         if (lyricsResyncTimer.current) clearTimeout(lyricsResyncTimer.current);
                                         setLyricsManualScroll(true);
+                                        // Safety net: if the drag is taken over (the rotated close gesture, a remount) the end events
+                                        // never come, and manual mode used to stay on for good: the lit line kept changing while the
+                                        // list stopped following it (the lyrics looked out of sync until the next song). The normal
+                                        // end events re-arm the real resync delay; this only covers the missing ones.
+                                        lyricsResyncTimer.current = setTimeout(() => setLyricsManualScroll(false), (lyricsResyncSec + 8) * 1000);
                                     }}
                                     onScrollEndDrag={armResyncTimer}
                                     onMomentumScrollEnd={armResyncTimer}
@@ -2405,7 +2464,7 @@ export default function PlayerScreen() {
                                         and a RNGH-composed ScrollView generally yields
                                         to a surrounding pan gesture at its own scroll
                                         bounds anyway. */}
-                                    <React.Fragment key={lyricsSetKey}>{lyricsData.map((line, i) => {
+                                    <React.Fragment key={`${lyricsSetKey}-${lyricsFrameEpochRef.current}`}>{lyricsData.map((line, i) => {
                                         if (!line.text) {
                                             if (!isGapLine(i)) return null;   // an empty timestamp: nothing is drawn (no "...")
                                             return <View key={i} onLayout={(e) => { lyricsRowYRef.current.set(i, e.nativeEvent.layout.y); lyricsRowHRef.current.set(i, e.nativeEvent.layout.height); bumpLyricsLayout(); }} style={{ height: 34, marginVertical: 7 }} />;
@@ -2421,9 +2480,7 @@ export default function PlayerScreen() {
                                                 onLayout={onRowLayout}
                                                 style={[s.lyricLine, shadow, { color: textColor }, i === activeLine && s.lyricLineActive]}
                                             >
-                                                {(i === activeLine && line.words && lyricsLive && liveLine && liveLine.d === lyricsData && liveLine.i === i)
-                                                    ? line.words.map((wd, k) => <Text key={k} style={{ color: k <= liveLine.w ? lyricActiveColor : lyricIdleColor }}>{wd.s}</Text>)
-                                                    : line.text}
+                                                {line.text}
                                             </Text>
                                         );
                                     })}</React.Fragment>

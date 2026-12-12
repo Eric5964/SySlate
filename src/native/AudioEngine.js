@@ -28,6 +28,8 @@ export const Event = {
     OutputRouteChanged: 'OutputRouteChanged',
     PlaybackProgressUpdated: 'PlaybackProgressUpdated',
     EndFadeStarted: 'EndFadeStarted',
+    // Folder import / sync: { done, total } files copied so far
+    ImportProgress: 'ImportProgress',
     RemotePlay: 'RemotePlay',
     RemotePause: 'RemotePause',
     RemoteStop: 'RemoteStop',

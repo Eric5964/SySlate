@@ -811,6 +811,9 @@ async function sleepSkipChain(ms) {
 export async function skipWithRamp(direction = 'next') {
     if (skipLock && currentTransitionCrossfading && activeFadeId === null && !rampLock) {
         try {
+            // A fade the native side does not treat as a skip fade (a restart fade) ignores skips in its first half:
+            // do nothing here either, or the lock and the disc would be held for a skip that never happened.
+            if (await AudioEngine.getCrossfadeFirstHalf()) return;
             if ((await AudioEngine.getState()) === State.Playing && (await getCrossfadeEnabled())) {
                 const chainDur = await getCrossfadeDurationSkip();
                 if (chainDur > 0.05) {

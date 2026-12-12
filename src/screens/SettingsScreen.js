@@ -2,8 +2,9 @@ import React, { useState, useEffect, useRef, useMemo, useContext, startTransitio
 import {
     View, Text, StyleSheet, ScrollView, Switch,
     TouchableOpacity, TextInput,
-    Share, Alert, KeyboardAvoidingView, Platform, Dimensions, Animated,
+    Share, Alert, KeyboardAvoidingView, Platform, Dimensions, Animated, Keyboard, TouchableWithoutFeedback,
 } from 'react-native';
+import * as FileSystem from 'expo-file-system';
 import { useScrollToTop } from '@react-navigation/native';
 import { useNavigation } from '@react-navigation/native';
 import BottomSheet from '../components/BottomSheet';
@@ -347,6 +348,21 @@ export default function SettingsScreen() {
     const displayPresets = useMemo(() => mergePresetsForDisplay(customPresets, eqOverrides, presetOrder), [customPresets, eqOverrides, presetOrder]);
     const [showImport, setShowImport] = useState(false);
     const [importText, setImportText] = useState('');
+    const [importFile, setImportFile] = useState(null);   // { name, text } of a settings file picked from Files
+    const pickSettingsFile = async () => {
+        try {
+            let DocumentPicker;
+            try { DocumentPicker = require('expo-document-picker'); } catch { }
+            if (!DocumentPicker?.getDocumentAsync) { Alert.alert('Not available', 'File picking is not part of this build.'); return; }
+            const res = await DocumentPicker.getDocumentAsync({ type: '*/*', copyToCacheDirectory: true });
+            if (res.canceled || !res.assets?.[0]?.uri) return;
+            const a = res.assets[0];
+            const text = await FileSystem.readAsStringAsync(a.uri);
+            FileSystem.deleteAsync(a.uri, { idempotent: true }).catch(() => { });
+            if (!text.trim().startsWith('{') && !text.trim().startsWith('[')) { Alert.alert('Not a settings file', 'That file does not look like an exported SySlate settings file.'); return; }
+            setImportFile({ name: a.name || 'settings file', text });
+        } catch (e) { Alert.alert('Could not read the file', String(e?.message ?? e)); }
+    };
     const { showPlayCount, setShowPlayCount, showSongCovers, setShowSongCovers, artistSeparator, setArtistSeparator, lyricsOn, setLyricsOn, djDisc, setDjDisc, autoShow, setAutoShow, playerRotation, setPlayerRotation, vizMode, setVizMode, playerVizCover, setPlayerVizCover, playerVizBehind, setPlayerVizBehind, djDiscTouch, setDjDiscTouch, setMiniPlayerShadow, useVolumeTags, setUseVolumeTags, shadowsRaw, djDiscRpm, setDjDiscRpm, djDiscType, setDjDiscType, djDiscAssist, setDjDiscAssist, playerOutline, setPlayerOutline, detailOutline, setDetailOutline, setSongPillShadow, playerBtns, setPlayerBtnShown, lyricsResyncSec, setLyricsResyncSec, lyricsOffsetSec, setLyricsOffsetSec, lyricsGapSec, setLyricsGapSec, lyricsArrows, setLyricsArrows, keepScreenAwake, setKeepScreenAwake, statusBar, setStatusBar, corners, setCorners, showPlayerCover, setShowPlayerCover, setCoverShadow, backgroundImageEnabled, setBackgroundImageEnabled, backgroundImageUri, setBackgroundImageUri, crossfadeEnabled, setCrossfadeEnabled, crossfadeDuration, setCrossfadeDuration, crossfadeDurationEndOfTrack, setCrossfadeDurationEndOfTrack, withinTrackNorm, setWithinTrackNorm, betweenTrackNorm, setBetweenTrackNorm, silenceTrim, setSilenceTrim, preAmp, spatialWidth, setSpatialWidth, spatialBalance, setSpatialBalance, monoAudio, setMonoAudio, showPlaylistTrackCount, setShowPlaylistTrackCount, showPlaylistTitles, setShowPlaylistTitles, lyricsScrollLocked, setLyricsScrollLocked, artistDisplayJoin, setArtistDisplayJoin, topBarColor, setTopBarColor, bottomBarColor, setBottomBarColor, setPlaylistCoverShadow, playlistCards, setPlaylistCards, playlistArrow, setPlaylistArrow, ui, setUiShown } = usePreferences();
     const [hdrH, onHdrLayout] = useMeasuredHeight(TOP_PAD + 48 + TOP_FADE);
 
@@ -1933,7 +1949,7 @@ export default function SettingsScreen() {
                         <Text style={s.rowLabel}>Export Settings</Text>
                         <Text style={s.rowSub}>Save all your settings as text to share</Text>
                     </TouchableOpacity>
-                    <TouchableOpacity style={s.row} onPress={() => { setImportText(''); setShowImport(true); }}>
+                    <TouchableOpacity style={s.row} onPress={() => { setImportText(''); setImportFile(null); setShowImport(true); }}>
                         <Text style={s.rowLabel}>Import Settings</Text>
                         <Text style={s.rowSub}>Paste exported settings to restore them</Text>
                     </TouchableOpacity>
@@ -2062,28 +2078,50 @@ export default function SettingsScreen() {
                 </KeyboardAvoidingView>
             </BottomSheet>
 
-            <BottomSheet visible={showImport} onClose={() => setShowImport(false)}
+            <BottomSheet visible={showImport} onClose={() => { Keyboard.dismiss(); setShowImport(false); }}
                 footer={(
-                    <TouchableOpacity style={[s.saveBtn, { backgroundColor: theme.accent, marginTop: 0 }]} onPress={async () => {
+                    <TouchableOpacity disabled={!importFile && !importText.trim()} style={[s.saveBtn, { backgroundColor: theme.accent, marginTop: 0, opacity: (importFile || importText.trim()) ? 1 : 0.4 }]} onPress={async () => {
+                        Keyboard.dismiss();
                         try {
-                            await importAllSettings(importText);
+                            await importAllSettings(importFile ? importFile.text : importText);
                             setShowImport(false);
                             Alert.alert('Done', 'Settings imported. Restart to see all changes.');
-                        } catch { Alert.alert('Import failed', 'Invalid JSON.'); }
+                        } catch { Alert.alert('Import failed', 'That is not a valid settings export.'); }
                     }}>
                         <Text style={[s.saveBtnText, { color: theme.onAccent }]}>Apply Settings</Text>
                     </TouchableOpacity>
                 )}>
-                <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : 'height'} style={{ flex: 1, paddingHorizontal: 20 }}>
-                    <Text style={s.sheetTitle}>Import Settings</Text>
-                    <Text style={{ color: base.textFaint, fontSize: 13, marginBottom: 12 }}>Paste exported JSON:</Text>
-                    <TextInput
-                        style={[s.nameInput, { height: 120, textAlignVertical: 'top', borderColor: theme.accent }]}
-                        value={importText} onChangeText={setImportText}
-                        placeholder="Paste JSON here..." placeholderTextColor="#333"
-                        multiline autoCorrect={false} autoCapitalize="none"
-                    />
-                </KeyboardAvoidingView>
+                {/* Tapping anywhere outside the text box closes the keyboard (it used to stay up and cover the Apply button). */}
+                <TouchableWithoutFeedback onPress={Keyboard.dismiss} accessible={false}>
+                    <View style={{ flex: 1, paddingHorizontal: 20 }}>
+                        <Text style={s.sheetTitle}>Import Settings</Text>
+                        <Text style={{ color: base.textFaint, fontSize: 13, marginBottom: 14 }}>Choose an exported settings file, or paste its contents.</Text>
+                        {importFile ? (
+                            <View style={{ borderWidth: 1, borderColor: theme.accent, borderRadius: corner('button', 14), padding: 14, flexDirection: 'row', alignItems: 'center' }}>
+                                <View style={{ flex: 1 }}>
+                                    <Text style={{ color: base.text, fontSize: 15, fontWeight: '600' }} numberOfLines={1}>{importFile.name}</Text>
+                                    <Text style={{ color: base.textFaint, fontSize: 12, marginTop: 2 }}>Ready to apply</Text>
+                                </View>
+                                <TouchableOpacity onPress={() => setImportFile(null)} hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}>
+                                    <Text style={{ color: theme.accent, fontSize: 14, fontWeight: '600' }}>Remove</Text>
+                                </TouchableOpacity>
+                            </View>
+                        ) : (
+                            <>
+                                <TouchableOpacity onPress={() => { Keyboard.dismiss(); pickSettingsFile(); }} style={{ borderWidth: 1, borderColor: theme.accent, borderRadius: corner('button', 14), paddingVertical: 14, alignItems: 'center' }}>
+                                    <Text style={{ color: theme.accent, fontSize: 15, fontWeight: '700' }}>Choose File</Text>
+                                </TouchableOpacity>
+                                <Text style={{ color: base.textFaint, fontSize: 12, textAlign: 'center', marginVertical: 12 }}>or paste</Text>
+                                <TextInput
+                                    style={[s.nameInput, { height: 110, textAlignVertical: 'top' }]}
+                                    value={importText} onChangeText={setImportText}
+                                    placeholder="Paste the exported text here" placeholderTextColor={base.textFaint}
+                                    multiline autoCorrect={false} autoCapitalize="none"
+                                />
+                            </>
+                        )}
+                    </View>
+                </TouchableWithoutFeedback>
             </BottomSheet>
         </ScreenBackground>
     );

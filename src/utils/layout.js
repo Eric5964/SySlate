@@ -23,7 +23,11 @@ export const PILL_COVER_PAD = (PILL_H - PILL_COVER) / 2;
 // bottom edge, with a soft shadow under it. The
 // bar's contents moved up by the same amount, so nothing below shifts.
 export const TOP_FADE = 6;
-export const TOP_PAD = 56 - TOP_FADE;
+// 56 = a notch phone's status area (47-59) plus a little. Phones with a home button (iPhone 6/7/8/SE: 667-736 tall) have
+// only 20 there, so the same 56 left a 30pt gap above every header and pushed the Player's content down.
+const _win = Dimensions.get('window');
+export const HAS_NOTCH = Math.max(_win.width, _win.height) >= 812;
+export const TOP_PAD = (HAS_NOTCH ? 56 : 29) - TOP_FADE;
 
 // Padding for a song/playlist pill row. With a cover the cover sits the same
 // distance from the left, top and bottom edges; without one the text gets

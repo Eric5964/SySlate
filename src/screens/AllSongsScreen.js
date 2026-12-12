@@ -70,6 +70,12 @@ export default function AllSongsScreen() {
     const [hdrH, onHdrLayout] = useMeasuredHeight(TOP_PAD + 48 + TOP_FADE + 52);
 
     const listRef = useRef(null);
+    // Search cleared (the x or by deleting the text): back to the top of the list.
+    const prevSearchRef = useRef('');
+    useEffect(() => {
+        if (search === '' && prevSearchRef.current !== '') listRef.current?.scrollToOffset?.({ offset: 0, animated: false });
+        prevSearchRef.current = search;
+    }, [search]);
     useScrollToTop(listRef); // tapping the All Songs tab again while already on it scrolls to top
 
     // Tapping the All Songs tab again while already on it also clears the

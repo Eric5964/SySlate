@@ -411,6 +411,7 @@ class AudioEngine: RCTEventEmitter {
             "OutputRouteChanged",
             "PlaybackProgressUpdated",
             "EndFadeStarted",
+            "ImportProgress",
             "VizLevels",
             "RemotePlay",
             "RemotePause",
@@ -6043,11 +6044,26 @@ class AudioEngine: RCTEventEmitter {
             let group = DispatchGroup()
             let slots = DispatchSemaphore(value: 4)
             let copyQueue = DispatchQueue(label: "importFolder.copy", qos: .userInitiated, attributes: .concurrent)
+            // Progress for the loading card in Settings: how many of the files found are done (about 100 updates at most).
+            let totalJobs = jobs.count
+            var doneJobs = 0
+            let reportEvery = max(1, totalJobs / 100)
+            DispatchQueue.main.async { [weak self] in
+                self?.sendEvent(withName: "ImportProgress", body: ["done": 0, "total": totalJobs])
+            }
             for job in jobs {
                 slots.wait()
                 group.enter()
                 copyQueue.async {
                     copyOne(job.0, playlist: job.1, rel: job.2)
+                    var n = 0
+                    locked { doneJobs += 1; n = doneJobs }
+                    if n % reportEvery == 0 || n == totalJobs {
+                        let doneNow = n
+                        DispatchQueue.main.async { [weak self] in
+                            self?.sendEvent(withName: "ImportProgress", body: ["done": doneNow, "total": totalJobs])
+                        }
+                    }
                     slots.signal()
                     group.leave()
                 }

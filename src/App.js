@@ -9,7 +9,7 @@ import { createStackNavigator, TransitionPresets } from '@react-navigation/stack
 import { createBottomTabNavigator } from '@react-navigation/bottom-tabs';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { enableScreens } from 'react-native-screens';
-import AudioEngine, { Capability, usePlaybackState, State } from './native/AudioEngine';
+import AudioEngine, { Capability, usePlaybackState, State, Event } from './native/AudioEngine';
 import { liteMotion } from './utils/liteMotion';
 import { startDebugLogCapture } from './utils/debugLog';
 
@@ -545,7 +545,10 @@ function AppInner() {
     const withBusy = useCallback(async (title, fn) => {
         const releaseHold = holdBackground(10 * 60000);
         const begin = () => setBusy({ title, sub: 'This can take a little while.' });
-        try { return await fn(begin); } finally { releaseHold(); setBusy(null); }
+        // A folder import reports how many files are done: the card shows it as a bar.
+        let progressSub = null;
+        try { progressSub = AudioEngine.addEventListener(Event.ImportProgress, (p) => setBusy(b => (b && p?.total > 0 ? { ...b, done: p.done, total: p.total, sub: 'Copying songs into the app' } : b))); } catch { }
+        try { return await fn(begin); } finally { try { progressSub?.remove(); } catch { } releaseHold(); setBusy(null); }
     }, []);
 
     useEffect(() => {
