@@ -1082,7 +1082,7 @@ export default function PlayerScreen() {
             try {
                 const [q, idx] = await Promise.all([AudioEngine.getQueue(), AudioEngine.getCurrentTrack()]);
                 if (cancelled || !Array.isArray(q) || typeof idx !== 'number') return;
-                for (const t of q.slice(idx + 1, idx + 4)) {
+                for (const t of q.slice(idx + 1, idx + 6)) {
                     if (cancelled) return;
                     if (t?.id && peekLyrics(t.id) === undefined) await getLyrics(t);
                 }
@@ -1574,12 +1574,12 @@ export default function PlayerScreen() {
     useEffect(() => {
         if (!viewMounted.current) { viewMounted.current = true; return; }
         const go = (v, on) => on
-            ? Animated.sequence([Animated.delay(170), Animated.timing(v, { toValue: 1, duration: 260, easing: Easing.out(Easing.cubic), useNativeDriver: true })])
-            : Animated.timing(v, { toValue: 0, duration: 190, easing: Easing.in(Easing.quad), useNativeDriver: true });
+            ? Animated.sequence([Animated.delay(50), Animated.timing(v, { toValue: 1, duration: 170, easing: Easing.out(Easing.cubic), useNativeDriver: true })])
+            : Animated.timing(v, { toValue: 0, duration: 150, easing: Easing.in(Easing.quad), useNativeDriver: true });
         const coverOn = !showingLyrics && !showingDisc;
         // The lyrics coming on right after a song change: the cover shown for them is the NEW song's, which would flash
         // up for the fade. It is hidden at once and the lyrics come in without the usual wait.
-        const withSongChange = showingLyrics && !showingDisc && Date.now() - trackChangedAtRef.current < 600;
+        const withSongChange = showingLyrics && !showingDisc && Date.now() - trackChangedAtRef.current < 1500;
         // The previous change-over must be stopped first. Its delayed "fade in" step could still
         // be waiting (170 ms) when a newer change-over started (a song with lyrics flips the view
         // twice in a row), and then fired afterwards, overwriting the newer one: the disc ended up
@@ -2406,7 +2406,7 @@ export default function PlayerScreen() {
     );
     const coverNode = (
                 <View style={[s.artWrap, frameRotated ? { position: 'absolute', left: fInset.left, top: landscapeCoverTop, width: COVER, height: COVER } : { paddingTop: 20 }]} onLayout={(e) => { vizLay.current.artBottom = e.nativeEvent.layout.y + e.nativeEvent.layout.height; recomputeVizTop(); }}>
-                    <View style={{ width: COVER, height: COVER, opacity: (showingLyrics && !showingDisc && Date.now() - trackChangedAtRef.current < 600) ? 0 : 1 }}>
+                    <View style={{ width: COVER, height: COVER, opacity: (showingLyrics && !showingDisc && Date.now() - trackChangedAtRef.current < 1500) ? 0 : 1 }}>
                         <Animated.View style={[StyleSheet.absoluteFill, { opacity: coverFade }]} pointerEvents={showingDisc || showingLyrics ? 'none' : 'auto'}>
                         <View style={{ flex: 1 }}>
                         {showPlayerCover && (

@@ -72,19 +72,26 @@ export async function getLyrics(song) {
     if (memCache.has(song.id)) return memCache.get(song.id);
     try {
         const lrcUrl = song.url.replace(/\.[a-zA-Z0-9]+$/, '.lrc');
-        let info = await FileSystem.getInfoAsync(lrcUrl);
-        // Just after the app opens the files can still be busy with the library scan or cover work, and a lookup
-        // that comes back "not there" at that moment was remembered as "no lyrics" for the rest of the session.
-        // A negative answer is checked once more a moment later before it is believed.
-        if (!info.exists) {
-            await new Promise(r => setTimeout(r, 700));
-            info = await FileSystem.getInfoAsync(lrcUrl);
+        // Read the file straight away: for a song that has lyrics (the case that matters while a song is changing) that is one
+        // trip over the bridge instead of two (a check that it exists, then the read). Only when that read fails is the
+        // file checked for being there at all.
+        let text = null;
+        try { text = await FileSystem.readAsStringAsync(lrcUrl, { encoding: FileSystem.EncodingType.UTF8 }); } catch { text = null; }
+        if (text === null) {
+            let info = await FileSystem.getInfoAsync(lrcUrl);
+            // Just after the app opens the files can still be busy with the library scan or cover work, and a lookup
+            // that comes back "not there" at that moment was remembered as "no lyrics" for the rest of the session.
+            // A negative answer is checked once more a moment later before it is believed.
+            if (!info.exists) {
+                await new Promise(r => setTimeout(r, 700));
+                info = await FileSystem.getInfoAsync(lrcUrl);
+            }
+            if (!info.exists) {
+                memCache.set(song.id, null);
+                return null;
+            }
+            text = await FileSystem.readAsStringAsync(lrcUrl, { encoding: FileSystem.EncodingType.UTF8 });
         }
-        if (!info.exists) {
-            memCache.set(song.id, null);
-            return null;
-        }
-        const text = await FileSystem.readAsStringAsync(lrcUrl, { encoding: FileSystem.EncodingType.UTF8 });
         const entries = parseLRC(text);
         const result = entries.length ? entries : null;
         memCache.set(song.id, result);
