@@ -871,9 +871,23 @@ export function subscribeArtUpdates(cb) { artListeners.add(cb); return () => art
 // (a list scrolling past the song, the background loader) used to stay invisible to the Player, which only reads
 // currentTrack.artwork — that was the "no cover until another screen is opened" report. PlaybackContext and the open
 // lists listen here, so whichever of them finds a cover first, everyone else learns about it straight away.
+// They are gathered for 150 ms and delivered in one go (the last cover per song wins): during the first scan of a big
+// library a cover is found every few tens of milliseconds, and every delivery makes each open list copy its whole cover map
+// and redraw, so one delivery per cover meant hundreds of redraws a minute. Delivered together, React draws them once.
+const pendingArtFound = new Map();   // songId -> full cover uri
+let pendingArtTimer = null;
 function notifyArtFound(songId, uri) {
-    const shown = listArtUri(uri);
-    for (const cb of artListeners) { try { cb(songId, shown, uri); } catch { } }
+    pendingArtFound.set(songId, uri);
+    if (pendingArtTimer) return;
+    pendingArtTimer = setTimeout(() => {
+        pendingArtTimer = null;
+        const batch = Array.from(pendingArtFound);
+        pendingArtFound.clear();
+        for (const [id, full] of batch) {
+            const shown = listArtUri(full);
+            for (const cb of artListeners) { try { cb(id, shown, full); } catch { } }
+        }
+    }, 150);
 }
 
 const extOfSong = (song) => (song.filename || song.id || '').split('.').pop().toLowerCase();
