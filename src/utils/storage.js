@@ -1559,23 +1559,26 @@ export const getListeningStatsRange = async (range, songs, separators, joinId) =
             if (!Number.isFinite(n) || n < 0 || !Number.isFinite(s) || s < 0) continue;
             const a = agg[k] || (agg[k] = { n: 0, s: 0, t: typeof e.t === 'string' ? e.t : '', a: typeof e.a === 'string' ? e.a : '', id: null });
             a.n += n; a.s += s;
-            if (typeof e.id === 'string' || typeof e.id === 'number') a.id = e.id;
+            // Days are read newest first, so the first id seen is the most recent one: an older day's id can be from before the
+            // library's ids changed (a rescan, an update) and no longer match any song, which left the song without a cover.
+            if (a.id == null && (typeof e.id === 'string' || typeof e.id === 'number')) a.id = e.id;
         }
     }
     const byId = new Map((songs || []).map(x => [x.id, x]));
     // A song that is no longer in the library (removed, or its folder was) keeps its plays in the totals but is not listed.
-    const libKeys = new Set();
-    for (const x of (songs || [])) { libKeys.add(playCountKey(x)); libKeys.add(baseCountKey(x)); libKeys.add(playCountKeyN(x)); libKeys.add(baseCountKeyN(x)); }
+    const libKeys = new Map();   // history key -> the library song it stands for (also how a song whose id changed is found again)
+    for (const x of (songs || [])) for (const k of [playCountKey(x), baseCountKey(x), playCountKeyN(x), baseCountKeyN(x)]) if (!libKeys.has(k)) libKeys.set(k, x);
     let totalPlays = 0, seconds = 0, played = 0;
     const rows = [];
     const artists = {};
     for (const [aggKey, e] of Object.entries(agg)) {
         seconds += e.s;
         if (!(e.n > 0)) continue;
-        const song = e.id != null ? byId.get(e.id) : null;
+        let song = e.id != null ? byId.get(e.id) : null;
         if (!song) {
             const parts = String(aggKey).split('::');   // history keys are the count key without its "pcn:" start
-            if (!libKeys.has('pcn:' + aggKey) && !libKeys.has('pcn:' + parts[0] + '::' + (parts[1] ?? '')) && !libKeys.has(normKey(parts[0], parts[1], parts[2])) && !libKeys.has(normKey(parts[0], parts[1], ''))) { totalPlays += e.n; continue; }
+            song = libKeys.get('pcn:' + aggKey) || libKeys.get('pcn:' + parts[0] + '::' + (parts[1] ?? '')) || libKeys.get(normKey(parts[0], parts[1], parts[2])) || libKeys.get(normKey(parts[0], parts[1], '')) || null;
+            if (!song) { totalPlays += e.n; continue; }
         }
         const title = song ? (song.ourTitle ?? song.title) : e.t;
         const artist = song ? (song.ourArtist ?? song.artist) : e.a;

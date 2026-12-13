@@ -1,7 +1,7 @@
 import React, { useEffect, useLayoutEffect, useState, useRef, useCallback, useMemo, startTransition } from 'react';
-import { View, Text, TouchableOpacity, StyleSheet, Animated, Easing, AppState, useWindowDimensions, PanResponder, StatusBar } from 'react-native';
+import { View, Text, TouchableOpacity, StyleSheet, Animated, Easing, AppState, useWindowDimensions, PanResponder, StatusBar, PixelRatio } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { playerArtUri } from '../utils/embeddedArt';
+import { playerArtUri, getCachedArtFast, subscribeArtReady } from '../utils/embeddedArt';
 import { getProgressSeed } from '../utils/progressSeed';
 import StableArt from '../components/StableArt';
 import MaskedView from '@react-native-masked-view/masked-view';
@@ -38,6 +38,16 @@ import { useCardAnimation } from '@react-navigation/stack';
 import { PlayerFrameContext } from '../context/PlayerFrameContext';
 
 const CONTENT_MAX = 640;
+// Lyric text follows the phone's Text Size setting like any other text (it was switched to a fixed 24 pt in the last round,
+// which made it larger for anyone on a smaller text size). The geometry below is built on fixed-height rows, so the font and
+// the row height are scaled together here, once, instead of letting each Text scale on its own.
+const LYR_SCALE = Math.min(1.3, Math.max(0.85, PixelRatio.getFontScale()));
+const LYR_FS = Math.round(24 * LYR_SCALE * 10) / 10;
+const LYR_LH = Math.round(34 * LYR_SCALE);   // one line's row height
+const LYR_HALF = LYR_LH / 2;                 // where an active line's middle rests
+const LYR_MARGIN = 7;                        // a row's vertical margin
+const LYR_ARROW_FS = Math.round(29 * LYR_SCALE);   // lit-line arrows, scaled with the lyrics text
+const LYR_ARROW_LH = Math.round(43 * LYR_SCALE);
 
 // Opening/closing the Player while it is drawn sideways: slide along the
 // screen's logical bottom, which is a physical side edge. '90deg' comes from
@@ -320,7 +330,9 @@ export default function PlayerScreen() {
     // logical frame; the right column starts one 24 pt gap after it and is
     // one single absolutely-positioned column (top buttons / info+progress /
     // controls) exactly as tall as the cover.
-    const landscapeCoverTop = Math.max(fInset.top, Math.round((frameH - fInset.bottom - COVER) / 2));
+    // Centred between the two real edges of the screen (not between the top and the bottom inset), so the cover, the disc and
+    // the lyrics box have the same space above and below.
+    const landscapeCoverTop = Math.max(fInset.top, Math.round((frameH - COVER) / 2));
     const rightColumnLeft = fInset.left + COVER + 44;
     const rightColumnRight = fInset.right + 16;
     const landscapeVizTop = Math.round(landscapeCoverTop + COVER / 2);
@@ -978,14 +990,25 @@ export default function PlayerScreen() {
     }, []);
 
     const displayTitle = currentTrack?.ourTitle ?? currentTrack?.title ?? '—';
-    // No per-song embedded-artwork (ID3/FLAC picture tag) extraction exists
-    // anywhere in this codebase yet — currentTrack.artwork is never actually
-    // populated, so "song covers" were always silently falling back to the
-    // note glyph. This falls back to the PLAYLIST's cover image instead,
-    // which is real data we already have. True per-file embedded artwork
-    // would need a native module or a metadata-parsing library — a separate,
-    // bigger feature if you want it.
-    const artwork = playerArtUri(currentTrack?.artwork);
+    // currentTrack.artwork is attached by PlaybackContext — from the cover cache at the moment the song changes, or by
+    // the background extraction a moment later — and a cover found by any other screen is now pushed into it there too
+    // (see subscribeArtUpdates in PlaybackContext). This is only the last resort for the one case that can still miss
+    // it (a restored or primed song whose artwork was not attached): one in-memory cache read, not a watch loop. A cover
+    // that turns up after this arrives through PlaybackContext, and the 720px copy through subscribeArtReady below.
+    const [artFallback, setArtFallback] = useState(null);   // { id, uri }
+    useEffect(() => {
+        const id = currentTrack?.id;
+        if (!id || currentTrack?.artwork) return undefined;
+        let dead = false;
+        getCachedArtFast(currentTrack).then(uri => { if (!dead && uri) setArtFallback({ id, uri }); }).catch(() => { });
+        return () => { dead = true; };
+    }, [currentTrack?.id, currentTrack?.artwork]);
+    // The 720px copy of a cover is made on its first draw (see playerArtUri). When it is ready the screen has to redraw
+    // to pick it up: keeping the full-size picture means iOS decodes it again on every opening and rotation, because it
+    // does not hold images that large in its decoded-image cache — which is what a late or blank cover looked like.
+    const [, setArtRevision] = useState(0);
+    useEffect(() => subscribeArtReady(() => setArtRevision(v => v + 1)), []);
+    const artwork = playerArtUri(currentTrack?.artwork || (artFallback && artFallback.id === currentTrack?.id ? artFallback.uri : undefined));
     const pct = justSwitched ? (switchProg.duration > 0 ? Math.min(1, switchProg.position / switchProg.duration) : 0) : (progress.duration > 0 ? progress.position / progress.duration : 0);
 
     // Lyrics: 'off' never even attempts a .lrc lookup (no wasted file I/O
@@ -1535,7 +1558,9 @@ export default function PlayerScreen() {
     // transparent on top of each other (the old cover-peeking-through).
     const lyricsFade = useRef(new Animated.Value(showingLyrics ? 1 : 0)).current; // lyrics layer
     const coverFade = useRef(new Animated.Value(showingLyrics || showingDisc ? 0 : 1)).current; // cover layer
-    // The lyrics layer's opacity is lyricsFade x lyricsShown, both ALWAYS attached to the view.
+    // The lyrics layer itself fades with lyricsFade; the list inside it fades in separately with lyricsShown (so the
+    // picture of the previous song's lines, which is NOT inside the list, can stay while the new set is placed). The
+    // arrows sit next to the list and fade with both.
     // It used to be `lyricsPlaced ? lyricsFade : 0`, which attached and detached lyricsFade every
     // time the lyrics view was left or opened. A detached native-driven value keeps running (or
     // stops) out of sight and is out of step when it is attached again, so pressing the view
@@ -1608,38 +1633,10 @@ export default function PlayerScreen() {
     // Every programmatic scroll also records the offset here, so a frame swap
     // (which remounts the native ScrollView) can mount the new one exactly
     // where the old one was without waiting for an onScroll event.
-    // Animated moves are run here (about 200 ms, ease-out, frame by frame) instead of by the native animated
-    // scrollTo: that one takes about half a second and restarts with a fresh ease-in on every call, which for fast
-    // lyrics (a line every few hundred ms) made the list lag behind the lit line and move in jerks. A new target
-    // here starts from where the list is right now and never has an ease-in, so quick changes blend together.
-    const lyricsTweenRef = useRef({ raf: null, pos: 0, at: 0 });   // at: when JS last moved the list (scroll events arrive a frame or two late, and an echo of our own move must not overwrite pos)
-    const cancelLyricsTween = () => {
-        const tw = lyricsTweenRef.current;
-        if (tw.raf != null) { cancelAnimationFrame(tw.raf); tw.raf = null; }
-    };
-    useEffect(() => () => cancelLyricsTween(), []);
     const scrollLyrics = (y, animated) => {
         const target = Math.max(0, y);
-        const tw = lyricsTweenRef.current;
-        cancelLyricsTween();
         lyricsOffsetRef.current = target;
-        const from = tw.pos;
-        const dist = target - from;
-        if (!animated || Math.abs(dist) < 0.5 || Math.abs(dist) > COVER * 1.6) {
-            tw.pos = target; tw.at = Date.now();
-            lyricsScrollRef.current?.scrollTo({ y: target, animated: false });
-            return;
-        }
-        const t0 = Date.now();
-        const dur = Math.min(260, Math.max(140, Math.abs(dist) * 2.2));
-        const step = () => {
-            const k = Math.min(1, (Date.now() - t0) / dur);
-            const e = 1 - Math.pow(1 - k, 3);
-            tw.pos = from + dist * e; tw.at = Date.now();
-            lyricsScrollRef.current?.scrollTo({ y: tw.pos, animated: false });
-            tw.raf = k < 1 ? requestAnimationFrame(step) : null;
-        };
-        tw.raf = requestAnimationFrame(step);
+        lyricsScrollRef.current?.scrollTo({ y: target, animated: !!animated });
     };
     const lyricsRowYRef = useRef(new Map());
     const lyricsRowHRef = useRef(new Map());   // each row's height (a long line wraps to 2 or 3 lines)
@@ -1653,7 +1650,9 @@ export default function PlayerScreen() {
     // Every new lyric set (a different song's lines) gets a new key, so its rows
     // remount and report their real positions through onLayout.
     const lyricsSetRef = useRef({ data: undefined, n: 0 });
+    const prevSetDataRef = useRef(undefined);   // the set of lines that was on screen before the current one
     if (lyricsSetRef.current.data !== lyricsData) {
+        prevSetDataRef.current = lyricsSetRef.current.data;
         lyricsSetRef.current = { data: lyricsData, n: lyricsSetRef.current.n + 1 };
         // The previous song's positions must not be readable for the new lines: the remount
         // below makes every row report a fresh one, and until then "not measured" is correct.
@@ -1671,7 +1670,38 @@ export default function PlayerScreen() {
     // with the list whenever the set of lines changes.
     // A layout effect, so the hide below lands before the new lines are first painted: as a normal effect the new song's
     // rows were drawn for one frame at the old song's scroll offset before lyricsShown went to 0.
+    // Song to song with the lyrics open: the old lines are drawn once more as a still picture (where they were, as lit as
+    // they were) and stay there until the new song's lines are actually on their line, then the two cross-fade. Fading
+    // the picture on its own the moment the new set arrived (while the new lines were still hidden) is what left the
+    // box empty for the placing wait.
+    const [lyricsGhost, setLyricsGhost] = useState(null);
+    const lyricsGhostOp = useRef(new Animated.Value(0)).current;
+    const lyricsGhostRef = useRef(null);   // the ghost currently drawn (a state read inside the fade callback would be late)
+    const lastLitRef = useRef({ data: undefined, line: -1 });   // the lit line of the last committed render
+    const fadeGhostOut = () => {
+        if (!lyricsGhostRef.current) return;
+        const anim = Animated.timing(lyricsGhostOp, { toValue: 0, duration: 220, easing: Easing.out(Easing.cubic), useNativeDriver: true });
+        anim.start(({ finished }) => {
+            if (!finished) return;
+            lyricsGhostRef.current = null;
+            setLyricsGhost(null);
+        });
+    };
+    const clearGhost = () => {
+        lyricsGhostOp.stopAnimation();
+        lyricsGhostOp.setValue(0);
+        if (lyricsGhostRef.current) { lyricsGhostRef.current = null; setLyricsGhost(null); }
+    };
     useLayoutEffect(() => {
+        const prevOffset = lyricsOffsetRef.current;
+        const prevData = prevSetDataRef.current;
+        if (showingLyrics && lyricsPlacedRef.current && prevData && prevData.length && lyricsData && lyricsData.length && lastLitRef.current.data === prevData) {
+            lyricsGhostOp.stopAnimation();
+            lyricsGhostOp.setValue(1);
+            const ghost = { data: prevData, offset: prevOffset, line: lastLitRef.current.line };
+            lyricsGhostRef.current = ghost;
+            setLyricsGhost(ghost);
+        }
         lyricsScrollY.setValue(0);
         lyricsOffsetRef.current = 0;
         scrollLyrics(0, false);
@@ -1725,8 +1755,6 @@ export default function PlayerScreen() {
         else lyricsFrameEpochRef.current += 1;
         lyricsRowYRef.current.clear();
         lyricsRowHRef.current.clear();
-        cancelLyricsTween();
-        lyricsTweenRef.current.pos = lyricsOffsetRef.current;   // the rebuilt list starts at the offset it was given
         // The list is rebuilt, so a drag in progress is over: back to following the song (see onScrollBeginDrag).
         if (lyricsResyncTimer.current) { clearTimeout(lyricsResyncTimer.current); lyricsResyncTimer.current = null; }
         setLyricsManualScroll(false);
@@ -1795,6 +1823,8 @@ export default function PlayerScreen() {
         if (!lyricsPlacedRef.current) {
             lyricsPlacedRef.current = true;
             setLyricsPlaced(true);
+            // The new lines are in place: the picture of the previous song's lines can go as they fade in.
+            fadeGhostOut();
             const waited = Date.now() - lyricsWaitSince.current;
             if (waited > 700) console.log(`[LYRICS] put on its line after ${waited} ms`);
         }
@@ -1807,12 +1837,13 @@ export default function PlayerScreen() {
         // Closing: 1 again so the lyrics fade out with their layer, but only if they were showing (this runs before the
         // reset effect below, so the ref still holds the state they were left in). Closed before they were placed, the
         // layer was still near 0 and setting 1 here made it pop up to whatever it had reached.
-        if (!showingLyrics) { if (lyricsPlacedRef.current) lyricsShown.setValue(1); return; }
+        if (!showingLyrics) { if (lyricsPlacedRef.current) lyricsShown.setValue(1); if (lyricsGhostRef.current) clearGhost(); return; }
         if (!lyricsPlaced) { lyricsShown.setValue(0); return; }
-        const anim = Animated.timing(lyricsShown, { toValue: 1, duration: 300, easing: Easing.out(Easing.cubic), useNativeDriver: true });
+        const anim = Animated.timing(lyricsShown, { toValue: 1, duration: 220, easing: Easing.out(Easing.cubic), useNativeDriver: true });
         lyricsShownAnimRef.current = anim;
         anim.start(() => { if (lyricsShownAnimRef.current === anim) lyricsShownAnimRef.current = null; });
     }, [lyricsPlaced, showingLyrics, lyricsShown]);
+    useEffect(() => { lastLitRef.current = { data: lyricsData, line: activeLine }; });
     useEffect(() => {
         if (!showingLyrics || lyricsPlaced) return undefined;
         // Shown after 250 ms even without a position, but not while NO row has been measured yet (the list would then be
@@ -1879,9 +1910,9 @@ export default function PlayerScreen() {
             let target;
             // Halfway between the BOTTOM of the line before and the TOP of the line after (the line before can be 2 or 3
             // lines tall). The 17 is half of a one-line row: the spot an active line's middle rests on.
-            if (hasPrev && hasNext) target = (yPrev + (lyricsRowHRef.current.get(prev) ?? 34) + yNext) / 2;
-            else if (hasPrev) target = yPrev + 17;
-            else if (hasNext) target = yNext + 17;
+            if (hasPrev && hasNext) target = (yPrev + (lyricsRowHRef.current.get(prev) ?? LYR_LH) + yNext) / 2;
+            else if (hasPrev) target = yPrev + LYR_HALF;
+            else if (hasNext) target = yNext + LYR_HALF;
             else return;
             scrollLyrics(Math.max(0, target - (COVER) * 0.5), !skipAnimation);
             if (effectiveLyricsProgress.duration > 0) {
@@ -1922,7 +1953,7 @@ export default function PlayerScreen() {
             const firstIdx = Math.max(0, (lyricsData || []).findIndex(l => l.text));   // an empty first timestamp has no row
             const firstY = lyricsRowYRef.current.get(firstIdx);
             if (firstY === undefined && lyricsData?.length) return;
-            const preRollY = firstY === undefined ? 0 : Math.max(0, firstY + 17 - (COVER) * 0.5);
+            const preRollY = firstY === undefined ? 0 : Math.max(0, firstY + LYR_HALF - (COVER) * 0.5);
             scrollLyrics(preRollY, !skipAnimation);
             if (isRealPosition) {
                 wasShowingLyricsRef.current = true;
@@ -1956,7 +1987,7 @@ export default function PlayerScreen() {
         // instead means the used/empty space splits evenly top and bottom —
         // matching how the cover fills that box symmetrically, which is the
         // actual ask ("symmetrical around the song cover").
-        scrollLyrics(Math.max(0, y + 17 - (COVER) * 0.5), !skipAnimation);
+        scrollLyrics(Math.max(0, y + LYR_HALF - (COVER) * 0.5), !skipAnimation);
         wasShowingLyricsRef.current = true;
         lyricsJustJumpedRef.current = false;
         markLyricsPlaced();
@@ -2470,7 +2501,7 @@ export default function PlayerScreen() {
                                 // cover" — matching the art's own footprint exactly
                                 // (top: 0, height: width-56) instead of guessing at a
                                 // taller offset box fixes both at once.
-                                style={[{ position: 'absolute', top: 0, height: COVER, left: 0, right: 0 }, { opacity: lyricsOpacity, overflow: 'hidden' }]}
+                                style={[{ position: 'absolute', top: 0, height: COVER, left: 0, right: 0 }, { opacity: lyricsFade, overflow: 'hidden' }]}
                                 pointerEvents={showingLyrics ? 'auto' : 'none'}
                             >
                                 <MaskedView
@@ -2485,18 +2516,20 @@ export default function PlayerScreen() {
                                     // the rotation veil is fading out.
                                     key={frameRotated ? 'lyrics-landscape' : 'lyrics-portrait'}
                                     contentOffset={{ x: 0, y: lyricsOffsetRef.current }}
-                                    style={{ flex: 1 }}
+                                    // The hide/fade-in of a new set of lines (lyricsShown) is on the list itself, not on the layer around
+                                    // it: the layer also holds the fading picture of the previous song's lines, which must stay visible.
+                                    style={{ flex: 1, opacity: lyricsShown }}
                                     // Half the box above the first line and below the last one (in points: a percent padding is
                                     // a share of the WIDTH, which was 40 percent here, so the first line sat above the middle and
                                     // the view could never put it, or the last line, where every other line sits). 7 is a row's margin.
-                                    contentContainerStyle={[s.lyricsContent, { paddingTop: (COVER) * 0.5 - 24, paddingBottom: (COVER) * 0.5 }]}
+                                    contentContainerStyle={[s.lyricsContent, { paddingTop: (COVER) * 0.5 - (LYR_HALF + LYR_MARGIN), paddingBottom: (COVER) * 0.5, paddingHorizontal: (frameRotated && lyricsArrows) ? 30 : 6 }]}
                                     showsVerticalScrollIndicator={false}
                                     scrollEnabled={showingLyrics && !lyricsScrollLocked}
                                     onScroll={Animated.event(
                                         [{ nativeEvent: { contentOffset: { y: lyricsScrollY } } }],
                                         {
                                             useNativeDriver: true,
-                                            listener: (e) => { lyricsOffsetRef.current = e.nativeEvent.contentOffset.y; const tw = lyricsTweenRef.current; if (tw.raf == null && Date.now() - tw.at > 150) tw.pos = e.nativeEvent.contentOffset.y; },
+                                            listener: (e) => { lyricsOffsetRef.current = e.nativeEvent.contentOffset.y; },
                                         }
                                     )}
                                     scrollEventThrottle={16}
@@ -2506,7 +2539,6 @@ export default function PlayerScreen() {
                                         if (h > 0 && !lyricsPlacedRef.current) setLyricsLayoutVersion(v => v + 1);
                                     }}
                                     onScrollBeginDrag={() => {
-                                        cancelLyricsTween();
                                         if (lyricsResyncTimer.current) clearTimeout(lyricsResyncTimer.current);
                                         setLyricsManualScroll(true);
                                         // Safety net: if the drag is taken over (the rotated close gesture, a remount) the end events
@@ -2533,7 +2565,7 @@ export default function PlayerScreen() {
                                     <React.Fragment key={`${lyricsSetKey}-${lyricsFrameEpochRef.current}`}>{lyricsData.map((line, i) => {
                                         if (!line.text) {
                                             if (!isGapLine(i)) return null;   // an empty timestamp: nothing is drawn (no "...")
-                                            return <View key={i} onLayout={(e) => { lyricsRowYRef.current.set(i, e.nativeEvent.layout.y); lyricsRowHRef.current.set(i, e.nativeEvent.layout.height); bumpLyricsLayout(); }} style={{ height: 34, marginVertical: 7 }} />;
+                                            return <View key={i} onLayout={(e) => { lyricsRowYRef.current.set(i, e.nativeEvent.layout.y); lyricsRowHRef.current.set(i, e.nativeEvent.layout.height); bumpLyricsLayout(); }} style={{ height: LYR_LH, marginVertical: LYR_MARGIN }} />;
                                         }
                                         // Plain text, one Text per line, never swapped for another structure, so nothing can
                                         // shift. The top/bottom fade is the MaskedView around this list, not a change to the text.
@@ -2545,13 +2577,31 @@ export default function PlayerScreen() {
                                                 key={i}
                                                 allowFontScaling={false}
                                                 onLayout={onRowLayout}
-                                                style={[s.lyricLine, shadow, { color: textColor }, i === activeLine && s.lyricLineActive]}
+                                                style={[s.lyricLine, { fontSize: LYR_FS, lineHeight: LYR_LH }, shadow, { color: textColor }, i === activeLine && s.lyricLineActive]}
                                             >
                                                 {line.text}
                                             </Text>
                                         );
                                     })}</React.Fragment>
                                 </Animated.ScrollView>
+                                {lyricsGhost ? (
+                                    <Animated.View pointerEvents="none" style={{ position: 'absolute', left: 0, right: 0, top: 0, bottom: 0, overflow: 'hidden', opacity: lyricsGhostOp }}>
+                                        <View style={{ transform: [{ translateY: -lyricsGhost.offset }], paddingTop: (COVER) * 0.5 - (LYR_HALF + LYR_MARGIN), paddingHorizontal: (frameRotated && lyricsArrows) ? 30 : 6 }}>
+                                            {lyricsGhost.data.map((line, i, arr) => {
+                                                if (!line.text) {
+                                                    const gap = lyricsGapSec > 0 && !!arr[i + 1] && (arr[i + 1].time - line.time) >= lyricsGapSec;
+                                                    return gap ? <View key={i} style={{ height: LYR_LH, marginVertical: LYR_MARGIN }} /> : null;
+                                                }
+                                                return (
+                                                    <Text key={i} allowFontScaling={false}
+                                                        style={[s.lyricLine, { fontSize: LYR_FS, lineHeight: LYR_LH }, { textShadowColor: base.bg, textShadowOffset: { width: 0, height: 0 }, textShadowRadius: 4 }, { color: i === lyricsGhost.line ? lyricActiveColor : lyricIdleColor }]}>
+                                                        {line.text}
+                                                    </Text>
+                                                );
+                                            })}
+                                        </View>
+                                    </Animated.View>
+                                ) : null}
                                 </MaskedView>
                             </Animated.View>
                         )}
@@ -2564,7 +2614,7 @@ export default function PlayerScreen() {
                                     const color = (activeLine >= 0 && lyricsData[activeLine]?.text) ? lyricActiveColor : lyricIdleColor;
                                     // Measured on a screenshot: with +4 the triangle's middle sat about 3 pt below the middle of the lit line (between the
                                     // middle of the lowercase letters and the middle of the capitals). +1 puts it on it.
-                                    const top = (COVER) * 0.5 - 57 / 2 + 1;
+                                    const top = (COVER) * 0.5 - LYR_ARROW_LH / 2 - 3;
                                     // The arrow layer is inset 28 pt beyond the
                                     // lyrics box, so in a rotated frame its own left
                                     // edge is 28 pt before the box (which starts at
@@ -2878,7 +2928,7 @@ const s = StyleSheet.create({
     // same 800 weight always; active vs inactive is still clearly
     // distinguished by color/opacity alone (see the color/opacity props
     // where this style gets applied), just without the reflow.
-    lyricArrow: { position: 'absolute', top: 0, fontSize: 39, lineHeight: 57, fontWeight: '700' },
+    lyricArrow: { position: 'absolute', top: 0, fontSize: LYR_ARROW_FS, lineHeight: LYR_ARROW_LH, fontWeight: '700' },
     lyricLine: { fontSize: 24, lineHeight: 34, fontWeight: '800', textAlign: 'center', marginVertical: 7 },
     // Two fixes here per direct feedback:
     // 1. "too bolded, just a normal bold ideally, noticeable but not over

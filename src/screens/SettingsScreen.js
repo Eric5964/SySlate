@@ -810,9 +810,15 @@ export default function SettingsScreen() {
         );
     };
     const pathLower = (scanPath ?? '').toLowerCase();
-    const isLiveContainer = pathLower.includes('livecontainer');
-    const isSideStore = !isLiveContainer && !!scanPath;
-    const showBoth = !scanPath || (!isLiveContainer && !isSideStore);
+    // Under LiveContainer the app's own Documents folder sits INSIDE LiveContainer's Documents, as
+    // .../Documents/Data/Application/<app's folder>/Documents, and the path never says "livecontainer", so it is recognised
+    // by that nesting (the folder name — usually a UUID, but not guaranteed — is then shown in the steps below). Any other
+    // path is a normal install.
+    const lcMatch = (scanPath ?? '').match(/\/Documents\/Data\/Application\/([^/]+)\/Documents(?:\/|$)/i);
+    const lcId = lcMatch ? lcMatch[1] : null;
+    const isLiveContainer = !!lcMatch || pathLower.includes('livecontainer');
+    const showBoth = !scanPath;                       // path not known yet: show both
+    const showNormal = showBoth || (!!scanPath && !isLiveContainer);
 
     const themeEntries = Object.entries(THEMES);
     const swatchRows = [themeEntries.slice(0, 5), themeEntries.slice(5, 10)];
@@ -1289,7 +1295,7 @@ export default function SettingsScreen() {
                 {!isHidden('playback') && (<>
 
                 <Section title="Volume Leveling">
-                    {chipRow(VOLUME_MODES, (id) => volumeMode === id, applyVolumeMode, { paddingTop: 8 })}
+                    {chipRow(VOLUME_MODES, (id) => volumeMode === id, applyVolumeMode)}
                     <Text style={s.chipNote}>{volumeModeNote}</Text>
                     {(volumeMode === 'match' || volumeMode === 'both') ? volumeTagToggle : null}
                 </Section>
@@ -1564,6 +1570,9 @@ export default function SettingsScreen() {
                     {toggle('Cover', 'Album art in the Player', showPlayerCover, setShowPlayerCover, true)}
                     {toggle('Lyrics', 'A synced lyrics view for songs that have it', lyricsOn, setLyricsOn)}
                     {lyricsOn && (<>
+                    {toggle('Unscrollable Lyrics', 'Disables swiping to scroll the lyrics', lyricsScrollLocked, setLyricsScrollLocked)}
+                    {/* Only meaningful while the lyrics can be scrolled by hand: it is how long they stay where you left them. */}
+                    {!lyricsScrollLocked && (<>
                     <Text style={[s.sliderSub, { paddingTop: 6 }]}>Resync Delay</Text>
                     <Text style={s.sliderNote}>
                         How long lyrics stay where you scrolled before following the song again
@@ -1574,6 +1583,7 @@ export default function SettingsScreen() {
                         onSlidingComplete={v => { setLyricsResyncLocal(v); setLyricsResyncSec(v); }}
                         minimumTrackTintColor={theme.accent} thumbTintColor={theme.accent} />
                     <View style={s.sliderEnds}><Text style={s.sliderEnd}>0s</Text><Text style={s.sliderEnd}>6s</Text></View>
+                    </>)}
                     <Text style={[s.sliderSub, { paddingTop: 14 }]}>Sync Offset</Text>
                     <Text style={s.sliderNote}>
                         Adjusts lyrics timing, positive shows lines sooner
@@ -1597,7 +1607,6 @@ export default function SettingsScreen() {
                         minimumTrackTintColor={theme.accent} thumbTintColor={theme.accent} />
                     <View style={s.sliderEnds}><Text style={s.sliderEnd}>Off</Text><Text style={s.sliderEnd}>30s</Text></View>
                     {toggle('Line Arrows', 'Small arrows at the left and right edge showing where the lyrics are', lyricsArrows, setLyricsArrows)}
-                    {toggle('Unscrollable Lyrics', 'Disables swiping to scroll the lyrics', lyricsScrollLocked, setLyricsScrollLocked)}
                     </>)}
                     {toggle('DJ Disc', 'A spinning record you can scratch', djDisc, setDjDisc)}
                     {djDisc && (<>
@@ -1879,22 +1888,20 @@ export default function SettingsScreen() {
                         <View style={s.locBlock}>
                             <Text style={s.locHeading}>If using LiveContainer</Text>
                             <Text style={s.locBody}>
-                                Files → On My iPhone → LiveContainer → Data → Application → (SySlate's app ID) → Documents
+                                Files → On My iPhone → LiveContainer → Data → Application → {lcId || "(a folder with a long ID: SySlate's)"} → Documents
+                            </Text>
+                            <Text style={[s.locNote, { marginTop: 6 }]}>
+                                Start at On My iPhone in the Files app (a file manager like Filza is not needed). If LiveContainer shows
+                                under another name there, open that one. If SySlate was moved to LiveContainer's shared storage, its
+                                folder is not shown in Files; Sync Folder / Import Songs still work.
                             </Text>
                         </View>
                     )}
-                    {(showBoth || isSideStore) && (
+                    {showNormal && (
                         <View style={s.locBlock}>
-                            <Text style={s.locHeading}>If using SideStore</Text>
+                            <Text style={s.locHeading}>If installed normally (AltStore, SideStore, a signed IPA)</Text>
                             <Text style={s.locBody}>
-                                Files → On My iPhone → SideStore → Data → Application → (SySlate's app ID) → Documents
-                            </Text>
-                            <Text style={[s.locNote, { marginTop: 6 }]}>
-                                Known issue: on some SideStore installs this Documents folder shows as empty/unreachable
-                                even though the path above is correct — a sandboxing limitation on SideStore's side, not
-                                something adding files elsewhere (like a manually made top-level "SySlate" folder) works
-                                around, since that folder isn't actually connected to the app's real storage.
-                                Use Library → Import Songs to add music without needing that folder.
+                                Files → On My iPhone → SySlate
                             </Text>
                         </View>
                     )}

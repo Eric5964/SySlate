@@ -49,6 +49,13 @@ const thumbNames = new Set();
 const thumbQueued = new Set();
 let thumbQueue = [];
 let thumbRunning = false;
+// A view that draws a cover needs to know when a better-prepared copy of it exists. The first draw of a song uses the
+// full-size picture and the 720px copy (see playerArtUri) is only made in the background afterwards; without a signal
+// the view kept drawing the huge original, which iOS does not hold in its decoded-image cache, so it was decoded again
+// on every opening and rotation — which shows up as a cover that arrives late or stays blank.
+const artReadyListeners = new Set();
+// cb(fullArtUri) is called when the Player-size copy of that cover has been made.
+export function subscribeArtReady(cb) { artReadyListeners.add(cb); return () => artReadyListeners.delete(cb); }
 
 function thumbNameFor(uri) {
     const file = uri.split('/').pop() || '';
@@ -73,7 +80,10 @@ async function runMidQueue() {
         const { uri, name } = midQueue.shift();
         try {
             const ok = await AudioEngine.makeThumbnail(uri, MID_DIR + name, MID_PX);
-            if (ok) midNames.add(name);
+            if (ok) {
+                midNames.add(name);
+                for (const cb of artReadyListeners) { try { cb(uri); } catch { } }
+            }
         } catch { }
         await new Promise(r => setTimeout(r, 40));
     }
@@ -839,6 +849,7 @@ async function extractEmbeddedArtUncached(song) {
             await FileSystem.deleteAsync(existing.uri, { idempotent: true }).catch(() => { });
         }
         await saveCacheEntry(song.id, { uri: dest, fp, ...(ext === 'mp3' ? { m3: 1 } : {}), ...((ext === 'm4a' || ext === 'mp4' || ext === 'alac') ? { m4: 1 } : {}) });
+        notifyArtFound(song.id, dest);
         return dest;
     } catch (e) {
         console.error('extractEmbeddedArt:', e);
@@ -856,6 +867,14 @@ const MAX_LARGE_PICTURE_BYTES = 80 * 1024 * 1024;
 const artListeners = new Set();
 // cb(songId, listUri, fullUri) is called when a cover turns up later than the lists first asked for it.
 export function subscribeArtUpdates(cb) { artListeners.add(cb); return () => artListeners.delete(cb); }
+// Every cover that gets written to the cache is announced, not only the large ones: a cover extracted by another screen
+// (a list scrolling past the song, the background loader) used to stay invisible to the Player, which only reads
+// currentTrack.artwork — that was the "no cover until another screen is opened" report. PlaybackContext and the open
+// lists listen here, so whichever of them finds a cover first, everyone else learns about it straight away.
+function notifyArtFound(songId, uri) {
+    const shown = listArtUri(uri);
+    for (const cb of artListeners) { try { cb(songId, shown, uri); } catch { } }
+}
 
 const extOfSong = (song) => (song.filename || song.id || '').split('.').pop().toLowerCase();
 const LARGE_ART_EXT = new Set(['flac', 'm4a', 'mp4', 'alac']);
@@ -896,8 +915,7 @@ export async function extractLargeEmbeddedArt(song) {
         if (!ok) return null;   // could not copy (or an older build without the copy call): try again next time
         await makeListThumbNow(dest);
         await saveCacheEntry(song.id, { uri: dest, fp, bc: 1 });
-        const shown = listArtUri(dest);
-        for (const cb of artListeners) { try { cb(song.id, shown, dest); } catch { } }
+        notifyArtFound(song.id, dest);
         return dest;
     } catch (e) {
         console.error('extractLargeEmbeddedArt:', e);
