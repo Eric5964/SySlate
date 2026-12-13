@@ -1570,21 +1570,7 @@ export default function SettingsScreen() {
                     {toggle('Cover', 'Album art in the Player', showPlayerCover, setShowPlayerCover, true)}
                     {toggle('Lyrics', 'A synced lyrics view for songs that have it', lyricsOn, setLyricsOn)}
                     {lyricsOn && (<>
-                    {toggle('Unscrollable Lyrics', 'Disables swiping to scroll the lyrics', lyricsScrollLocked, setLyricsScrollLocked)}
-                    {/* Only meaningful while the lyrics can be scrolled by hand: it is how long they stay where you left them. */}
-                    {!lyricsScrollLocked && (<>
-                    <Text style={[s.sliderSub, { paddingTop: 6 }]}>Resync Delay</Text>
-                    <Text style={s.sliderNote}>
-                        How long lyrics stay where you scrolled before following the song again
-                    </Text>
-                    <Text style={[s.sliderVal, { color: theme.accent }]}>{lyricsResyncLocal.toFixed(1)}s</Text>
-                    <PureSlider guardScroll style={s.slider} minimumValue={0} maximumValue={6} step={0.5} value={lyricsResyncLocal}
-                        onValueChange={setLyricsResyncLocal}
-                        onSlidingComplete={v => { setLyricsResyncLocal(v); setLyricsResyncSec(v); }}
-                        minimumTrackTintColor={theme.accent} thumbTintColor={theme.accent} />
-                    <View style={s.sliderEnds}><Text style={s.sliderEnd}>0s</Text><Text style={s.sliderEnd}>6s</Text></View>
-                    </>)}
-                    <Text style={[s.sliderSub, { paddingTop: 14 }]}>Sync Offset</Text>
+                    <Text style={[s.sliderSub, { paddingTop: 6 }]}>Sync Offset</Text>
                     <Text style={s.sliderNote}>
                         Adjusts lyrics timing, positive shows lines sooner
                     </Text>
@@ -1607,6 +1593,20 @@ export default function SettingsScreen() {
                         minimumTrackTintColor={theme.accent} thumbTintColor={theme.accent} />
                     <View style={s.sliderEnds}><Text style={s.sliderEnd}>Off</Text><Text style={s.sliderEnd}>30s</Text></View>
                     {toggle('Line Arrows', 'Small arrows at the left and right edge showing where the lyrics are', lyricsArrows, setLyricsArrows)}
+                    {toggle('Unscrollable Lyrics', 'Disables swiping to scroll the lyrics', lyricsScrollLocked, setLyricsScrollLocked)}
+                    {/* Only meaningful while the lyrics can be scrolled by hand: it is how long they stay where you left them. */}
+                    {!lyricsScrollLocked && (<>
+                    <Text style={[s.sliderSub, { paddingTop: 6 }]}>Resync Delay</Text>
+                    <Text style={s.sliderNote}>
+                        How long lyrics stay where you scrolled before following the song again
+                    </Text>
+                    <Text style={[s.sliderVal, { color: theme.accent }]}>{lyricsResyncLocal.toFixed(1)}s</Text>
+                    <PureSlider guardScroll style={s.slider} minimumValue={0} maximumValue={6} step={0.5} value={lyricsResyncLocal}
+                        onValueChange={setLyricsResyncLocal}
+                        onSlidingComplete={v => { setLyricsResyncLocal(v); setLyricsResyncSec(v); }}
+                        minimumTrackTintColor={theme.accent} thumbTintColor={theme.accent} />
+                    <View style={s.sliderEnds}><Text style={s.sliderEnd}>0s</Text><Text style={s.sliderEnd}>6s</Text></View>
+                    </>)}
                     </>)}
                     {toggle('DJ Disc', 'A spinning record you can scratch', djDisc, setDjDisc)}
                     {djDisc && (<>

@@ -1594,7 +1594,7 @@ export default function PlayerScreen() {
         // fade-in and the cover's fade as well, leaving them stuck at whatever they had reached.
         if (withSongChange) coverFade.setValue(0);
         const lyricsIn = withSongChange
-            ? Animated.timing(lyricsFade, { toValue: 1, duration: 260, easing: Easing.out(Easing.cubic), useNativeDriver: true })
+            ? Animated.timing(lyricsFade, { toValue: 1, duration: 1, useNativeDriver: true })   // there at once, like the cover
             : go(lyricsFade, showingLyrics);
         const anim = Animated.parallel([withSongChange ? Animated.timing(coverFade, { toValue: 0, duration: 1, useNativeDriver: true }) : go(coverFade, coverOn), lyricsIn, go(discFade, showingDisc)], { stopTogether: false });
         viewAnimRef.current = anim;
@@ -1627,6 +1627,7 @@ export default function PlayerScreen() {
     // already in place before the veil fades. It is also what tells the
     // rotated dismiss gesture whether the lyrics are at their top.
     const lyricsOffsetRef = useRef(0);
+    const lyricsMountOffset = useMemo(() => ({ x: 0, y: lyricsOffsetRef.current }), [frameRotated]);
     // Drives the per-line opacity fade (Spotify-style — replaces the old
     // box-edge gradient overlay entirely, see the lyrics map() below).
     const lyricsScrollY = useRef(new Animated.Value(0)).current;
@@ -1680,7 +1681,7 @@ export default function PlayerScreen() {
     const lastLitRef = useRef({ data: undefined, line: -1 });   // the lit line of the last committed render
     const fadeGhostOut = () => {
         if (!lyricsGhostRef.current) return;
-        const anim = Animated.timing(lyricsGhostOp, { toValue: 0, duration: 220, easing: Easing.out(Easing.cubic), useNativeDriver: true });
+        const anim = Animated.timing(lyricsGhostOp, { toValue: 0, duration: 160, easing: Easing.out(Easing.cubic), useNativeDriver: true });
         anim.start(({ finished }) => {
             if (!finished) return;
             lyricsGhostRef.current = null;
@@ -1839,7 +1840,7 @@ export default function PlayerScreen() {
         // layer was still near 0 and setting 1 here made it pop up to whatever it had reached.
         if (!showingLyrics) { if (lyricsPlacedRef.current) lyricsShown.setValue(1); if (lyricsGhostRef.current) clearGhost(); return; }
         if (!lyricsPlaced) { lyricsShown.setValue(0); return; }
-        const anim = Animated.timing(lyricsShown, { toValue: 1, duration: 220, easing: Easing.out(Easing.cubic), useNativeDriver: true });
+        const anim = Animated.timing(lyricsShown, { toValue: 1, duration: (Date.now() - trackChangedAtRef.current < 1500) ? 60 : 220, easing: Easing.out(Easing.cubic), useNativeDriver: true });
         lyricsShownAnimRef.current = anim;
         anim.start(() => { if (lyricsShownAnimRef.current === anim) lyricsShownAnimRef.current = null; });
     }, [lyricsPlaced, showingLyrics, lyricsShown]);
@@ -2515,7 +2516,10 @@ export default function PlayerScreen() {
                                     // so the lyrics never animate into place while
                                     // the rotation veil is fading out.
                                     key={frameRotated ? 'lyrics-landscape' : 'lyrics-portrait'}
-                                    contentOffset={{ x: 0, y: lyricsOffsetRef.current }}
+                                    // Only the offset it is MOUNTED at (a new object per render with a changing y made the list jump to
+                                    // that y on every render, which cancelled the animated scroll half way: the lit line then sat
+                                    // below the middle for seconds, out of step with the arrows).
+                                    contentOffset={lyricsMountOffset}
                                     // The hide/fade-in of a new set of lines (lyricsShown) is on the list itself, not on the layer around
                                     // it: the layer also holds the fading picture of the previous song's lines, which must stay visible.
                                     style={{ flex: 1, opacity: lyricsShown }}
@@ -2614,7 +2618,7 @@ export default function PlayerScreen() {
                                     const color = (activeLine >= 0 && lyricsData[activeLine]?.text) ? lyricActiveColor : lyricIdleColor;
                                     // Measured on a screenshot: with +4 the triangle's middle sat about 3 pt below the middle of the lit line (between the
                                     // middle of the lowercase letters and the middle of the capitals). +1 puts it on it.
-                                    const top = (COVER) * 0.5 - LYR_ARROW_LH / 2 - 3;
+                                    const top = (COVER) * 0.5 - LYR_ARROW_LH / 2 - 1;
                                     // The arrow layer is inset 28 pt beyond the
                                     // lyrics box, so in a rotated frame its own left
                                     // edge is 28 pt before the box (which starts at
