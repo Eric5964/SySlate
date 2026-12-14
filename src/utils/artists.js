@@ -43,12 +43,15 @@ export function joinArtists(parts, joinId) {
 // optional and defaults to 'comma' (the original hardcoded ", ") so every
 // existing call site that doesn't pass one keeps behaving exactly as
 // before.
-// Returns the whole list. Nothing is cut here: the line it is shown on decides
-// whether it fits, so the screens (ArtistText) only add " ..." when the text
-// really is too long for the width they were given.
-export function formatArtists(artistStr, separators, joinId) {
+// Returns the whole list by default. Each artist line is one line, so a long credit list can only ever be cut off by the
+// OS, usually halfway through a name. Callers that show a list where that would happen (the lock screen, Control Center,
+// the car display) pass ARTIST_DISPLAY_MAX and get whole names plus " ..." instead. The screens pass no max: ArtistText
+// cuts the full list to the width it has.
+export const ARTIST_DISPLAY_MAX = 2;
+export function formatArtists(artistStr, separators, joinId, max = 0) {
     const parts = splitArtists(artistStr, separators);
     if (!parts.length) return artistStr || '';
+    if (max > 0 && parts.length > max) return joinArtists(parts.slice(0, max), joinId) + ' ...';
     return joinArtists(parts, joinId);
 }
 

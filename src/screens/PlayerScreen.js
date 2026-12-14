@@ -1557,8 +1557,33 @@ export default function PlayerScreen() {
     // its outline flash). The outgoing view fades out first and the incoming
     // one starts a moment later, so the two never sit on screen half
     // transparent on top of each other (the old cover-peeking-through).
-    const lyricsFade = useRef(new Animated.Value(showingLyrics ? 1 : 0)).current; // lyrics layer
-    const coverFade = useRef(new Animated.Value(showingLyrics || showingDisc ? 0 : 1)).current; // cover layer
+    // The lyrics view was up for the previous song and this song's lyrics are not known yet (still being read): the cover
+    // must not show meanwhile. It used to fade in for that moment and sit behind the lyrics when they arrived. It stays
+    // out of sight until the answer is "no lyrics" (or 2.5 s have passed, so a failed read cannot keep it away).
+    const lyricsWasOnRef = useRef(showingLyrics);
+    useEffect(() => {
+        if (showingLyrics) lyricsWasOnRef.current = true;
+        else if (Date.now() - trackChangedAtRef.current > 1500) lyricsWasOnRef.current = false;   // turned off by hand, not by a song change
+    }, [showingLyrics]);
+    const lyricsPending = !!(autoShowLyrics && !showingDisc && !showingLyrics && lyricsWasOnRef.current
+        && peekLyrics(nowId) === undefined && Date.now() - trackChangedAtRef.current < 2500);
+    // ONE answer to "is the lyrics layer what should be on screen": it is while the lyrics are showing AND while the
+    // next song's lyrics are still being read (the old lines stay up, still, until the answer is in). Everything below
+    // (the fades, the cover, the touch handling) follows this, so a song change never passes through an in-between view
+    // with neither the lyrics nor the cover on screen.
+    const lyricsLayerOn = showingLyrics || lyricsPending;
+    // lyricsPending ends by the clock (2.5 s) as well as by an answer, and nothing else re-renders for a clock.
+    const [, setPendingTick] = useState(0);
+    useEffect(() => {
+        if (!lyricsPending) return undefined;
+        const t = setTimeout(() => setPendingTick(x => x + 1), Math.max(50, 2530 - (Date.now() - trackChangedAtRef.current)));
+        return () => clearTimeout(t);
+        // nowId as well: a skip while the hold is running keeps lyricsPending true, so without it the timer fired once
+        // for the first song of the chain and was never re-armed for the latest one (paused, skip-skip held the old
+        // lines past 2.5 s until some other render happened to come along).
+    }, [lyricsPending, nowId]);
+    const lyricsFade = useRef(new Animated.Value(lyricsLayerOn ? 1 : 0)).current; // lyrics layer
+    const coverFade = useRef(new Animated.Value(lyricsLayerOn || showingDisc ? 0 : 1)).current; // cover layer
     // The lyrics layer itself fades with lyricsFade; the list inside it fades in separately with lyricsShown (so the
     // picture of the previous song's lines, which is NOT inside the list, can stay while the new set is placed). The
     // arrows sit next to the list and fade with both.
@@ -1577,10 +1602,10 @@ export default function PlayerScreen() {
         const go = (v, on) => on
             ? Animated.sequence([Animated.delay(50), Animated.timing(v, { toValue: 1, duration: 170, easing: Easing.out(Easing.cubic), useNativeDriver: true })])
             : Animated.timing(v, { toValue: 0, duration: 150, easing: Easing.in(Easing.quad), useNativeDriver: true });
-        const coverOn = !showingLyrics && !showingDisc;
+        const coverOn = !lyricsLayerOn && !showingDisc;
         // The lyrics coming on right after a song change: the cover shown for them is the NEW song's, which would flash
         // up for the fade. It is hidden at once and the lyrics come in without the usual wait.
-        const withSongChange = showingLyrics && !showingDisc && Date.now() - trackChangedAtRef.current < 1500;
+        const withSongChange = lyricsLayerOn && !showingDisc && Date.now() - trackChangedAtRef.current < 1500;
         // The previous change-over must be stopped first. Its delayed "fade in" step could still
         // be waiting (170 ms) when a newer change-over started (a song with lyrics flips the view
         // twice in a row), and then fired afterwards, overwriting the newer one: the disc ended up
@@ -1593,11 +1618,11 @@ export default function PlayerScreen() {
         // value the moment it loses its view binding. Leaving the lyrics view flips lyricsPlaced
         // to false, which stopped lyricsFade, which (with the default) stopped the disc's delayed
         // fade-in and the cover's fade as well, leaving them stuck at whatever they had reached.
-        if (withSongChange) coverFade.setValue(0);
-        const lyricsIn = withSongChange
-            ? Animated.timing(lyricsFade, { toValue: 1, duration: 1, useNativeDriver: true })   // there at once, like the cover
-            : go(lyricsFade, showingLyrics);
-        const anim = Animated.parallel([withSongChange ? Animated.timing(coverFade, { toValue: 0, duration: 1, useNativeDriver: true }) : go(coverFade, coverOn), lyricsIn, go(discFade, showingDisc)], { stopTogether: false });
+        // After a song change the lyrics cross-fade with the cover right away: both start at once (no wait) and run for
+        // about 130 ms. This used to be instant (cover hidden in one frame, lyrics there in the next), which read as sudden.
+        const quick = (v, to) => Animated.timing(v, { toValue: to, duration: 130, easing: Easing.out(Easing.cubic), useNativeDriver: true });
+        const lyricsIn = withSongChange ? quick(lyricsFade, 1) : go(lyricsFade, lyricsLayerOn);
+        const anim = Animated.parallel([withSongChange ? quick(coverFade, 0) : go(coverFade, coverOn), lyricsIn, go(discFade, showingDisc)], { stopTogether: false });
         viewAnimRef.current = anim;
         anim.start(({ finished }) => {
             if (viewAnimRef.current === anim) viewAnimRef.current = null;
@@ -1611,12 +1636,12 @@ export default function PlayerScreen() {
         viewSettleTimer.current = setTimeout(() => {
             viewSettleTimer.current = null;
             coverFade.setValue(coverOn ? 1 : 0);
-            lyricsFade.setValue(showingLyrics ? 1 : 0);
+            lyricsFade.setValue(lyricsLayerOn ? 1 : 0);
             discFade.setValue(showingDisc ? 1 : 0);
             if (!showingDisc) setDiscActive(false);
         }, 700);
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [showingLyrics, showingDisc]);
+    }, [lyricsLayerOn, showingDisc]);
     useEffect(() => () => { if (viewSettleTimer.current) clearTimeout(viewSettleTimer.current); }, []);
 
     const lyricsScrollRef = useRef(null);
@@ -1694,10 +1719,21 @@ export default function PlayerScreen() {
         lyricsGhostOp.setValue(0);
         if (lyricsGhostRef.current) { lyricsGhostRef.current = null; setLyricsGhost(null); }
     };
+    // The next song has no lyrics (the answer came while the old lines were held): they fade out with the cover coming in.
+    useEffect(() => {
+        if (lyricsPending || showingLyrics) return;
+        // The hold is over without lyrics: the cover is what is shown now, so the next unknown song must not hold anything.
+        lyricsWasOnRef.current = false;
+        if (lyricsGhostRef.current) fadeGhostOut();
+    }, [lyricsPending]);
     useLayoutEffect(() => {
         const prevOffset = lyricsOffsetRef.current;
         const prevData = prevSetDataRef.current;
-        if (showingLyrics && lyricsPlacedRef.current && prevData && prevData.length && lyricsData && lyricsData.length && lastLitRef.current.data === prevData) {
+        // Also when the new song's lines are not known yet (lyricsPending): the old ones are held as the picture until the answer.
+        // During a hold they are held even if lyricsPlacedRef was reset since (the last song change showed them at once,
+        // then the track-change effect cleared the flag: a fast skip from a cached-lyrics song to a song still unread).
+        // Requiring the flag there left that path with no ghost at all, which is the empty box again.
+        if ((showingLyrics || lyricsPending) && (lyricsPlacedRef.current || lyricsPending) && prevData && prevData.length && lastLitRef.current.data === prevData) {
             lyricsGhostOp.stopAnimation();
             lyricsGhostOp.setValue(1);
             const ghost = { data: prevData, offset: prevOffset, line: lastLitRef.current.line };
@@ -1851,10 +1887,10 @@ export default function PlayerScreen() {
         // Closing: 1 again so the lyrics fade out with their layer, but only if they were showing (this runs before the
         // reset effect below, so the ref still holds the state they were left in). Closed before they were placed, the
         // layer was still near 0 and setting 1 here made it pop up to whatever it had reached.
-        if (!showingLyrics) { if (lyricsPlacedRef.current) lyricsShown.setValue(1); if (lyricsGhostRef.current) clearGhost(); return; }
+        if (!showingLyrics) { if (lyricsPlacedRef.current) lyricsShown.setValue(1); if (lyricsGhostRef.current && !lyricsPending) clearGhost(); return; }
         if (!lyricsPlaced) {
             // Lines that arrive within moments of a song change (read late) are shown at once as well, at the top.
-            if (Date.now() - trackChangedAtRef.current < 4000 && lyricsData && lyricsData.length) { lyricsJustJumpedRef.current = true; lyricsShown.setValue(1); console.log(`[LYRICS] late lines shown at once, ${Date.now() - trackChangedAtRef.current} ms after the song changed`); }
+            if (Date.now() - trackChangedAtRef.current < 4000 && lyricsData && lyricsData.length) { lyricsJustJumpedRef.current = true; lyricsShown.setValue(1); fadeGhostOut(); console.log(`[LYRICS] late lines shown at once, ${Date.now() - trackChangedAtRef.current} ms after the song changed`); }
             else lyricsShown.setValue(0);
             return;
         }
@@ -2425,11 +2461,8 @@ export default function PlayerScreen() {
     const coverNode = (
                 <View style={[s.artWrap, frameRotated ? { position: 'absolute', left: fInset.left, top: landscapeCoverTop, width: COVER, height: COVER } : { paddingTop: 20 }]} onLayout={(e) => { vizLay.current.artBottom = e.nativeEvent.layout.y + e.nativeEvent.layout.height; recomputeVizTop(); }}>
                     <View style={{ width: COVER, height: COVER }}>
-                        {/* The cover is held at 0 for a moment after a song change while the lyrics are showing (so it cannot flash
-                            before its own fade-out runs). It used to be done on this wrapper, which also holds the lyrics layer:
-                            the lyrics were hidden with it, for as long as that window lasted, and only came back at the next
-                            redraw. That was the "lyrics appear a second or more after the song switches" delay. */}
-                        <Animated.View style={[StyleSheet.absoluteFill, { opacity: coverFade }, (showingLyrics && !showingDisc && Date.now() - trackChangedAtRef.current < 600) ? { opacity: 0 } : null]} pointerEvents={showingDisc || showingLyrics ? 'none' : 'auto'}>
+                        {/* Cover layer. Its opacity is coverFade alone: the lyrics layer below shares this wrapper, so nothing here may hide the wrapper. */}
+                        <Animated.View style={[StyleSheet.absoluteFill, { opacity: coverFade }]} pointerEvents={showingDisc || lyricsLayerOn ? 'none' : 'auto'}>
                         <View style={{ flex: 1 }}>
                         {showPlayerCover && (
                             // The whole box (background/shadow/rounded corners) now
@@ -2511,7 +2544,7 @@ export default function PlayerScreen() {
                                 />
                             )}
                         </Animated.View>
-                        {lyricsData && (
+                        {(lyricsData || lyricsGhost) && (
                             <Animated.View
                                 // Real bug found here: top/bottom -60 made this
                                 // taller than (and offset 60px above) the cover art
@@ -2588,7 +2621,7 @@ export default function PlayerScreen() {
                                         and a RNGH-composed ScrollView generally yields
                                         to a surrounding pan gesture at its own scroll
                                         bounds anyway. */}
-                                    <React.Fragment key={`${lyricsSetKey}-${lyricsFrameEpochRef.current}`}>{lyricsData.map((line, i) => {
+                                    <React.Fragment key={`${lyricsSetKey}-${lyricsFrameEpochRef.current}`}>{(lyricsData || []).map((line, i) => {
                                         if (!line.text) {
                                             if (!isGapLine(i)) return null;   // an empty timestamp: nothing is drawn (no "...")
                                             return <View key={i} onLayout={(e) => { lyricsRowYRef.current.set(i, e.nativeEvent.layout.y); lyricsRowHRef.current.set(i, e.nativeEvent.layout.height); bumpLyricsLayout(); }} style={{ height: LYR_LH, marginVertical: LYR_MARGIN }} />;
@@ -2631,13 +2664,13 @@ export default function PlayerScreen() {
                                 </MaskedView>
                             </Animated.View>
                         )}
-                        {lyricsArrows && lyricsData ? (
+                        {lyricsArrows && (lyricsData || lyricsGhost) ? (
                             // Fixed arrows at the left and right edge of the SCREEN (the box is inset 28 on each side),
                             // at the height where the active line always sits. They do not move with the lyrics. Accent
                             // coloured while words are playing, dim while the line is blank or before the first line.
                             <Animated.View pointerEvents="none" style={{ position: 'absolute', top: 0, height: COVER, left: -28, right: -28, opacity: lyricsOpacity }}>
                                 {(() => {
-                                    const color = (activeLine >= 0 && lyricsData[activeLine]?.text) ? lyricActiveColor : lyricIdleColor;
+                                    const color = (activeLine >= 0 && lyricsData && lyricsData[activeLine]?.text) ? lyricActiveColor : lyricIdleColor;
                                     // Measured on a screenshot: with +4 the triangle's middle sat about 3 pt below the middle of the lit line (between the
                                     // middle of the lowercase letters and the middle of the capitals). +1 puts it on it.
                                     const top = (COVER) * 0.5 - LYR_ARROW_LH / 2 - 1;

@@ -85,6 +85,7 @@ const MORE_ROWS = 80;
 // grows from nothing to its full height (and fades in), one view doing it, so the space opens smoothly
 // instead of just appearing. At the top the system animation does it, as before.
 let GROW_BY_HEIGHT = false;
+let LAST_ADD_AT = 0;   // when the sheet last got a newly added row (debug lines below only run around that moment)
 // The row that was just added (and the Priority label / line that appear with it) grows in by its own scale, on the
 // native driver. This used to be the system layout animation's "create" effect, but that one applies to EVERY view
 // created in that commit, and the list creates a view for the row at the far end of its window whenever the rows
@@ -194,11 +195,18 @@ function ShiftBox({ shift, live, children }) {
 // One queue row. Memoized: a refresh builds brand new row objects even when
 // nothing changed, and art / play-count lookups land one at a time, so
 // without this every visible row re-rendered on each of those.
-const QueueRow = React.memo(function QueueRow({ row, isNew, removing, art, playCount, showSongCovers, showPlayCount, coverShape, artistSeparator, artistDisplayJoin, theme, base, actions, editing, dragging, shift, live, dragY }) {
+const QueueRow = React.memo(function QueueRow({ row, isNew, added, removing, art, playCount, showSongCovers, showPlayCount, coverShape, artistSeparator, artistDisplayJoin, theme, base, actions, editing, dragging, shift, live, dragY }) {
     const { songPillShadow } = usePreferences();
     const corner = useCorners();
     const rowRadius = corner('row', 12);
     const { song, realIndex, isPriority, stableKey } = row;
+    // Debug: rows (re)built right after an add are logged, to see which row the list throws away and rebuilds.
+    useEffect(() => {
+        const t = song.ourTitle ?? song.title;
+        if (Date.now() - LAST_ADD_AT < 1500) console.log(`[QUEUE] row built: "${t}" at ${realIndex}`);
+        return () => { if (Date.now() - LAST_ADD_AT < 1500) console.log(`[QUEUE] row dropped: "${t}"`); };
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, []);
     // Rows between the dragged one and its target slide out of the way.
     const shiftAnim = useRef(new Animated.Value(0)).current;
     useEffect(() => {
@@ -215,6 +223,8 @@ const QueueRow = React.memo(function QueueRow({ row, isNew, removing, art, playC
                     // Up Next row: promote it to Priority (a copy plays sooner).
                     // Priority row: add another copy of it to the end of Priority.
                     onSwipeRight={editing ? undefined : () => (isPriority ? actions.addCopy(song) : actions.promote(realIndex, song._qid))}
+                    added={added}
+                    onAdded={() => actions.added(stableKey)}
                     rightColor={theme.accent}
                     leftColor="#dc2626"
                     dimColor={base.border}
@@ -275,6 +285,22 @@ export default function QueueModal({ visible, onClose }) {
     );
     const [newKeys, setNewKeys] = useState(() => new Set());
     const [removingKeys, setRemovingKeys] = useState(() => new Set());
+    // "Added" badge flash, owned by the sheet instead of the row: a row's cell can be rebuilt when a row is inserted
+    // above it, and the row's own local timer was lost with it (the badge dropped after a frame or two). Keyed by the
+    // row's stableKey and held for the badge's hold; SwipeableRow fades it out when the key is dropped.
+    const [addedKeys, setAddedKeys] = useState(() => new Set());
+    const addedTimers = useRef(new Map());
+    const markAdded = useCallback((key) => {
+        if (!key) return;
+        const old = addedTimers.current.get(key);
+        if (old) clearTimeout(old);
+        setAddedKeys(prev => { if (prev.has(key)) return prev; const n = new Set(prev); n.add(key); return n; });
+        addedTimers.current.set(key, setTimeout(() => {
+            addedTimers.current.delete(key);
+            setAddedKeys(prev => { if (!prev.has(key)) return prev; const n = new Set(prev); n.delete(key); return n; });
+        }, 500));
+    }, []);
+    useEffect(() => () => { for (const t of addedTimers.current.values()) clearTimeout(t); addedTimers.current.clear(); }, []);
     const [playCounts, setPlayCounts] = useState({});
     // Distinguishes "still working through the retry loop above" from
     // "genuinely nothing queued" — without this, both looked identical
@@ -432,6 +458,7 @@ export default function QueueModal({ visible, onClose }) {
             // visible rows, frame by frame: the bottom rows wobbled and their covers flashed. Such a row just takes its place.
             const addedAbove = !!justAddedKey && !!anchorRef.current && ((justAddedRealIndex - (curIdx + 1)) + 2) * ROW_HEIGHT < scrollY.current;
             GROW_BY_HEIGHT = !!anchorRef.current && !addedAbove;
+            if (justAddedKey) { LAST_ADD_AT = Date.now(); console.log(`[QUEUE] sheet add: row ${justAddedRealIndex - (curIdx + 1)} of ${upcoming.length}, anchored=${!!anchorRef.current}, above=${addedAbove}, scrollY=${Math.round(scrollY.current)}`); }
             // Only the rows' move is animated by the system here (the new row's own grow-in is GrowInRow's); no "create" effect.
             if (justAddedKey && !anchorRef.current) LayoutAnimation.configureNext({ duration: 240, update: { type: LayoutAnimation.Types.easeOut } });
             // The song just became the current one: the rows below it move up smoothly instead of jumping.
@@ -1163,7 +1190,7 @@ export default function QueueModal({ visible, onClose }) {
     // Stable handlers so memoized rows are not re-rendered just because the
     // parent re-rendered (every closure above is new on each render).
     const actionsRef = useRef({});
-    actionsRef.current = { remove, promote, addCopy, jump, pressIn, pressOut };
+    actionsRef.current = { remove, promote, addCopy, jump, pressIn, pressOut, added: markAdded };
     const rowActions = useRef({
         pressIn: (k, id) => actionsRef.current.pressIn(k, id),
         pressOut: () => actionsRef.current.pressOut(),
@@ -1171,6 +1198,7 @@ export default function QueueModal({ visible, onClose }) {
         promote: (i, q) => actionsRef.current.promote(i, q),
         addCopy: (song) => actionsRef.current.addCopy(song),
         jump: (i) => actionsRef.current.jump(i),
+        added: (k) => actionsRef.current.added(k),
     }).current;
 
     // How far a row slides to make room for the held one (0 for rows that stay).
@@ -1190,6 +1218,7 @@ export default function QueueModal({ visible, onClose }) {
             key={row.stableKey}
             row={row}
             isNew={newKeys.has(row.stableKey)}
+            added={addedKeys.has(row.stableKey)}
             removing={removingKeys.has(row.stableKey)}
             art={artMap[row.song.id]}
             playCount={playCounts[row.song.id]}
@@ -1342,7 +1371,7 @@ export default function QueueModal({ visible, onClose }) {
                     // grow-shrink updates could land in state but not
                     // actually repaint an already-mounted, off-window-edge
                     // row.
-                    extraData={{ artMap, playCounts, newKeys, removingKeys, editMode, dragKey, dragTo, dragEndPri, dragTopUN }}
+                    extraData={{ artMap, playCounts, newKeys, addedKeys, removingKeys, editMode, dragKey, dragTo, dragEndPri, dragTopUN }}
                     // Row height is a known constant (see ROW_HEIGHT above)
                     // for ordinary rows — pill/divider/now-playing rows are
                     // shorter, so this is deliberately just an estimate

@@ -40,6 +40,11 @@ export default function SwipeableRow({
     // The row's own background color. While "Added" shows, a layer of this color is put over the text near the
     // badge (and to its right), so the badge stands out without the title having to be cut short all the time.
     dimColor,
+    // Optional list-owned "Added" flash. Without these the row runs its own local flash (screens like All Songs).
+    // QueueModal passes `added` and `onAdded`: a row's cell can be rebuilt when a row is inserted above it, which
+    // dropped the local Animated value and the badge with it. Held by the list by row key, a rebuild keeps it.
+    added,
+    onAdded,
 }) {
     const translateX = useRef(new Animated.Value(0)).current;
     // Inside the Player's rotated frame the row is drawn sideways, but a pan
@@ -74,7 +79,8 @@ export default function SwipeableRow({
     const underlayContentOpacity = useRef(new Animated.Value(1)).current;
     const onSwipeRightRef = useRef(onSwipeRight);
     const onSwipeLeftRef = useRef(onSwipeLeft);
-    useEffect(() => { onSwipeRightRef.current = onSwipeRight; onSwipeLeftRef.current = onSwipeLeft; });
+    const onAddedRef = useRef(onAdded);
+    useEffect(() => { onSwipeRightRef.current = onSwipeRight; onSwipeLeftRef.current = onSwipeLeft; onAddedRef.current = onAdded; });
     // Real bug found here: "with one swipe, [the row] showed several times"
     // (added to the queue more than once from what read as a single swipe).
     // onHandlerStateChange fires on EVERY state transition, guarded only by
@@ -119,6 +125,19 @@ export default function SwipeableRow({
         ]).start();
     };
 
+    // List-owned flash (QueueModal): the badge is held by row key in the list, so a cell rebuild cannot reset it.
+    // `added` true puts it up (and keeps it up after a rebuild); the list drops the key after the hold, and the
+    // fade-out runs here.
+    const addedWasOnRef = useRef(false);
+    useEffect(() => {
+        if (added === undefined) return;
+        if (added) { addedWasOnRef.current = true; addedTextOpacity.setValue(1); return; }
+        if (addedWasOnRef.current) {
+            addedWasOnRef.current = false;
+            Animated.timing(addedTextOpacity, { toValue: 0, duration: 300, useNativeDriver: true }).start();
+        }
+    }, [added, addedTextOpacity]);
+
     const onHandlerStateChange = useRef((e) => {
         if (e.nativeEvent.state === State.BEGAN) {
             hasFiredRef.current = false;
@@ -143,7 +162,8 @@ export default function SwipeableRow({
             // instead of teleporting it via setValue(0).
             onSwipeRightRef.current();
             glowPulse(rightGlow);
-            showAddedText();
+            // A list that owns the flash (QueueModal passes onAdded) holds it by key; otherwise use the local one.
+            if (onAddedRef.current) { addedTextOpacity.setValue(1); onAddedRef.current(); } else showAddedText();
             Animated.spring(translateX, { toValue: 0, useNativeDriver: true, friction: 10, tension: 120 }).start();
             return;
         }
