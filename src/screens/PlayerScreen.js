@@ -31,7 +31,7 @@ import SongVisualizer from '../components/SongVisualizer';
 import { mixHex } from '../utils/color';
 import { getPlayCounts, peekPlayCount, playCountKey, playCountKeyN, subscribePlayCount } from '../utils/storage';
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { TOP_PAD, BACK_GESTURE_VELOCITY_IMPACT } from '../utils/layout';
+import { TOP_PAD, BACK_GESTURE_VELOCITY_IMPACT, useTopPad } from '../utils/layout';
 import useDeviceOrientation from '../hooks/useDeviceOrientation';
 import { isLandscapeOrientation } from '../native/deviceOrientation';
 import { useCardAnimation } from '@react-navigation/stack';
@@ -159,9 +159,10 @@ export default function PlayerScreen() {
     // controls, so the cover is limited by the screen height, and the info / progress / buttons stay a readable width.
     // Short phones (iPhone 7 / SE: 375x667): the stack around the cover (top bar, title, bar, buttons, bottom margin) needs about 375pt plus the top padding and the bottom inset, so the
     // cover is limited by the height that is left, or the bottom of the Player ran off the screen. Tall phones are unchanged.
+    const topPad = useTopPad(true);
     const COVER = P_W >= 600
         ? Math.round(Math.min(P_W - 56, P_H * 0.42, 560))
-        : Math.round(Math.min(P_W - 56, Math.max(190, P_H - TOP_PAD - insets.bottom - 375)));
+        : Math.round(Math.min(P_W - 56, Math.max(190, P_H - topPad - insets.bottom - 375)));
     const CONTENT_W = Math.min(P_W, CONTENT_MAX);
     const lyricNeutral = isNeutralColor(theme.accent);
     const lyricActiveColor = lyricNeutral ? base.text : theme.accent;
@@ -2423,8 +2424,12 @@ export default function PlayerScreen() {
     );
     const coverNode = (
                 <View style={[s.artWrap, frameRotated ? { position: 'absolute', left: fInset.left, top: landscapeCoverTop, width: COVER, height: COVER } : { paddingTop: 20 }]} onLayout={(e) => { vizLay.current.artBottom = e.nativeEvent.layout.y + e.nativeEvent.layout.height; recomputeVizTop(); }}>
-                    <View style={{ width: COVER, height: COVER, opacity: (showingLyrics && !showingDisc && Date.now() - trackChangedAtRef.current < 1500) ? 0 : 1 }}>
-                        <Animated.View style={[StyleSheet.absoluteFill, { opacity: coverFade }]} pointerEvents={showingDisc || showingLyrics ? 'none' : 'auto'}>
+                    <View style={{ width: COVER, height: COVER }}>
+                        {/* The cover is held at 0 for a moment after a song change while the lyrics are showing (so it cannot flash
+                            before its own fade-out runs). It used to be done on this wrapper, which also holds the lyrics layer:
+                            the lyrics were hidden with it, for as long as that window lasted, and only came back at the next
+                            redraw. That was the "lyrics appear a second or more after the song switches" delay. */}
+                        <Animated.View style={[StyleSheet.absoluteFill, { opacity: coverFade }, (showingLyrics && !showingDisc && Date.now() - trackChangedAtRef.current < 600) ? { opacity: 0 } : null]} pointerEvents={showingDisc || showingLyrics ? 'none' : 'auto'}>
                         <View style={{ flex: 1 }}>
                         {showPlayerCover && (
                             // The whole box (background/shadow/rounded corners) now
@@ -2825,7 +2830,7 @@ export default function PlayerScreen() {
                 ref={frameRef}
                 style={frameRotated
                     ? { position: 'absolute', width: frameW, height: frameH, left: (P_W - frameW) / 2, top: (P_H - frameH) / 2, transform: [{ rotate: frameDeg }] }
-                    : { flex: 1, paddingTop: TOP_PAD }}
+                    : { flex: 1, paddingTop: topPad }}
                 {...(frameRotated ? rotatedDismissPan.panHandlers : {})}
             >
                 {/* Sideways visualizer: behind everything, only over the

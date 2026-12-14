@@ -16,6 +16,8 @@ export function createBoundedCache(maxSize) {
     return {
         has: (key) => map.has(key),
         clear: () => map.clear(),
+        delete: (key) => map.delete(key),
+        keys: () => Array.from(map.keys()),
         get: (key) => map.get(key),
         set(key, value) {
             if (!map.has(key) && map.size >= maxSize) {

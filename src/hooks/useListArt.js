@@ -212,3 +212,8 @@ export function useListArt(songs, enabled) {
 
     return artMap;
 }
+
+// Covers remembered for songs that are no longer in the library are forgotten; the rest stay.
+export function pruneListArt(validIds) {
+    for (const id of Object.keys(SESSION_ART)) if (!validIds.has(id)) delete SESSION_ART[id];
+}

@@ -122,3 +122,9 @@ export function activeLyricIndex(entries, positionSec) {
     }
     return idx;
 }
+
+// Lyrics of songs that are no longer in the library are dropped from the memory cache (everything else stays, so a song
+// that is still there never has to be read again).
+export function pruneLyricsCache(validIds) {
+    for (const id of memCache.keys()) if (!validIds.has(id)) memCache.delete(id);
+}

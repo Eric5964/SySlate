@@ -46,6 +46,8 @@ import PlaylistsScreen from './screens/PlaylistsScreen';
 import PlaylistDetailScreen from './screens/PlaylistDetailScreen';
 import SettingsScreen from './screens/SettingsScreen';
 import PlayerScreen from './screens/PlayerScreen';
+import { pruneLyricsCache } from './utils/lyrics';
+import { pruneListArt } from './hooks/useListArt';
 import DebugLogScreen from './screens/DebugLogScreen';
 import StatsScreen from './screens/StatsScreen';
 import MiniPlayer from './components/MiniPlayer';
@@ -607,6 +609,14 @@ function AppInner() {
     // the hook count changes between the "not ready" render and the first
     // "ready" render (this was the "Rendered more hooks than during the
     // previous render" crash on launch).
+    // Songs that were deleted (or moved out of the library) lose their remembered lyrics and covers. Everything that
+    // still exists stays cached.
+    useEffect(() => {
+        const songs = library.allSongs;
+        if (!songs || !songs.length) return;
+        const ids = new Set(songs.map(x => x.id));
+        try { pruneLyricsCache(ids); pruneListArt(ids); } catch { }
+    }, [library.allSongs]);
     const libraryContextValue = useMemo(() => ({ ...library, reload, reorderPlaylists, withBusy }), [library, reload, reorderPlaylists, withBusy]);
 
     // Loading screen — icon + its own background color, hides launch-time

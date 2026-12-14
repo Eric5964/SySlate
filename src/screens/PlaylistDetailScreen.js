@@ -25,7 +25,7 @@ import EQModal from '../components/EQModal';
 import { getPresetById } from '../utils/eq';
 import QueueModal from '../components/QueueModal';
 import ScreenBackground from '../components/ScreenBackground';
-import { EDGE_SWIPE_WIDTH, pillPad, PILL_COVER, TOP_PAD, TOP_FADE, addedClearance, OVERLAY_HEADER, useMeasuredHeight } from '../utils/layout';
+import { EDGE_SWIPE_WIDTH, pillPad, PILL_COVER, TOP_PAD, TOP_FADE, addedClearance, OVERLAY_HEADER, useMeasuredHeight, useTopPad } from '../utils/layout';
 import { COVER_SHADOW } from '../utils/shadow';
 import TopBarBack from '../components/TopBarFade';
 import { useListArt, setVisibleArtIds } from '../hooks/useListArt';
@@ -135,7 +135,8 @@ export default function PlaylistDetailScreen() {
         [vizMode, playlist.songs, currentTrack, vizPendingSong]
     );
     const vizExtra = useMemo(() => ({ liveCounts, vizId, assign }), [liveCounts, vizId, assign]);
-    const [hdrH, onHdrLayout] = useMeasuredHeight(TOP_PAD + 48 + TOP_FADE);
+    const topPad = useTopPad();
+    const [hdrH, onHdrLayout] = useMeasuredHeight(topPad + 48 + TOP_FADE);
     useEffect(() => {
         // Real bug found here (this is the "background image flashes...
         // always when opening a playlist" report): setCover(uri) handed
@@ -289,7 +290,7 @@ export default function PlaylistDetailScreen() {
         <ScreenBackground ownImage style={s.container}>
 
             {/* Top bar: back, centered search, EQ + queue */}
-            <View collapsable={false} style={[s.topBar, OVERLAY_HEADER, { zIndex: 5 }]} pointerEvents={topBarColor ? 'auto' : 'box-none'} onLayout={onHdrLayout}>
+            <View collapsable={false} style={[s.topBar, OVERLAY_HEADER, { zIndex: 5, paddingTop: topPad }]} pointerEvents={topBarColor ? 'auto' : 'box-none'} onLayout={onHdrLayout}>
                 {topBarColor && <TopBarBack color={base.surface} />}
                 {ui.pd_back !== false ? (
                     <TouchableOpacity onPress={() => navigation.goBack()} hitSlop={HEAD_HIT} style={s.topBtn}>

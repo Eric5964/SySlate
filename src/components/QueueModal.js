@@ -427,13 +427,17 @@ export default function QueueModal({ visible, onClose }) {
             // so everything jumped for a moment and then snapped back.
             // When the list is scrolled down it keeps the visible rows in place by itself (maintainVisibleContentPosition),
             // so the rows must NOT also be animated to their new places: the two fought and the whole list slid up and back.
-            GROW_BY_HEIGHT = !!anchorRef.current;
+            // A row added ABOVE what is on screen (a promoted song goes to the top while the list is scrolled down) cannot
+            // be seen growing in, but its growing height was a JS-driven animation fighting the list's own hold on the
+            // visible rows, frame by frame: the bottom rows wobbled and their covers flashed. Such a row just takes its place.
+            const addedAbove = !!justAddedKey && !!anchorRef.current && ((justAddedRealIndex - (curIdx + 1)) + 2) * ROW_HEIGHT < scrollY.current;
+            GROW_BY_HEIGHT = !!anchorRef.current && !addedAbove;
             // Only the rows' move is animated by the system here (the new row's own grow-in is GrowInRow's); no "create" effect.
             if (justAddedKey && !anchorRef.current) LayoutAnimation.configureNext({ duration: 240, update: { type: LayoutAnimation.Types.easeOut } });
             // The song just became the current one: the rows below it move up smoothly instead of jumping.
             else if (smooth && !anchorRef.current) LayoutAnimation.configureNext({ duration: 260, update: { type: LayoutAnimation.Types.easeOut }, delete: { type: LayoutAnimation.Types.easeOut, property: LayoutAnimation.Properties.opacity } });
             unstable_batchedUpdates(() => {
-                setNewKeys(justAddedKey ? new Set([justAddedKey]) : new Set());
+                setNewKeys(justAddedKey && !addedAbove ? new Set([justAddedKey]) : new Set());
                 setRows(upcoming);
                 if (afterApply) afterApply();
             });

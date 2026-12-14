@@ -11,7 +11,7 @@ import { usePreferences } from '../context/PreferencesContext';
 import { squircle, cardRadius } from '../utils/squircle';
 import { useCorners } from '../utils/corners';
 import DimPressable, { DIM_COLOR } from '../components/DimPressable';
-import { pillPad, PILL_COVER, TOP_PAD, TOP_FADE, OVERLAY_HEADER, useMeasuredHeight } from '../utils/layout';
+import { pillPad, PILL_COVER, TOP_PAD, TOP_FADE, OVERLAY_HEADER, useMeasuredHeight, useTopPad } from '../utils/layout';
 import TopBarBack from '../components/TopBarFade';
 import {
     getPlaylistViewFormat, setPlaylistViewFormat,
@@ -230,7 +230,8 @@ export default function PlaylistsScreen() {
     const { theme, base } = useTheme();
     const corner = useCorners();
     const { playlistCoverShape, playlistCoverShadow, playlistCards, playlistArrow, topBarColor, ui, showPlaylistTrackCount, showPlaylistTitles } = usePreferences();
-    const [hdrH, onHdrLayout] = useMeasuredHeight(TOP_PAD + 48 + TOP_FADE);
+    const topPad = useTopPad();
+    const [hdrH, onHdrLayout] = useMeasuredHeight(topPad + 48 + TOP_FADE);
     const navigation = useNavigation();
     const [format, setFormat] = useState('list');
     // Real gap found here: this always started at {} and waited on its own
@@ -645,7 +646,7 @@ export default function PlaylistsScreen() {
             {/* Same top row as All Songs and the Player: title where the back
                 arrow sits, buttons in the exact same top-right spots as EQ
                 and queue (same sizes, same gap, same top padding). */}
-            <View style={[s.header, !topBarColor && OVERLAY_HEADER]} pointerEvents={topBarColor ? 'auto' : 'box-none'} onLayout={onHdrLayout}>
+            <View style={[s.header, !topBarColor && OVERLAY_HEADER, { paddingTop: topPad, minHeight: topPad + 40 + 8 + TOP_FADE }]} pointerEvents={topBarColor ? 'auto' : 'box-none'} onLayout={onHdrLayout}>
                 {topBarColor && <TopBarBack color={base.surface} />}
                 {/* While rearranging, a tap anywhere on the top bar is "Done" too. */}
                 {editMode ? <Pressable style={StyleSheet.absoluteFill} onPress={exitEdit} /> : null}

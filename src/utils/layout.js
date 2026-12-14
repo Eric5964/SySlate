@@ -1,5 +1,7 @@
 import { useState, useCallback } from 'react';
 import { Dimensions } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { usePreferences } from '../context/PreferencesContext';
 
 // The strip at the left edge (15% of the screen width) that belongs to the back swipe on song rows: SwipeableRow's
 // edgeExclude uses it so a swipe that starts there goes back instead of queuing the song. (The back swipe itself
@@ -58,4 +60,16 @@ export function useMeasuredHeight(estimate) {
         if (v > 0) setH((p) => (Math.abs(p - v) > 0.5 ? v : p));
     }, []);
     return [h, onLayout];
+}
+
+// The space above a top bar. TOP_PAD is for a visible status bar. With the status bar hidden that space was kept as it was,
+// as if the bar were still there. Hidden, only what the phone itself takes remains: on a notch phone the notch (about 12 pt
+// less than the safe area, which also covers the status bar's own row), on a home-button phone nothing (the system already
+// reports 0 there). `player` is the Player's own check: it counts as hidden for "Hide in Player" too.
+export function useTopPad(player = false) {
+    const { statusBar } = usePreferences();
+    const insets = useSafeAreaInsets();
+    const hidden = player ? statusBar !== 'show' : statusBar === 'all';
+    if (!hidden) return TOP_PAD;
+    return Math.max(6, (HAS_NOTCH ? insets.top - 12 : insets.top) + 3);
 }

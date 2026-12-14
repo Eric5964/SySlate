@@ -23,7 +23,7 @@ import EQGraph from '../components/EQGraph';
 import ScreenBackground from '../components/ScreenBackground';
 import TopBarBack from '../components/TopBarFade';
 import { noteScroll } from '../utils/scrollGuard';
-import { TOP_PAD, TOP_FADE, OVERLAY_HEADER, useMeasuredHeight } from '../utils/layout';
+import { TOP_PAD, TOP_FADE, OVERLAY_HEADER, useMeasuredHeight, useTopPad } from '../utils/layout';
 import { BUILT_IN_PRESETS, BAND_COUNT, mergePresetsForDisplay, clampEQBand } from '../utils/eq';
 import { applyEQPreset } from '../context/PlaybackContext';
 import EQAdvancedRows, { AdvancedEQSheet } from '../components/CustomEQ';
@@ -366,7 +366,8 @@ export default function SettingsScreen() {
         } catch (e) { Alert.alert('Could not read the file', String(e?.message ?? e)); }
     };
     const { showPlayCount, setShowPlayCount, showSongCovers, setShowSongCovers, artistSeparator, setArtistSeparator, lyricsOn, setLyricsOn, djDisc, setDjDisc, autoShow, setAutoShow, playerRotation, setPlayerRotation, vizMode, setVizMode, playerVizCover, setPlayerVizCover, playerVizBehind, setPlayerVizBehind, djDiscTouch, setDjDiscTouch, setMiniPlayerShadow, useVolumeTags, setUseVolumeTags, shadowsRaw, djDiscRpm, setDjDiscRpm, djDiscType, setDjDiscType, djDiscAssist, setDjDiscAssist, playerOutline, setPlayerOutline, detailOutline, setDetailOutline, setSongPillShadow, playerBtns, setPlayerBtnShown, lyricsResyncSec, setLyricsResyncSec, lyricsOffsetSec, setLyricsOffsetSec, lyricsGapSec, setLyricsGapSec, lyricsArrows, setLyricsArrows, keepScreenAwake, setKeepScreenAwake, statusBar, setStatusBar, corners, setCorners, showPlayerCover, setShowPlayerCover, setCoverShadow, backgroundImageEnabled, setBackgroundImageEnabled, backgroundImageUri, setBackgroundImageUri, crossfadeEnabled, setCrossfadeEnabled, crossfadeDuration, setCrossfadeDuration, crossfadeDurationEndOfTrack, setCrossfadeDurationEndOfTrack, withinTrackNorm, setWithinTrackNorm, betweenTrackNorm, setBetweenTrackNorm, silenceTrim, setSilenceTrim, preAmp, spatialWidth, setSpatialWidth, spatialBalance, setSpatialBalance, monoAudio, setMonoAudio, showPlaylistTrackCount, setShowPlaylistTrackCount, showPlaylistTitles, setShowPlaylistTitles, lyricsScrollLocked, setLyricsScrollLocked, artistDisplayJoin, setArtistDisplayJoin, topBarColor, setTopBarColor, bottomBarColor, setBottomBarColor, setPlaylistCoverShadow, playlistCards, setPlaylistCards, playlistArrow, setPlaylistArrow, ui, setUiShown } = usePreferences();
-    const [hdrH, onHdrLayout] = useMeasuredHeight(TOP_PAD + 48 + TOP_FADE);
+    const topPad = useTopPad();
+    const [hdrH, onHdrLayout] = useMeasuredHeight(topPad + 48 + TOP_FADE);
 
     const [loaded, setLoaded] = useState(false);
     // Separate from `shuffleMode` (from usePlayback) on purpose — that one
@@ -1116,7 +1117,7 @@ export default function SettingsScreen() {
         <ScreenBackground style={s.container}>
             {/* Same bar as Playlists and All Songs: same height, same title
                 spot, and the same soft fade at the bottom. */}
-            <View style={[s.header, !topBarColor && OVERLAY_HEADER]} pointerEvents={topBarColor ? 'auto' : 'box-none'} onLayout={onHdrLayout}>
+            <View style={[s.header, !topBarColor && OVERLAY_HEADER, { paddingTop: topPad }]} pointerEvents={topBarColor ? 'auto' : 'box-none'} onLayout={onHdrLayout}>
                 {topBarColor && <TopBarBack color={base.surface} />}
                 <View style={s.titleBox}><Text style={s.title}>Settings</Text></View>
             </View>

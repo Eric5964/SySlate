@@ -235,9 +235,17 @@ const xfEstimate = { on: false, sec: 0 };
 let lastPlaybackState = State.None;
 let lastProgress = null;   // { position, duration, buffered, id, qid, at }
 let lastGoodReading = null;   // newest reading with a real duration, any song
-const zeroHolds = new Map();  // song key -> first unconfirmed 0:00 reading
+// Small "recent state per song" maps below: each queue item adds an entry and nothing removed them, so a long session
+// kept every song it had ever played. They only matter for the last few songs, so the oldest entry goes past 200.
+const boundedMap = (max = 200) => {
+    const m = new Map();
+    const set = m.set.bind(m);
+    m.set = (k, v) => { if (!m.has(k) && m.size >= max) m.delete(m.keys().next().value); return set(k, v); };
+    return m;
+};
+const zeroHolds = boundedMap();  // song key -> first unconfirmed 0:00 reading
 // A 0:00 that already sat through its hold (in smoothReading) is real: matchProgress must not hold it a second time.
-const zeroAccepted = new Map();  // song key -> time the hold ended
+const zeroAccepted = boundedMap();  // song key -> time the hold ended
 const markZeroAccepted = (p, now) => { if (p.qid) zeroAccepted.set(`q:${p.qid}`, now); if (p.id) zeroAccepted.set(`i:${p.id}`, now); };
 const zeroRecentlyAccepted = (p, now) => ((p.qid && now - (zeroAccepted.get(`q:${p.qid}`) || 0) < 4000) || (p.id && now - (zeroAccepted.get(`i:${p.id}`) || 0) < 4000));
 const ZERO_HOLD_MS = 1500;
@@ -318,9 +326,9 @@ const CROSSFADE_ESTIMATE_MAX_MS = 6000;
 // Per-showing state, keyed by song id: two consumers (Player, mini player, lyrics) call matchProgress for the same
 // song, and an old consumer can briefly still name the previous song. One shared object used to be reset backwards by
 // whichever call came last, which restarted the crossfade estimate and the stale-confirmation window.
-const displaySince = new Map();   // id -> { at, startAt }
-const lastGoodByKey = new Map();  // slot/id key -> last real reading for that song
-const foreignByKey = new Map();   // slot/id key -> { key, since } for readings naming another song
+const displaySince = boundedMap();   // id -> { at, startAt }
+const lastGoodByKey = boundedMap();  // slot/id key -> last real reading for that song
+const foreignByKey = boundedMap();   // slot/id key -> { key, since } for readings naming another song
 const songKey = (id, qid) => qid ? `q:${qid}` : (id ? `i:${id}` : '');
 const displayFor = (id, now) => {
     let d = displaySince.get(id);

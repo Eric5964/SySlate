@@ -25,7 +25,7 @@ import { useListArt, setVisibleArtIds } from '../hooks/useListArt';
 import { squircle } from '../utils/squircle';
 import { useCorners } from '../utils/corners';
 import { COVER_SHADOW } from '../utils/shadow';
-import { pillPad, PILL_COVER, TOP_PAD, TOP_FADE, addedClearance, OVERLAY_HEADER, useMeasuredHeight } from '../utils/layout';
+import { pillPad, PILL_COVER, TOP_PAD, TOP_FADE, addedClearance, OVERLAY_HEADER, useMeasuredHeight, useTopPad } from '../utils/layout';
 import TopBarBack from '../components/TopBarFade';
 import ScreenBackground from '../components/ScreenBackground';
 import { titleKey, compareKeys, compareTrackNos } from '../utils/sortKey';
@@ -67,7 +67,8 @@ export default function AllSongsScreen() {
     const [sortId, setSortId] = useState(() => allSongsSortMemo.v ?? null);
     const [showSort, setShowSort] = useState(false);
     const { showPlayCount, showSongCovers, artistSeparator, coverShape, artistDisplayJoin, topBarColor, ui, vizMode } = usePreferences();
-    const [hdrH, onHdrLayout] = useMeasuredHeight(TOP_PAD + 48 + TOP_FADE + 52);
+    const topPad = useTopPad();
+    const [hdrH, onHdrLayout] = useMeasuredHeight(topPad + 48 + TOP_FADE + 52);
 
     const listRef = useRef(null);
     // Search cleared (the x or by deleting the text): back to the top of the list.
@@ -256,7 +257,7 @@ export default function AllSongsScreen() {
                 {/* First child of the whole block, so the solid back and its bottom fade cover the
                     title row, the search row and the sort chips together. */}
                 {topBarColor && <TopBarBack color={base.surface} />}
-            <View style={s.topRow}>
+            <View style={[s.topRow, { paddingTop: topPad, minHeight: topPad + 40 + 4 }]}>
                 <Text style={[s.title, { color: base.text, flex: 1, marginLeft: 16 }]}>All Songs</Text>
                 <View style={{ flexDirection: 'row', marginRight: -3 }}>
                     {ui.as_eq !== false && (
