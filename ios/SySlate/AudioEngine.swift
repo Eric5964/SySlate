@@ -801,6 +801,12 @@ class AudioEngine: RCTEventEmitter {
                 try session.setCategory(.playback, mode: .default, options: [])
                 debugLog("[SESSION] a song is starting: taking the sound from other apps now")
             }
+            // Slow, low-memory phones (iPhone 7 Plus and the like): a longer output buffer gives the audio thread more
+            // room when the app is busy drawing, so the sound breaks up less. Costs a little latency, which a music
+            // player does not need. Newer phones keep the system's default.
+            if AudioEngine.isLowEndDevice {
+                try? session.setPreferredIOBufferDuration(0.043)
+            }
             try session.setActive(true)
         } catch {
             NSLog("AudioEngine: failed to activate session: \(error)")
@@ -6327,6 +6333,10 @@ class AudioEngine: RCTEventEmitter {
     // exists only while the visualizer is switched on (JS turns it on and off).
     private var vizOn = false
     private var vizLastSent: TimeInterval = 0
+    // About 3 GB of memory or less: the older phones this app still runs on. Fewer visualizer updates there (25 a second
+    // instead of 50) so the JS side has less to chew on while the audio is playing.
+    static let isLowEndDevice: Bool = ProcessInfo.processInfo.physicalMemory < UInt64(3.5 * 1024 * 1024 * 1024)
+    private var vizMinInterval: TimeInterval { AudioEngine.isLowEndDevice ? 0.04 : 0.02 }
     private var vizWin: [Double] = []
     // The same ten octave bands the EQ uses (32 Hz to 16 kHz), so the visualizer and the EQ speak the same
     // scale: log frequency across, dB (log amplitude) up.
@@ -6394,7 +6404,7 @@ class AudioEngine: RCTEventEmitter {
         }
         vizFilled = min(N, vizFilled + n)
         let now = ProcessInfo.processInfo.systemUptime
-        if now - vizLastSent < 0.02 || vizFilled < N { return }
+        if now - vizLastSent < vizMinInterval || vizFilled < N { return }
         let sr = buffer.format.sampleRate
         var levels = [Double]()
         levels.reserveCapacity(vizFreqs.count)

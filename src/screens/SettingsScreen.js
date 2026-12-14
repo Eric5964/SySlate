@@ -971,14 +971,16 @@ export default function SettingsScreen() {
     const groupResetters = {
         eq: () => ['spatial', 'eqLayering'].forEach(k => resetters[k]()),
         playback: () => ['volume', 'shuffle', 'crossfade', 'queue', 'prev'].forEach(k => resetters[k]()),
-        screens: () => ['lists', 'playlistsScreen', 'allSongsScreen', 'playlistScreen', 'playerButtons', 'playerCover'].forEach(k => resetters[k]()),
+        screens: () => ['lists', 'playlistsScreen', 'allSongsScreen', 'playlistScreen'].forEach(k => resetters[k]()),
+        player: () => ['playerButtons', 'playerCover'].forEach(k => resetters[k]()),
         appearance: () => ['covers', 'screen'].forEach(k => resetters[k]()),
         library: () => ['artists', 'album'].forEach(k => resetters[k]()),
     };
     const GROUP_RESET_NOTE = {
         eq: 'Balance, width and the Specialized EQs switch go back to their defaults. EQ presets and the EQs you assigned are not touched.',
         playback: 'Volume leveling, shuffle, crossfade and fades, queue and the Previous button go back to their defaults.',
-        screens: 'Every switch and option for the Playlists, All Songs, Playlist and Player screens goes back to its default.',
+        screens: 'Every switch and option for the Song Lists, Playlists, All Songs and Playlist screens goes back to its default.',
+        player: 'Every switch and option for the Player screen goes back to its default.',
         appearance: 'Shape, style, colored top and bottom bars and keep-screen-awake go back to their defaults. Accent color, base color and the custom background are not touched.',
         library: 'Artist separators, how artists are shown and Album From Folder Name go back to their defaults. Your music and its location are not touched.',
     };
@@ -991,7 +993,7 @@ export default function SettingsScreen() {
     const resetEverything = () => {
         Alert.alert(
             'Reset all settings?',
-            'Every setting in EQ, Playback, Screens, Appearance (look only) and Library goes back to its default.',
+            'Every setting in EQ, Playback, Screens, Player, Appearance (look only) and Library goes back to its default.',
             [
                 { text: 'Cancel', style: 'cancel' },
                 {
@@ -1545,6 +1547,11 @@ export default function SettingsScreen() {
                     {chipsFor([uiChip('pd_back', 'Back'), uiChip('pd_search', 'Search'), uiChip('pd_eq', 'EQ'), uiChip('pd_queue', 'Queue'), uiChip('pd_cover', 'Cover'), uiChip('pd_play', 'Play'), uiChip('pd_shuffle', 'Shuffle'), uiChip('pd_hours', 'Total time')])}
                     <Text style={s.chipNote}>Back, Search, EQ and Queue are top bar buttons. Cover, Play and Shuffle are above the songs in the playlist.</Text>
                 </Section>
+
+                </>)}
+
+                <GroupHeader title="Player" onReset={() => askGroupReset('player', 'Player')} hidden={isHidden('player')} onToggleHidden={() => toggleGroupHidden('player')} />
+                {!isHidden('player') && (<>
 
                 <Section title="Player">
                     {chipsFor([

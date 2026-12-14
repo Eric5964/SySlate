@@ -1707,10 +1707,22 @@ export default function PlayerScreen() {
         lyricsOffsetRef.current = 0;
         scrollLyrics(0, false);
         if (showingLyrics && lyricsPlacedRef.current) {
-            // Back to "not placed yet" together with the hide, or a new set of lines for the same song (lines read late,
-            // a Blank Line Gap change) would stay hidden: nothing else would put the flag back.
             if (lyricsShownAnimRef.current) { lyricsShownAnimRef.current.stop(); lyricsShownAnimRef.current = null; }
             lyricsShown.setValue(0);
+            if (Date.now() - trackChangedAtRef.current < 4000 && lyricsData && lyricsData.length) {
+                // A new song: its lines are shown at once (a 60 ms fade) on the spot a song's first line rests on, which is
+                // where every song starts; waiting for each row to be measured and for the first position reading kept
+                // the box empty for a second or more. The first real positioning then snaps if the song is further on.
+                lyricsJustJumpedRef.current = true;
+                const anim = Animated.timing(lyricsShown, { toValue: 1, duration: 60, useNativeDriver: true });
+                lyricsShownAnimRef.current = anim;
+                anim.start(() => { if (lyricsShownAnimRef.current === anim) lyricsShownAnimRef.current = null; });
+                fadeGhostOut();
+                console.log(`[LYRICS] new lines shown ${Date.now() - trackChangedAtRef.current} ms after the song changed`);
+                return;
+            }
+            // Back to "not placed yet" together with the hide, or a new set of lines for the same song (lines read late,
+            // a Blank Line Gap change) would stay hidden: nothing else would put the flag back.
             lyricsPlacedRef.current = false;
             lyricsWaitSince.current = Date.now();
             setLyricsPlaced(false);
@@ -1839,7 +1851,12 @@ export default function PlayerScreen() {
         // reset effect below, so the ref still holds the state they were left in). Closed before they were placed, the
         // layer was still near 0 and setting 1 here made it pop up to whatever it had reached.
         if (!showingLyrics) { if (lyricsPlacedRef.current) lyricsShown.setValue(1); if (lyricsGhostRef.current) clearGhost(); return; }
-        if (!lyricsPlaced) { lyricsShown.setValue(0); return; }
+        if (!lyricsPlaced) {
+            // Lines that arrive within moments of a song change (read late) are shown at once as well, at the top.
+            if (Date.now() - trackChangedAtRef.current < 4000 && lyricsData && lyricsData.length) { lyricsJustJumpedRef.current = true; lyricsShown.setValue(1); console.log(`[LYRICS] late lines shown at once, ${Date.now() - trackChangedAtRef.current} ms after the song changed`); }
+            else lyricsShown.setValue(0);
+            return;
+        }
         const anim = Animated.timing(lyricsShown, { toValue: 1, duration: (Date.now() - trackChangedAtRef.current < 1500) ? 60 : 220, easing: Easing.out(Easing.cubic), useNativeDriver: true });
         lyricsShownAnimRef.current = anim;
         anim.start(() => { if (lyricsShownAnimRef.current === anim) lyricsShownAnimRef.current = null; });
