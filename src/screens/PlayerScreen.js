@@ -14,7 +14,7 @@ import { usePlayback } from '../context/PlaybackContext';
 import { useLibrary } from '../context/LibraryContext';
 import { usePreferences } from '../context/PreferencesContext';
 import ArtistText from '../components/ArtistText';
-import { getLyrics, activeLyricIndex, peekLyrics } from '../utils/lyrics';
+import { getLyrics, activeLyricIndex, peekLyrics, forgetBackgroundMisses } from '../utils/lyrics';
 import { useTheme } from '../context/ThemeContext';
 import { skipWithRamp, playWithRamp, pauseWithRamp, isTransitionLocked } from '../services/PlaybackService';
 import { PlayIcon, PauseIcon, SkipNextIcon, SkipPrevIcon, ShuffleIcon, LoopIcon, MenuBarsIcon, MoonIcon } from '../components/Icons';
@@ -1091,6 +1091,8 @@ export default function PlayerScreen() {
         })();
         return () => { cancelled = true; };
     }, [currentTrack?.id]);
+    // Bumped when the app wakes and the current song's "no lyrics" answer was given in the background (not trusted).
+    const [lyricsRetryTick, setLyricsRetryTick] = useState(0);
     useEffect(() => {
         if (!currentTrack?.id || lyricsMode === 'off') {
             setLyricsData(null);
@@ -1132,7 +1134,7 @@ export default function PlayerScreen() {
         };
         attempt(0);
         return () => { cancelled = true; if (retryTimer) clearTimeout(retryTimer); };
-    }, [currentTrack?.id, autoShowLyrics, lyricsMode]);
+    }, [currentTrack?.id, autoShowLyrics, lyricsMode, lyricsRetryTick]);
 
     // Only polls directly when useProgress doesn't yet have real data to
     // offer — either genuinely paused (position isn't moving on its own, so
@@ -1582,6 +1584,11 @@ export default function PlayerScreen() {
         // for the first song of the chain and was never re-armed for the latest one (paused, skip-skip held the old
         // lines past 2.5 s until some other render happened to come along).
     }, [lyricsPending, nowId]);
+    // Fade lengths for the lyrics (the cover's own fade is 150 out / 170 in): a song change that brings lyrics in, and
+    // one set of lines replacing another. These were 130 / 60 ms, which read as a cut rather than a fade.
+    const LYRICS_VIEW_FADE_MS = 240;
+    const LYRICS_SWAP_IN_MS = 260;
+    const LYRICS_SWAP_OUT_MS = 220;
     const lyricsFade = useRef(new Animated.Value(lyricsLayerOn ? 1 : 0)).current; // lyrics layer
     const coverFade = useRef(new Animated.Value(lyricsLayerOn || showingDisc ? 0 : 1)).current; // cover layer
     // The lyrics layer itself fades with lyricsFade; the list inside it fades in separately with lyricsShown (so the
@@ -1600,8 +1607,8 @@ export default function PlayerScreen() {
     useEffect(() => {
         if (!viewMounted.current) { viewMounted.current = true; return; }
         const go = (v, on) => on
-            ? Animated.sequence([Animated.delay(50), Animated.timing(v, { toValue: 1, duration: 170, easing: Easing.out(Easing.cubic), useNativeDriver: true })])
-            : Animated.timing(v, { toValue: 0, duration: 150, easing: Easing.in(Easing.quad), useNativeDriver: true });
+            ? Animated.sequence([Animated.delay(60), Animated.timing(v, { toValue: 1, duration: 230, easing: Easing.out(Easing.cubic), useNativeDriver: true })])
+            : Animated.timing(v, { toValue: 0, duration: 190, easing: Easing.in(Easing.quad), useNativeDriver: true });
         const coverOn = !lyricsLayerOn && !showingDisc;
         // The lyrics coming on right after a song change: the cover shown for them is the NEW song's, which would flash
         // up for the fade. It is hidden at once and the lyrics come in without the usual wait.
@@ -1620,7 +1627,7 @@ export default function PlayerScreen() {
         // fade-in and the cover's fade as well, leaving them stuck at whatever they had reached.
         // After a song change the lyrics cross-fade with the cover right away: both start at once (no wait) and run for
         // about 130 ms. This used to be instant (cover hidden in one frame, lyrics there in the next), which read as sudden.
-        const quick = (v, to) => Animated.timing(v, { toValue: to, duration: 130, easing: Easing.out(Easing.cubic), useNativeDriver: true });
+        const quick = (v, to) => Animated.timing(v, { toValue: to, duration: LYRICS_VIEW_FADE_MS, easing: Easing.inOut(Easing.quad), useNativeDriver: true });
         const lyricsIn = withSongChange ? quick(lyricsFade, 1) : go(lyricsFade, lyricsLayerOn);
         const anim = Animated.parallel([withSongChange ? quick(coverFade, 0) : go(coverFade, coverOn), lyricsIn, go(discFade, showingDisc)], { stopTogether: false });
         viewAnimRef.current = anim;
@@ -1639,7 +1646,7 @@ export default function PlayerScreen() {
             lyricsFade.setValue(lyricsLayerOn ? 1 : 0);
             discFade.setValue(showingDisc ? 1 : 0);
             if (!showingDisc) setDiscActive(false);
-        }, 700);
+        }, 900);
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [lyricsLayerOn, showingDisc]);
     useEffect(() => () => { if (viewSettleTimer.current) clearTimeout(viewSettleTimer.current); }, []);
@@ -1707,7 +1714,7 @@ export default function PlayerScreen() {
     const lastLitRef = useRef({ data: undefined, line: -1 });   // the lit line of the last committed render
     const fadeGhostOut = () => {
         if (!lyricsGhostRef.current) return;
-        const anim = Animated.timing(lyricsGhostOp, { toValue: 0, duration: 160, easing: Easing.out(Easing.cubic), useNativeDriver: true });
+        const anim = Animated.timing(lyricsGhostOp, { toValue: 0, duration: LYRICS_SWAP_OUT_MS, easing: Easing.inOut(Easing.quad), useNativeDriver: true });
         anim.start(({ finished }) => {
             if (!finished) return;
             lyricsGhostRef.current = null;
@@ -1751,7 +1758,7 @@ export default function PlayerScreen() {
                 // where every song starts; waiting for each row to be measured and for the first position reading kept
                 // the box empty for a second or more. The first real positioning then snaps if the song is further on.
                 lyricsJustJumpedRef.current = true;
-                const anim = Animated.timing(lyricsShown, { toValue: 1, duration: 60, useNativeDriver: true });
+                const anim = Animated.timing(lyricsShown, { toValue: 1, duration: LYRICS_SWAP_IN_MS, easing: Easing.inOut(Easing.quad), useNativeDriver: true });
                 lyricsShownAnimRef.current = anim;
                 anim.start(() => { if (lyricsShownAnimRef.current === anim) lyricsShownAnimRef.current = null; });
                 fadeGhostOut();
@@ -1890,15 +1897,48 @@ export default function PlayerScreen() {
         if (!showingLyrics) { if (lyricsPlacedRef.current) lyricsShown.setValue(1); if (lyricsGhostRef.current && !lyricsPending) clearGhost(); return; }
         if (!lyricsPlaced) {
             // Lines that arrive within moments of a song change (read late) are shown at once as well, at the top.
-            if (Date.now() - trackChangedAtRef.current < 4000 && lyricsData && lyricsData.length) { lyricsJustJumpedRef.current = true; lyricsShown.setValue(1); fadeGhostOut(); console.log(`[LYRICS] late lines shown at once, ${Date.now() - trackChangedAtRef.current} ms after the song changed`); }
+            if (Date.now() - trackChangedAtRef.current < 4000 && lyricsData && lyricsData.length) {
+                lyricsJustJumpedRef.current = true;
+                // With the old lines still held as a picture the new ones fade in over them; without one the layer's own fade does it.
+                if (lyricsGhostRef.current) {
+                    lyricsShown.setValue(0);
+                    const anim = Animated.timing(lyricsShown, { toValue: 1, duration: LYRICS_SWAP_IN_MS, easing: Easing.inOut(Easing.quad), useNativeDriver: true });
+                    lyricsShownAnimRef.current = anim;
+                    anim.start(() => { if (lyricsShownAnimRef.current === anim) lyricsShownAnimRef.current = null; });
+                } else lyricsShown.setValue(1);
+                fadeGhostOut(); console.log(`[LYRICS] late lines shown at once, ${Date.now() - trackChangedAtRef.current} ms after the song changed`); }
             else lyricsShown.setValue(0);
             return;
         }
-        const anim = Animated.timing(lyricsShown, { toValue: 1, duration: (Date.now() - trackChangedAtRef.current < 1500) ? 60 : 220, easing: Easing.out(Easing.cubic), useNativeDriver: true });
+        const anim = Animated.timing(lyricsShown, { toValue: 1, duration: (Date.now() - trackChangedAtRef.current < 1500) ? LYRICS_SWAP_IN_MS : 220, easing: Easing.out(Easing.cubic), useNativeDriver: true });
         lyricsShownAnimRef.current = anim;
         anim.start(() => { if (lyricsShownAnimRef.current === anim) lyricsShownAnimRef.current = null; });
     }, [lyricsPlaced, showingLyrics, lyricsShown]);
     useEffect(() => { lastLitRef.current = { data: lyricsData, line: activeLine }; });
+    // Waking the app (screen turned back on). 1) A "no lyrics" answer given while the app was in the background is not
+    // trusted: the song is looked up again. 2) Fades that were started while no frames were being drawn may not have run,
+    // so a lyrics view that is on screen is put at its rest values and re-placed on the current line.
+    const showingLyricsRef = useRef(showingLyrics);
+    showingLyricsRef.current = showingLyrics;
+    const lyricsPendingRef = useRef(lyricsPending);
+    lyricsPendingRef.current = lyricsPending;
+    useEffect(() => {
+        const sub = AppState.addEventListener('change', (st) => {
+            if (st !== 'active') return;
+            const missed = forgetBackgroundMisses();
+            if (missed.has(nowIdRef.current)) setLyricsRetryTick(t => t + 1);
+            // A cross-fade that was started as the screen went off never ran: the old lines held as a picture would still be up.
+            if (lyricsGhostRef.current && !lyricsPendingRef.current) clearGhost();
+            if (showingLyricsRef.current && lyricsPlacedRef.current) {
+                lyricsFade.setValue(1);
+                lyricsShown.setValue(1);
+                lyricsJustJumpedRef.current = true;
+                setLyricsLayoutVersion(v => v + 1);
+            }
+        });
+        return () => sub.remove();
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, []);
     useEffect(() => {
         if (!showingLyrics || lyricsPlaced) return undefined;
         // Shown after 250 ms even without a position, but not while NO row has been measured yet (the list would then be

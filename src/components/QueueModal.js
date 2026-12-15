@@ -1166,6 +1166,11 @@ export default function QueueModal({ visible, onClose }) {
             items.push({ type: 'pill', key: 'pill-upnext', label: 'Up Next', isNew: newKeys.has(upNextRows[0].stableKey), collapsing: upGone });
             for (const r of upNextRows) items.push({ type: 'row', key: r.stableKey, row: r });
         }
+        // An empty last cell. When a row is added above while the list is scrolled, the list does not move its render
+        // window along (the first item, Now Playing, never changes, so it sees no shift), so the cell at the END of the
+        // window falls out for a moment and is rebuilt: the last real row lost its cover for a frame or two. With this
+        // spacer at the end, the cell that falls out and is rebuilt is the spacer, which nobody can see.
+        if (items.length) items.push({ type: 'tail', key: 'tail' });
         return items;
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [rows, currentTrack, newKeys, removingKeys]);
@@ -1310,6 +1315,7 @@ export default function QueueModal({ visible, onClose }) {
                 </>
             );
         }
+        if (item.type === 'tail') return <View style={{ height: 1 }} />;
         if (item.type === 'pill') {
             return <ShiftBox shift={itemShift(index)} live={dragLive}><CollapseBlock collapsing={!!item.collapsing} growing={!!item.isNew} estH={41}><View style={[s.groupPill, { backgroundColor: base.surface, borderRadius: corner('chip', 8) }]}><Text style={[s.groupLabel, { color: base.textDim }]}>{item.label}</Text></View></CollapseBlock></ShiftBox>;
         }

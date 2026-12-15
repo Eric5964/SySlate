@@ -1,4 +1,5 @@
 import * as FileSystem from 'expo-file-system';
+import { AppState } from 'react-native';
 import { createBoundedCache } from './boundedCache';
 
 // Standard LRC timestamp tag: [mm:ss.xx] or [mm:ss:xx], fraction 1-3
@@ -45,9 +46,22 @@ function parseLRC(text) {
 // open recently."
 const memCache = createBoundedCache(40);
 
+// Songs whose lookup came back "no lyrics" while the app was not in the foreground (screen off, locked, app switching).
+// The files can be unreadable or busy then, so that answer is not trusted: it is remembered as a miss for now and
+// looked up again when the app wakes (see forgetBackgroundMisses).
+const backgroundMisses = new Set();
+// Called when the app comes back to the foreground. Drops the "no lyrics" answers that were given in the background
+// and returns the ids, so the caller can look the current song up again.
+export function forgetBackgroundMisses() {
+    const ids = new Set(backgroundMisses);
+    for (const id of ids) { if (memCache.get(id) === null) memCache.delete(id); }
+    backgroundMisses.clear();
+    return ids;
+}
+
 // Forget what was found so far (an import can add or replace .lrc files; "no lyrics" and old
 // lyrics would otherwise stay cached until the app is restarted).
-export function clearLyricsCache() { memCache.clear(); }
+export function clearLyricsCache() { memCache.clear(); backgroundMisses.clear(); }
 
 // Synchronous cache check, no file I/O — lets a caller (PlayerScreen, on
 // mount/track-change) know the answer immediately if this song's lyrics
@@ -70,6 +84,12 @@ export function peekLyrics(songId) {
 export async function getLyrics(song) {
     if (!song?.id || !song?.url) return null;
     if (memCache.has(song.id)) return memCache.get(song.id);
+    const startedInBackground = AppState.currentState !== 'active';
+    // A "not there" answer is only believed when the app was in the foreground for the whole lookup.
+    const cacheMiss = () => {
+        memCache.set(song.id, null);
+        if (startedInBackground || AppState.currentState !== 'active') backgroundMisses.add(song.id);
+    };
     try {
         const lrcUrl = song.url.replace(/\.[a-zA-Z0-9]+$/, '.lrc');
         // Read the file straight away: for a song that has lyrics (the case that matters while a song is changing) that is one
@@ -87,14 +107,15 @@ export async function getLyrics(song) {
                 info = await FileSystem.getInfoAsync(lrcUrl);
             }
             if (!info.exists) {
-                memCache.set(song.id, null);
+                cacheMiss();
                 return null;
             }
             text = await FileSystem.readAsStringAsync(lrcUrl, { encoding: FileSystem.EncodingType.UTF8 });
         }
         const entries = parseLRC(text);
         const result = entries.length ? entries : null;
-        memCache.set(song.id, result);
+        if (result) { memCache.set(song.id, result); backgroundMisses.delete(song.id); }
+        else cacheMiss();
         return result;
     } catch {
         // A read that failed is not "this song has no lyrics". Caching null
