@@ -1545,9 +1545,12 @@ export default function PlayerScreen() {
     const hasLyricsView = !!lyricsData;
     // The disc only exists when the DJ Disc setting is on.
     useEffect(() => { if (!djDisc) setShowingDisc(false); }, [djDisc]);
+    const lyricsWasOnRef = useRef(showingLyrics);
+    const manualViewChangeAtRef = useRef(0);
     const cycleView = () => {
+        manualViewChangeAtRef.current = Date.now();
         // cover -> lyrics -> disc -> cover, skipping what is unavailable.
-        if (showingLyrics) { setShowingLyrics(false); if (djDisc) setShowingDisc(true); return; }
+        if (showingLyrics) { lyricsWasOnRef.current = false; setShowingLyrics(false); if (djDisc) setShowingDisc(true); return; }
         if (showingDisc) { setShowingDisc(false); return; }
         if (hasLyricsView) { setShowingLyrics(true); return; }
         if (djDisc) setShowingDisc(true);
@@ -1569,11 +1572,10 @@ export default function PlayerScreen() {
     // The lyrics view was up for the previous song and this song's lyrics are not known yet (still being read): the cover
     // must not show meanwhile. It used to fade in for that moment and sit behind the lyrics when they arrived. It stays
     // out of sight until the answer is "no lyrics" (or 2.5 s have passed, so a failed read cannot keep it away).
-    const lyricsWasOnRef = useRef(showingLyrics);
     useEffect(() => {
         if (showingLyrics) lyricsWasOnRef.current = true;
-        else if (Date.now() - trackChangedAtRef.current > 1500) lyricsWasOnRef.current = false;   // turned off by hand, not by a song change
-    }, [showingLyrics]);
+        else if (!autoShowLyrics || Date.now() - trackChangedAtRef.current > 1500) lyricsWasOnRef.current = false;
+    }, [showingLyrics, autoShowLyrics]);
     const lyricsPending = !!(autoShowLyrics && !showingDisc && !showingLyrics && lyricsWasOnRef.current
         && peekLyrics(nowId) === undefined && Date.now() - trackChangedAtRef.current < 2500);
     // ONE answer to "is the lyrics layer what should be on screen": it is while the lyrics are showing AND while the
@@ -1602,7 +1604,7 @@ export default function PlayerScreen() {
     // A song whose lyrics are not known yet is held for a moment too, so a lookup that lands a few frames after the
     // change does not show its cover first.
     const [coverArt, setCoverArt] = useState(artwork);
-    const lyricsUnknown = lyricsMode !== 'off' && !!nowId && peekLyrics(nowId) === undefined;
+    const lyricsUnknown = autoShowLyrics && lyricsMode !== 'off' && !!nowId && peekLyrics(nowId) === undefined;
     const holdCoverArt = lyricsLayerOn || lyricsUnknown;
     useEffect(() => {
         if (!holdCoverArt) { setCoverArt(artwork); return undefined; }
@@ -1641,9 +1643,13 @@ export default function PlayerScreen() {
             ? Animated.sequence([Animated.delay(60), Animated.timing(v, { toValue: 1, duration: 230, easing: Easing.out(Easing.cubic), useNativeDriver: true })])
             : Animated.timing(v, { toValue: 0, duration: 190, easing: Easing.in(Easing.quad), useNativeDriver: true });
         const coverOn = !lyricsLayerOn && !showingDisc;
+        // A view change from a track change uses the song-change transition; a toggle pressed by hand right
+        // after a skip must not borrow it just because it happened inside the time window.
+        const manualSinceTrackChange = manualViewChangeAtRef.current >= trackChangedAtRef.current;
+        const sinceTrackChange = Date.now() - trackChangedAtRef.current;
         // The lyrics coming on right after a song change: the cover shown for them is the NEW song's, which would flash
         // up for the fade. It is hidden at once and the lyrics come in without the usual wait.
-        const withSongChange = lyricsLayerOn && !showingDisc && Date.now() - trackChangedAtRef.current < 1500;
+        const withSongChange = !manualSinceTrackChange && lyricsLayerOn && !showingDisc && sinceTrackChange < 1500;
         // The previous change-over must be stopped first. Its delayed "fade in" step could still
         // be waiting (170 ms) when a newer change-over started (a song with lyrics flips the view
         // twice in a row), and then fired afterwards, overwriting the newer one: the disc ended up
@@ -1662,7 +1668,7 @@ export default function PlayerScreen() {
         // The other way round: the lyrics leaving because the song that came in has none (the old lines were held until
         // that was known). They went out (190 ms) before the cover started to come in (after a 60 ms wait, over 230 ms),
         // which left the box empty for a moment, so the cover came up out of nothing. Both go at once over the same time.
-        const lyricsLeavingForSong = !lyricsLayerOn && Date.now() - trackChangedAtRef.current < 4000;
+        const lyricsLeavingForSong = !manualSinceTrackChange && !lyricsLayerOn && sinceTrackChange < 4000;
         const together = withSongChange || lyricsLeavingForSong;
         const lyricsIn = together ? quick(lyricsFade, lyricsLayerOn ? 1 : 0) : go(lyricsFade, lyricsLayerOn);
         const coverAnim = together ? quick(coverFade, coverOn ? 1 : 0) : go(coverFade, coverOn);

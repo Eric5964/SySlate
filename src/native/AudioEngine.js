@@ -90,9 +90,11 @@ function addEventListener(event, handler) {
 const AudioEngine = {
     setupPlayer: (options = {}) => NativeAudioEngine.setupPlayer(options),
     // Siri & Shortcuts. The song and playlist index for matching names ('' deletes it), and the command waiting from an
-    // intent (or null). Both tolerate an older native build that does not have them yet.
+    // intent (or null). Commands are acknowledged only after JS has run them. Both tolerate an older native build.
     setSiriLibrary: (json) => { try { NativeAudioEngine.setSiriLibrary?.(json); } catch { /* old native build */ } },
     takeSiriPending: () => (NativeAudioEngine.takeSiriPending ? NativeAudioEngine.takeSiriPending() : Promise.resolve(null)),
+    ackSiriPending: (id) => (NativeAudioEngine.ackSiriPending ? NativeAudioEngine.ackSiriPending(id) : Promise.resolve(null)),
+    runSiriPlayback: (command) => (NativeAudioEngine.runSiriPlayback ? NativeAudioEngine.runSiriPlayback(command) : Promise.resolve(null)),
     getAppIcon: () => (NativeAudioEngine.getAppIcon ? NativeAudioEngine.getAppIcon() : Promise.resolve(null)),
     setAppIcon: (name) => (NativeAudioEngine.setAppIcon ? NativeAudioEngine.setAppIcon(name || '') : Promise.reject(new Error('Needs a new build.'))),
     updateOptions: (options = {}) => NativeAudioEngine.updateOptions(options),

@@ -2,6 +2,7 @@ import Foundation
 import UIKit
 import AppIntents
 import MediaPlayer
+import Darwin
 
 // Siri & Shortcuts (App Intents) for SySlate.
 //
@@ -33,6 +34,104 @@ struct SiriSettings {
         if let v = obj["enabled"] as? Bool { out.enabled = v }
         if let v = obj["locked"] as? Bool { out.locked = v }
         return out
+    }
+}
+
+// MARK: - Waiting commands (shared by the intents and the JavaScript side)
+
+/// Commands stay here until JavaScript confirms it ran them, so a cold launch, a slow library load or an event that
+/// arrives before the JS listeners exist cannot lose one.
+enum SiriPendingStore {
+    private static let defaultsKey = "siriPendingJSON"
+    private static let lock = NSLock()
+
+    private static func loadLocked() -> [[String: Any]] {
+        guard let text = UserDefaults.standard.string(forKey: defaultsKey),
+              let data = text.data(using: .utf8),
+              let obj = try? JSONSerialization.jsonObject(with: data) else { return [] }
+        var entries: [[String: Any]]
+        if let list = obj as? [[String: Any]] {
+            entries = list
+        } else if let one = obj as? [String: Any], one["cmd"] != nil {
+            // A command left by an older build that stored one object instead of a list.
+            entries = [one]
+        } else {
+            return []
+        }
+        var fixed = false
+        for i in entries.indices where (entries[i]["id"] as? String) == nil {
+            entries[i]["id"] = UUID().uuidString
+            fixed = true
+        }
+        if fixed { saveLocked(entries) }
+        return entries
+    }
+
+    private static func saveLocked(_ entries: [[String: Any]]) {
+        if entries.isEmpty {
+            UserDefaults.standard.removeObject(forKey: defaultsKey)
+            return
+        }
+        if let data = try? JSONSerialization.data(withJSONObject: entries),
+           let text = String(data: data, encoding: .utf8) {
+            UserDefaults.standard.set(text, forKey: defaultsKey)
+        }
+    }
+
+    static func enqueue(_ cmd: [String: Any]) {
+        lock.lock()
+        defer { lock.unlock() }
+        var entries = loadLocked()
+        entries.append([
+            "id": UUID().uuidString,
+            "at": Int(Date().timeIntervalSince1970),
+            "cmd": cmd
+        ])
+        if entries.count > 20 { entries.removeFirst(entries.count - 20) }
+        saveLocked(entries)
+    }
+
+    /// The oldest command, left in the queue until `ack` removes it.
+    static func peek() -> String? {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let first = loadLocked().first,
+              let data = try? JSONSerialization.data(withJSONObject: first),
+              let text = String(data: data, encoding: .utf8) else { return nil }
+        return text
+    }
+
+    static func ack(_ id: String) {
+        lock.lock()
+        defer { lock.unlock() }
+        var entries = loadLocked()
+        entries.removeAll { ($0["id"] as? String) == id }
+        saveLocked(entries)
+    }
+}
+
+// MARK: - Lock screen state
+
+/// SpringBoard's Darwin lock-state notification. `isProtectedDataAvailable` stops tracking the lock after the first
+/// unlock, so the "Allow on Lock Screen" gate cannot use it as the lock test.
+final class SiriLockState {
+    static let shared = SiriLockState()
+    private var token: Int32 = 0
+    private var registered = false
+
+    private init() {
+        var t: Int32 = 0
+        let status = notify_register_dispatch("com.apple.springboard.lockstate", &t, DispatchQueue.main) { _ in }
+        token = t
+        registered = status == 0
+    }
+
+    /// nil when the notification state cannot be read.
+    var isLocked: Bool? {
+        guard registered else { return nil }
+        var state: UInt64 = 0
+        guard notify_get_state(token, &state) == 0 else { return nil }
+        return state != 0
     }
 }
 
@@ -194,26 +293,19 @@ enum SiriBridge {
         let s = SiriSettings.load()
         guard s.enabled else { return .turnedOff }
         if needs == .library && !s.locked {
-            let locked = await MainActor.run { !UIApplication.shared.isProtectedDataAvailable }
+            let locked = await MainActor.run { () -> Bool in
+                if let state = SiriLockState.shared.isLocked { return state }
+                return !UIApplication.shared.isProtectedDataAvailable
+            }
             if locked { return .locked }
         }
         return nil
     }
 
-    /// When the app was not running, the system starts it for the command: give the audio engine a few seconds to come up.
-    private static func engineUp() async -> Bool {
-        var waited = 0
-        while AudioEngine.siriInstance == nil && waited < 30 {
-            try? await Task.sleep(nanoseconds: 100_000_000)
-            waited += 1
-        }
-        return AudioEngine.siriInstance != nil
-    }
-
-    /// Play, pause, next, previous (the lock screen paths).
+    /// Play, pause, next, previous (the lock screen paths). Stored in the queue first: on a cold launch the JS side is
+    /// not listening yet, and it picks the command up as soon as it is ready.
     static func runPlayback(_ command: String) async -> SiriOutcome {
         if let blocked = await check(.controls) { return blocked }
-        guard await engineUp() else { return .notRunning }
         await MainActor.run { AudioEngine.runSiriCommand(command) }
         return .done
     }
@@ -221,7 +313,6 @@ enum SiriBridge {
     /// An action the JavaScript side carries out (play a playlist, shuffle, queue a song, ...), with ids only.
     static func runAction(_ action: String, id: String?, needs: SiriNeeds) async -> SiriOutcome {
         if let blocked = await check(needs) { return blocked }
-        guard await engineUp() else { return .notRunning }
         var payload: [String: Any] = ["action": action]
         if let id = id { payload["id"] = id }
         guard let data = try? JSONSerialization.data(withJSONObject: payload),

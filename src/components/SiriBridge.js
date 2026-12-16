@@ -66,6 +66,9 @@ export default function SiriBridge() {
 
     // 2. The commands.
     const busy = useRef(false);
+    const retry = useRef(false);
+    const kick = useRef(() => { });
+    const firstKick = useRef(true);
     const startedAt = useRef(Date.now());
     useEffect(() => {
         const sortedAll = async () => getSortedOrder(ALL_SONGS_KEY, latest.current.songs);
@@ -80,6 +83,12 @@ export default function SiriBridge() {
         const run = async (cmd) => {
             const { playback: pb, songs: all } = latest.current;
             switch (cmd.action) {
+                case 'play':
+                case 'pause':
+                case 'next':
+                case 'previous':
+                    await AudioEngine.runSiriPlayback(cmd.action);
+                    return;
                 case 'playSong': {
                     const song = all.find(s => s.id === cmd.id);
                     if (!song) return;
@@ -145,29 +154,49 @@ export default function SiriBridge() {
         };
 
         const take = async () => {
-            if (busy.current) return;
+            if (busy.current) { retry.current = true; return; }
             busy.current = true;
             try {
-                for (let n = 0; n < 5; n++) {
+                for (let n = 0; n < 50; n++) {
                     const raw = await AudioEngine.takeSiriPending();
                     if (!raw) break;
-                    const { at, cmd } = JSON.parse(raw);
-                    if (!cmd || Date.now() / 1000 - at > MAX_AGE_SEC) continue;
-                    if (cmd.action !== 'shuffleOn' && cmd.action !== 'shuffleOff' && !(await libraryReady())) continue;
-                    await run(cmd);
+                    let entry = null;
+                    try { entry = JSON.parse(raw); } catch { break; }
+                    const { id, at, cmd } = entry || {};
+                    if (!id || !cmd) break;
+                    if (Date.now() / 1000 - at > MAX_AGE_SEC) { await AudioEngine.ackSiriPending(id); continue; }
+                    const transport = cmd.action === 'play' || cmd.action === 'pause' || cmd.action === 'next' || cmd.action === 'previous';
+                    // A library command that is not ready (or still loading) stays queued; the library effect below and the
+                    // next poke will pick it up. Nothing is dropped just because the library is slow or empty.
+                    if (!transport && cmd.action !== 'shuffleOn' && cmd.action !== 'shuffleOff' && !(await libraryReady())) break;
+                    try {
+                        await run(cmd);
+                    } finally {
+                        await AudioEngine.ackSiriPending(id);
+                    }
                 }
             } catch (e) {
                 console.log('[SIRI] command failed: ' + (e?.message || e));
             } finally {
                 busy.current = false;
+                if (retry.current) {
+                    retry.current = false;
+                    setTimeout(take, 0);
+                }
             }
         };
 
+        kick.current = take;
         take();
         const sub = AudioEngine.addEventListener(Event.SiriCommand, take);
         const appSub = AppState.addEventListener('change', (st) => { if (st === 'active') take(); });
-        return () => { sub.remove(); appSub.remove(); };
+        return () => { kick.current = () => { }; sub.remove(); appSub.remove(); };
     }, []);
+    // A command left waiting for the library runs as soon as it arrives.
+    useEffect(() => {
+        if (firstKick.current) { firstKick.current = false; return; }
+        kick.current();
+    }, [songs, playlists]);
 
     return null;
 }

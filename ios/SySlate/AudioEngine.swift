@@ -7091,11 +7091,13 @@ extension AudioEngine {
         if #available(iOS 16.0, *) { SySlateShortcuts.updateAppShortcutParameters() }
     }
 
-    /// Runs one playback command from an intent through the same paths the lock screen buttons use (the JS side then
-    /// does the ramps and the queue handling, exactly as for the lock screen).
+    /// Runs one playback command from an intent. It is queued first (JavaScript carries it out through the same paths
+    /// the lock screen buttons use, so cold launches cannot drop it) and the event only pokes a running JS side.
     static func runSiriCommand(_ command: String) {
-        guard let engine = siriInstance else { return }
-        engine.handleSiriCommand(command)
+        SiriPendingStore.enqueue(["action": command])
+        if let engine = siriInstance {
+            DispatchQueue.main.async { engine.sendEvent(withName: "SiriCommand", body: nil) }
+        }
     }
 
     // MARK: Library commands (play a song or playlist by name, queue, shuffle)
@@ -7109,18 +7111,16 @@ extension AudioEngine {
         if #available(iOS 16.0, *) { SySlateShortcuts.updateAppShortcutParameters() }
     }
 
-    /// Hands a resolved library command (ids, never spoken text) to the JavaScript side. It is stored first, so it is not
+    /// Hands a resolved library command (ids, never spoken text) to the JavaScript side. It is queued first, so it is not
     /// lost if the JavaScript is not up yet; the event only tells a running app to pick it up now.
     static func runSiriAction(_ json: String) {
-        guard let engine = siriInstance else { return }
-        engine.deliverSiriAction(json)
-    }
-
-    private func deliverSiriAction(_ json: String) {
-        let wrapped = "{\"at\":\(Int(Date().timeIntervalSince1970)),\"cmd\":\(json)}"
-        UserDefaults.standard.set(wrapped, forKey: "siriPendingJSON")
-        debugLog("[SIRI] library command received")
-        sendEvent(withName: "SiriCommand", body: nil)
+        guard let data = json.data(using: .utf8),
+              let obj = try? JSONSerialization.jsonObject(with: data),
+              let cmd = obj as? [String: Any] else { return }
+        SiriPendingStore.enqueue(cmd)
+        if let engine = siriInstance {
+            DispatchQueue.main.async { engine.sendEvent(withName: "SiriCommand", body: nil) }
+        }
     }
 
     /// The JavaScript side asks for the waiting command (and clears it) when it starts, when it is poked, and on waking.
@@ -7144,11 +7144,27 @@ extension AudioEngine {
         }
     }
 
+    /// The oldest waiting command (peek; it stays queued until `ackSiriPending`). Called when the JS side starts, when it
+    /// is poked, and on waking.
     @objc(takeSiriPending:rejecter:)
     func takeSiriPending(_ resolve: RCTPromiseResolveBlock, rejecter reject: RCTPromiseRejectBlock) {
-        let value = UserDefaults.standard.string(forKey: "siriPendingJSON")
-        UserDefaults.standard.removeObject(forKey: "siriPendingJSON")
-        resolve(value)
+        resolve(SiriPendingStore.peek())
+    }
+
+    /// Removes a command only after JavaScript has actually run it.
+    @objc(ackSiriPending:resolver:rejecter:)
+    func ackSiriPending(_ id: String, resolver resolve: @escaping RCTPromiseResolveBlock, rejecter reject: @escaping RCTPromiseRejectBlock) {
+        SiriPendingStore.ack(id)
+        resolve(nil)
+    }
+
+    /// Carries out a queued transport command through the normal remote-control path, now that JS is listening.
+    @objc(runSiriPlayback:resolver:rejecter:)
+    func runSiriPlayback(_ command: String, resolver resolve: @escaping RCTPromiseResolveBlock, rejecter reject: @escaping RCTPromiseRejectBlock) {
+        DispatchQueue.main.async {
+            self.handleSiriCommand(command)
+            resolve(nil)
+        }
     }
 
     private func handleSiriCommand(_ command: String) {

@@ -1,0 +1,38 @@
+{
+  "name": "SySlate",
+  "identifier": "org.name.SySlate.source",
+  "sourceURL": "https://raw.githubusercontent.com/Eric5964/SySlate/main/apps.json",
+  "subtitle": "Offline music player",
+  "description": "SySlate releases for SideStore and AltStore.",
+  "iconURL": "https://raw.githubusercontent.com/Eric5964/SySlate/main/ios/SySlate/Images.xcassets/AppIcon.appiconset/icon.png",
+  "tintColor": "#3B82F6",
+  "apps": [
+    {
+      "name": "SySlate",
+      "bundleIdentifier": "org.name.SySlate",
+      "developerName": "Eric5964",
+      "subtitle": "Offline music player",
+      "localizedDescription": "Your music, your experience.",
+      "iconURL": "https://raw.githubusercontent.com/Eric5964/SySlate/main/ios/SySlate/Images.xcassets/AppIcon.appiconset/icon.png",
+      "tintColor": "#3B82F6",
+      "category": "entertainment",
+      "appPermissions": {
+        "entitlements": [],
+        "privacy": {
+          "NSPhotoLibraryUsageDescription": "SySlate uses your photo library to let you pick a cover image for a playlist."
+        }
+      },
+      "versions": [
+        {
+          "version": "1.0",
+          "buildVersion": "1",
+          "date": "2026-12-16T22:59:07Z",
+          "localizedDescription": "Build 250",
+          "downloadURL": "https://github.com/Eric5964/SySlate/releases/download/v250/SySlate.ipa",
+          "size": 3709508,
+          "minOSVersion": "15.1"
+        }
+      ]
+    }
+  ]
+}

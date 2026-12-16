@@ -255,6 +255,8 @@ RCT_EXTERN_METHOD(getDeviceOrientation:(RCTPromiseResolveBlock)resolve
 RCT_EXTERN_METHOD(setSiriSettings:(NSString *)json)
 RCT_EXTERN_METHOD(setSiriLibrary:(NSString *)json)
 RCT_EXTERN_METHOD(takeSiriPending:(RCTPromiseResolveBlock)resolve rejecter:(RCTPromiseRejectBlock)reject)
+RCT_EXTERN_METHOD(ackSiriPending:(NSString *)id resolver:(RCTPromiseResolveBlock)resolve rejecter:(RCTPromiseRejectBlock)reject)
+RCT_EXTERN_METHOD(runSiriPlayback:(NSString *)command resolver:(RCTPromiseResolveBlock)resolve rejecter:(RCTPromiseRejectBlock)reject)
 
 // Settings > App Icon.
 RCT_EXTERN_METHOD(getAppIcon:(RCTPromiseResolveBlock)resolve rejecter:(RCTPromiseRejectBlock)reject)
