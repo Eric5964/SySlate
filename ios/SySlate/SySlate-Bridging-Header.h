@@ -3,5 +3,6 @@
 //
 
 #import <UIKit/UIKit.h>
+#import <notify.h>
 #import <React/RCTBridgeModule.h>
 #import <React/RCTEventEmitter.h>
