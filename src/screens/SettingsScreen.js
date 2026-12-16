@@ -348,6 +348,11 @@ export default function SettingsScreen() {
     const eqPill = { flex: 1, height: 50, borderRadius: corner('button', 14), borderWidth: 1.5, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 10, marginHorizontal: 7, marginVertical: 7 };
     const displayPresets = useMemo(() => mergePresetsForDisplay(customPresets, eqOverrides, presetOrder), [customPresets, eqOverrides, presetOrder]);
     const [showImport, setShowImport] = useState(false);
+    // Covers & Background import: a file, or pasted text. The pasted text can be several MB, so it is kept in a ref and the
+    // text box is not controlled (a controlled box would hand the whole text back to the native field on every key).
+    const [showPicImport, setShowPicImport] = useState(false);
+    const [picHasText, setPicHasText] = useState(false);
+    const picTextRef = useRef('');
     const [importText, setImportText] = useState('');
     const eqSheet = useSheetGuard();       // swipe-to-close from the empty parts of the sheets
     const importSheet = useSheetGuard();
@@ -873,6 +878,49 @@ export default function SettingsScreen() {
         );
     };
 
+    const [appIcon, setAppIconState] = useState('');
+    useEffect(() => { AudioEngine.getAppIcon().then(n => setAppIconState(n || '')).catch(() => { }); }, []);
+    const pickAppIcon = async (name) => {
+        if (name === appIcon) return;
+        try { await AudioEngine.setAppIcon(name); setAppIconState(name); }
+        catch (e) { Alert.alert('Icon not changed', e?.message || 'This install cannot change its icon.'); }
+    };
+
+    const finishPicturesImport = async (uri) => {
+        const r = await importPicturesFile(uri);
+        // Pull the new background into the running app.
+        if (r.background) {
+            setBackgroundImageUri(await getBackgroundImageUri());
+            setBackgroundImageEnabled(await getBackgroundImageEnabled());
+        }
+        reload();
+        Alert.alert('Done', `${r.covers} playlist cover${r.covers === 1 ? '' : 's'} imported${r.background ? ' and the background' : ''}.`);
+    };
+    const importPicturesFromFile = async () => {
+        try {
+            let DocumentPicker;
+            try { DocumentPicker = require('expo-document-picker'); } catch { }
+            if (!DocumentPicker?.getDocumentAsync) { Alert.alert('Not available', 'File picking is not part of this build.'); return; }
+            const res = await DocumentPicker.getDocumentAsync({ type: '*/*', copyToCacheDirectory: true });
+            if (res.canceled || !res.assets?.[0]?.uri) return;
+            await finishPicturesImport(res.assets[0].uri);
+            setShowPicImport(false);
+        } catch (e) { Alert.alert('Import failed', 'That is not a SySlate pictures file.'); }
+    };
+    const importPicturesFromText = async () => {
+        Keyboard.dismiss();
+        const text = (picTextRef.current || '').trim();
+        if (!text) return;
+        const tmp = FileSystem.cacheDirectory + 'SySlate-Pictures-pasted.json';
+        try {
+            await FileSystem.writeAsStringAsync(tmp, text);
+            await finishPicturesImport(tmp);
+            picTextRef.current = '';
+            setPicHasText(false);
+            setShowPicImport(false);
+        } catch (e) { Alert.alert('Import failed', 'That is not a SySlate pictures file.'); }
+        finally { FileSystem.deleteAsync(tmp, { idempotent: true }).catch(() => { }); }
+    };
     const pickBackgroundImage = async () => {
         // Real bug found here: allowsEditing was explicitly off, so picking
         // a background image never showed iOS's own crop/position step at
@@ -981,7 +1029,7 @@ export default function SettingsScreen() {
         siri: () => resetters.siri(),
     };
     const GROUP_RESET_NOTE = {
-        siri: 'Siri & Shortcuts goes back to off, and each command goes back to its default.',
+        siri: 'Siri goes back to off.',
         eq: 'Balance, width and the Specialized EQs switch go back to their defaults. EQ presets and the EQs you assigned are not touched.',
         playback: 'Volume leveling, shuffle, crossfade and fades, queue and the Previous button go back to their defaults.',
         screens: 'Every switch and option for the Song Lists, Playlists, All Songs and Playlist screens goes back to its default.',
@@ -1056,12 +1104,12 @@ export default function SettingsScreen() {
             <Text style={s.chipNote}>Minimal: no shadows nor outlines.{'\n'}Soft: shadows only.{'\n'}Outlined: outlines only.{'\n'}Bold: shadows and outlines.</Text>
             <View style={[s.settingHeader, { borderTopWidth: 1, borderTopColor: base.border }]}>
                 <Text style={s.toggleLabel}>Shape</Text>
-                <Text style={s.toggleSub}>Corners of rows, buttons, covers, the mini player and Settings</Text>
+                <Text style={s.toggleSub}>Corner shape everywhere</Text>
             </View>
             {chipRow(CORNER_CHIPS, (id) => corners === id, setCorners, { paddingTop: 0 })}
             <View style={[s.settingHeader, { borderTopWidth: 1, borderTopColor: base.border }]}>
                 <Text style={s.toggleLabel}>Status Bar</Text>
-                <Text style={s.toggleSub}>Show the iOS status bar everywhere, hide it only in the Player, or hide it everywhere</Text>
+                <Text style={s.toggleSub}>Where the iOS status bar shows</Text>
             </View>
             {chipRow(
                 [{ id: 'show', label: 'Show' }, { id: 'player', label: 'Hide in Player' }, { id: 'all', label: 'Hide everywhere' }],
@@ -1071,16 +1119,16 @@ export default function SettingsScreen() {
             )}
         </>
     );
-    const volumeTagToggle = toggle('Use Volume Tags', 'If Match Volume is on, use the volume value stored in the song file (ReplayGain) if it has one', useVolumeTags, setUseVolumeTags);
+    const volumeTagToggle = toggle('Use Volume Tags', 'Match Volume uses the song’s ReplayGain tag if it has one', useVolumeTags, setUseVolumeTags);
     // One chip row replaces the three separate volume switches. Match songs is
     // between-track, Even out is within-track, Both is both, Off is neither.
     const volumeMode = betweenTrackNorm && withinTrackNorm ? 'both' : betweenTrackNorm ? 'match' : withinTrackNorm ? 'even' : 'off';
     const VOLUME_MODES = [{ id: 'off', label: 'Off' }, { id: 'match', label: 'Match songs' }, { id: 'even', label: 'Even out' }, { id: 'both', label: 'Both' }];
     const volumeModeNote = {
-        off: 'No volume leveling changes the sound.',
-        match: 'Similar loudness between songs, judged through your current EQ.',
-        even: 'Evens out loud and quiet parts inside a song.',
-        both: 'Both: similar loudness between songs and even within each one.',
+        off: 'No leveling.',
+        match: 'Similar loudness between songs.',
+        even: 'Evens loud and quiet parts.',
+        both: 'Both of the above.',
     }[volumeMode];
     const applyVolumeMode = (id) => {
         const match = id === 'match' || id === 'both';
@@ -1101,8 +1149,8 @@ export default function SettingsScreen() {
     // time, repeats possible). Saved as one id, see utils/shuffle.js.
     const shuffleParts = MODE_PARTS[shuffleTypePref] || MODE_PARTS.full_cycle;
     const pickShuffle = (weight, order) => { const id = modeId(weight, order); setShuffleTypePref(id); changeShuffleMode(id); };
-    const WEIGHTS = [{ id: 'normal', label: 'Normal', sub: 'Every song equally likely' }, { id: 'smart', label: 'Smart', sub: 'Leans toward less played songs' }, { id: 'dumb', label: 'Dumb', sub: 'Leans toward more played songs' }];
-    const ORDERS = [{ id: 'cycle', label: 'Shuffle', sub: 'Plays about three quarters of the playlist each round, no repeats' }, { id: 'random', label: 'Random', sub: 'Chooses songs randomly from the playlist' }];
+    const WEIGHTS = [{ id: 'normal', label: 'Normal', sub: 'All songs equal' }, { id: 'smart', label: 'Smart', sub: 'Favors less played' }, { id: 'dumb', label: 'Dumb', sub: 'Favors most played' }];
+    const ORDERS = [{ id: 'cycle', label: 'Shuffle', sub: 'No repeats within a round' }, { id: 'random', label: 'Random', sub: 'Pure random' }];
     const shuffleUi = (
         <>
             {chipRow(WEIGHTS, (id) => shuffleParts.weight === id, (id) => pickShuffle(id, shuffleParts.order), { paddingBottom: 0 })}
@@ -1163,28 +1211,37 @@ export default function SettingsScreen() {
 
                 {/* ---- Simple view: a few everyday settings. Each one sets
                      several Advanced settings at once. ---- */}
+                <Section title="Music" only="simple">
+                    <TouchableOpacity style={[s.row, { borderTopWidth: 0 }]} onPress={importFolderFlow}>
+                        <Text style={s.rowLabel}>Import Folder</Text>
+                        <Text style={s.rowSub}>Each folder inside becomes a playlist</Text>
+                    </TouchableOpacity>
+                </Section>
+                <Section title="Siri" only="simple">
+                    {toggle('Siri', 'Voice control. Needs iOS 16 and a SideStore install', siri.enabled, (v) => setSiri('enabled', v), true)}
+                </Section>
                 <Section title="Sound" only="simple">
                     <View style={s.settingHeader}>
                         <Text style={s.toggleLabel}>Crossfade & Fades</Text>
-                        <Text style={s.toggleSub}>End-of-song crossfade, skipping, play, and pause</Text>
+                        <Text style={s.toggleSub}>Song changes, play and pause</Text>
                     </View>
                     {chipRow(SIMPLE_XF.map(v => ({ id: v, label: v === 0 ? 'Off' : `${v}s` })), (id) => simpleXfSelected === id, applySimpleCrossfade)}
                     <View style={[s.settingHeader, { borderTopWidth: 1, borderTopColor: base.border }]}>
                         <Text style={s.toggleLabel}>Shuffle</Text>
-                        <Text style={s.toggleSub}>How songs are picked with shuffle on</Text>
+                        <Text style={s.toggleSub}>How shuffle picks songs</Text>
                     </View>
                     {shuffleUi}
-                    {toggle('Match Volume', 'Keeps different songs at a similar volume', betweenTrackNorm, setBetweenTrackNorm)}
+                    {toggle('Match Volume', 'Similar volume across songs', betweenTrackNorm, setBetweenTrackNorm)}
                 </Section>
                 <Section title="Player" only="simple">
                     <View style={s.settingHeader}>
                         <Text style={s.toggleLabel}>Opens On</Text>
-                        <Text style={s.toggleSub}>What the player shows first when opening</Text>
+                        <Text style={s.toggleSub}>Shown first in the Player</Text>
                     </View>
                     {chipRow([{ id: 'cover', label: 'Cover' }, { id: 'lyrics', label: 'Lyrics' }, { id: 'disc', label: 'DJ Disc' }], (id) => autoShow === id, setAutoShow)}
                     <View style={[s.settingHeader, { borderTopWidth: 1, borderTopColor: base.border }]}>
                         <Text style={s.toggleLabel}>Player rotation</Text>
-                        <Text style={s.toggleSub}>Auto turns the Player sideways when you hold your phone sideways</Text>
+                        <Text style={s.toggleSub}>Auto follows how you hold the phone</Text>
                     </View>
                     {chipRow([{ id: 'auto', label: 'Auto' }, { id: 'portrait', label: 'Portrait only' }, { id: 'landscape', label: 'Landscape only' }], (id) => playerRotation === id, setPlayerRotation)}
                 </Section>
@@ -1267,9 +1324,9 @@ export default function SettingsScreen() {
                     onSaved={async () => { setCP(await getCustomPresets()); applyEQPreset(eqPresetId); }} />
 
                 <Section title="Spatial">
-                    {toggle('Mono Audio', 'Plays the same sound in both ears', monoAudio, setMonoAudio)}
+                    {toggle('Mono Audio', 'Same sound in both ears', monoAudio, setMonoAudio)}
                     <Text style={[s.sliderSub, { paddingTop: 8 }]}>Width</Text>
-                    <Text style={s.sliderNote}>How wide the stereo sound is. 100% is the song as it was recorded</Text>
+                    <Text style={s.sliderNote}>Stereo width. 100% is normal</Text>
                     <Text style={[s.sliderVal, { color: theme.accent }]}>{Math.round(widthLocal)}%</Text>
                     <PureSlider guardScroll style={s.slider} minimumValue={0} maximumValue={200} step={5} value={widthLocal}
                         onValueChange={setWidthLocal} onSlidingComplete={v => { setWidthLocal(v); setSpatialWidth(v); }}
@@ -1277,7 +1334,7 @@ export default function SettingsScreen() {
                     <View style={s.sliderEnds}><Text style={s.sliderEnd}>0% (mono)</Text><Text style={s.sliderEnd}>200%</Text></View>
 
                     <Text style={[s.sliderSub, { paddingTop: 22 }]}>Balance</Text>
-                    <Text style={s.sliderNote}>Moves the sound left or right. The middle is normal</Text>
+                    <Text style={s.sliderNote}>Left / right</Text>
                     <Text style={[s.sliderVal, { color: theme.accent }]}>{Math.round(balanceLocal) === 0 ? 'Center' : (balanceLocal < 0 ? 'Left ' : 'Right ') + Math.abs(Math.round(balanceLocal)) + '%'}</Text>
                     <PureSlider guardScroll style={s.slider} minimumValue={-100} maximumValue={100} step={5} value={balanceLocal}
                         onValueChange={setBalanceLocal} onSlidingComplete={v => { setBalanceLocal(v); setSpatialBalance(v); }}
@@ -1289,7 +1346,7 @@ export default function SettingsScreen() {
                     <View style={s.toggleRow}>
                         <View style={{ flex: 1 }}>
                             <Text style={s.toggleLabel}>Specialized EQs</Text>
-                            <Text style={s.toggleSub}>Give a playlist or a single song its own EQ, from the EQ button on a playlist. A song's own EQ wins over its playlist's, which wins over your regular EQ. Turning this off keeps them but ignores them.</Text>
+                            <Text style={s.toggleSub}>Own EQ per song or playlist. Song beats playlist. Off keeps them, unused.</Text>
                         </View>
                         <LiveSwitch value={eqLayerOn} onValueChange={v => { setEqLayerOn(v); setEQLayering(v); }}
                             trackColor={{ false: '#222', true: theme.accent }} thumbColor="#fff" />
@@ -1323,7 +1380,7 @@ export default function SettingsScreen() {
                     <View style={s.toggleRow}>
                         <View style={{ flex: 1 }}>
                             <Text style={s.toggleLabel}>Crossfade</Text>
-                            <Text style={s.toggleSub}>Overlaps songs while transitioning from one to the next</Text>
+                            <Text style={s.toggleSub}>Overlap one song into the next</Text>
                         </View>
                         <LiveSwitch value={crossfadeEnabled} onValueChange={setCrossfadeEnabled}
                             trackColor={{ false: '#222', true: theme.accent }} thumbColor="#fff" />
@@ -1341,7 +1398,7 @@ export default function SettingsScreen() {
                                 AudioEngine.swift's advance()), so there's nothing
                                 for a fresh play to overlap FROM. */}
                             <Text style={[s.sliderSub, { paddingTop: 20 }]}>Crossfade at End of Track</Text>
-                            <Text style={s.sliderNote}>Overlaps as a song ends or loops</Text>
+                            <Text style={s.sliderNote}>At song end or loop</Text>
                             <Text style={[s.sliderVal, { color: theme.accent }]}>{crossfadeDurationEotLocal.toFixed(1)}s</Text>
                             {/* Max lowered 10→6 to match Ramp's End of Track
                                 cap right below — direct ask ("crossfade
@@ -1365,7 +1422,7 @@ export default function SettingsScreen() {
                             <View style={s.sliderEnds}><Text style={s.sliderEnd}>0s</Text><Text style={s.sliderEnd}>6s</Text></View>
 
                             <Text style={[s.sliderSub, { paddingTop: 20 }]}>Crossfade on Skip</Text>
-                            <Text style={s.sliderNote}>Overlaps during a skip</Text>
+                            <Text style={s.sliderNote}>When skipping</Text>
                             <Text style={[s.sliderVal, { color: theme.accent }]}>{crossfadeDurationLocal.toFixed(1)}s</Text>
                             {/* Max lowered 10→3, matching Ramp's On Skip cap.
                                 minimumValue same fix as above — 0 instead of 1. */}
@@ -1414,7 +1471,7 @@ export default function SettingsScreen() {
                     <View style={[s.toggleRow, { borderTopWidth: 1, borderTopColor: base.border }]}>
                         <View style={{ flex: 1 }}>
                             <Text style={s.toggleLabel}>Trim Silence</Text>
-                            <Text style={s.toggleSub}>Skips silence at the start and end of songs</Text>
+                            <Text style={s.toggleSub}>Skip silent starts and ends</Text>
                         </View>
                         <LiveSwitch value={silenceTrim} onValueChange={setSilenceTrim}
                             trackColor={{ false: '#222', true: theme.accent }} thumbColor="#fff" />
@@ -1432,7 +1489,7 @@ export default function SettingsScreen() {
                     <View style={s.toggleRow}>
                         <View style={{ flex: 1 }}>
                             <Text style={s.toggleLabel}>Keep Priority Queue When Switching Playlists</Text>
-                            <Text style={s.toggleSub}>Queued songs stay in place when you load another playlist</Text>
+                            <Text style={s.toggleSub}>Keep the queue when switching playlists</Text>
                         </View>
                         <LiveSwitch value={keepPriority} onValueChange={v => { setKeepPriority(v); setKeepPriorityOnPlaylistSwitch(v); }}
                             trackColor={{ false: '#222', true: theme.accent }} thumbColor="#fff" />
@@ -1445,7 +1502,7 @@ export default function SettingsScreen() {
                     <View style={s.settingHeader}>
                         <Text style={s.toggleLabel}>Previous Button Behavior</Text>
                         <Text style={s.toggleSub}>
-                            Always go back, or restart the song if you're past the threshold
+                            Go back, or restart past the threshold
                         </Text>
                     </View>
                     <View style={s.sortRow}>
@@ -1466,7 +1523,7 @@ export default function SettingsScreen() {
                             <View style={[s.settingHeader, { borderTopWidth: 1, borderTopColor: base.border }]}>
                                 <Text style={s.toggleLabel}>Previous-Track Window</Text>
                                 <Text style={s.toggleSub}>
-                                    Threshold of going to the previous song, otherwise restart the song
+                                    Within this, go back. After it, restart
                                 </Text>
                             </View>
                             <View style={s.sortRow}>
@@ -1522,14 +1579,14 @@ export default function SettingsScreen() {
                     <Text style={s.chipNote}>Covers and play count show in every song list.</Text>
                     <View style={s.settingHeader}>
                         <Text style={s.toggleLabel}>Visualizer</Text>
-                        <Text style={s.toggleSub}>A soft, see-through animation in your accent color on the song that is playing</Text>
+                        <Text style={s.toggleSub}>Animation on the playing song</Text>
                     </View>
                     {chipRow([{ id: 'off', label: 'Off' }, { id: 'cover', label: 'Cover' }, { id: 'pill', label: 'Whole row' }], (id) => vizMode === id, setVizMode)}
-                    <Text style={s.chipNote}>Cover shows it on the song's cover only, Whole row across the entire row. It shows on the song that is playing wherever it is listed, and on the mini player.</Text>
+                    <Text style={s.chipNote}>Shows in song lists and the mini player.</Text>
                     {chipRow([{ id: 'off', label: 'Off' }, { id: 'cover', label: 'On the cover' }, { id: 'behind', label: 'Behind the controls' }],
                         (id) => (playerVizCover ? 'cover' : playerVizBehind ? 'behind' : 'off') === id,
                         (id) => { setPlayerVizCover(id === 'cover'); setPlayerVizBehind(id === 'behind'); })}
-                    <Text style={s.chipNote}>The visualizer in the main player: on the cover, behind the controls, or off. Separate from the setting above.</Text>
+                    <Text style={s.chipNote}>Visualizer in the Player.</Text>
                 </Section>
 
                 <Section title="All Songs Screen">
@@ -1545,12 +1602,12 @@ export default function SettingsScreen() {
                         { id: 'cards', label: 'Cards', on: !!playlistCards, set: () => setPlaylistCards(!playlistCards) },
                         { id: 'arrow', label: 'Arrow', on: !!playlistArrow, set: () => setPlaylistArrow(!playlistArrow) },
                     ])}
-                    <Text style={s.chipNote}>Layout and Reload are top bar buttons. Track count and Titles show under and inside of each playlist. Cards puts a background behind every playlist. Arrow is only for list layouts.</Text>
+                    <Text style={s.chipNote}>Layout, Reload: top bar. Arrow: list layouts only.</Text>
                 </Section>
 
                 <Section title="Playlist Screen">
                     {chipsFor([uiChip('pd_back', 'Back'), uiChip('pd_search', 'Search'), uiChip('pd_eq', 'EQ'), uiChip('pd_queue', 'Queue'), uiChip('pd_cover', 'Cover'), uiChip('pd_play', 'Play'), uiChip('pd_shuffle', 'Shuffle'), uiChip('pd_hours', 'Total time')])}
-                    <Text style={s.chipNote}>Back, Search, EQ and Queue are top bar buttons. Cover, Play and Shuffle are above the songs in the playlist.</Text>
+                    <Text style={s.chipNote}>Top bar and header buttons.</Text>
                 </Section>
 
                 </>)}
@@ -1571,20 +1628,20 @@ export default function SettingsScreen() {
                     <SubGroup title="Views">
                     <View style={s.settingHeader}>
                         <Text style={s.toggleLabel}>Opens On</Text>
-                        <Text style={s.toggleSub}>What the player shows first when opening</Text>
+                        <Text style={s.toggleSub}>Shown first in the Player</Text>
                     </View>
                     {chipRow([{ id: 'cover', label: 'Cover' }, { id: 'lyrics', label: 'Lyrics' }, { id: 'disc', label: 'DJ Disc' }], (id) => autoShow === id, setAutoShow)}
                     <View style={[s.settingHeader, { borderTopWidth: 1, borderTopColor: base.border }]}>
                         <Text style={s.toggleLabel}>Player rotation</Text>
-                        <Text style={s.toggleSub}>Auto turns the Player sideways when you hold your phone sideways</Text>
+                        <Text style={s.toggleSub}>Auto follows how you hold the phone</Text>
                     </View>
                     {chipRow([{ id: 'auto', label: 'Auto' }, { id: 'portrait', label: 'Portrait only' }, { id: 'landscape', label: 'Landscape only' }], (id) => playerRotation === id, setPlayerRotation)}
                     {toggle('Cover', 'Album art in the Player', showPlayerCover, setShowPlayerCover, true)}
-                    {toggle('Lyrics', 'A synced lyrics view for songs that have it', lyricsOn, setLyricsOn)}
+                    {toggle('Lyrics', 'Synced lyrics when available', lyricsOn, setLyricsOn)}
                     {lyricsOn && (<>
                     <Text style={[s.sliderSub, { paddingTop: 6 }]}>Sync Offset</Text>
                     <Text style={s.sliderNote}>
-                        Adjusts lyrics timing, positive shows lines sooner
+                        Positive shows lines sooner
                     </Text>
                     <Text style={[s.sliderVal, { color: theme.accent }]}>
                         {lyricsOffsetLocal > 0 ? '+' : ''}{lyricsOffsetLocal.toFixed(1)}s
@@ -1596,7 +1653,7 @@ export default function SettingsScreen() {
                     <View style={s.sliderEnds}><Text style={s.sliderEnd}>-3s</Text><Text style={s.sliderEnd}>+3s</Text></View>
                     <Text style={[s.sliderSub, { paddingTop: 14 }]}>Blank Line Gap</Text>
                     <Text style={s.sliderNote}>
-                        A stretch of lyrics this long with no words (a blank line, not musical silence) gets its own line of space
+                        Blank lyric gaps this long get their own line
                     </Text>
                     <Text style={[s.sliderVal, { color: theme.accent }]}>{lyricsGapLocal <= 0 ? 'Off' : `${lyricsGapLocal}s`}</Text>
                     <PureSlider guardScroll style={s.slider} minimumValue={0} maximumValue={30} step={1} value={lyricsGapLocal}
@@ -1604,13 +1661,13 @@ export default function SettingsScreen() {
                         onSlidingComplete={v => { setLyricsGapLocal(v); setLyricsGapSec(v); }}
                         minimumTrackTintColor={theme.accent} thumbTintColor={theme.accent} />
                     <View style={s.sliderEnds}><Text style={s.sliderEnd}>Off</Text><Text style={s.sliderEnd}>30s</Text></View>
-                    {toggle('Line Arrows', 'Small arrows at the left and right edge showing where the lyrics are', lyricsArrows, setLyricsArrows)}
-                    {toggle('Unscrollable Lyrics', 'Disables swiping to scroll the lyrics', lyricsScrollLocked, setLyricsScrollLocked)}
+                    {toggle('Line Arrows', 'Edge arrows marking the lyrics', lyricsArrows, setLyricsArrows)}
+                    {toggle('Unscrollable Lyrics', 'No swipe scrolling', lyricsScrollLocked, setLyricsScrollLocked)}
                     {/* Only meaningful while the lyrics can be scrolled by hand: it is how long they stay where you left them. */}
                     {!lyricsScrollLocked && (<>
                     <Text style={[s.sliderSub, { paddingTop: 6 }]}>Resync Delay</Text>
                     <Text style={s.sliderNote}>
-                        How long lyrics stay where you scrolled before following the song again
+                        Wait before following the song again
                     </Text>
                     <Text style={[s.sliderVal, { color: theme.accent }]}>{lyricsResyncLocal.toFixed(1)}s</Text>
                     <PureSlider guardScroll style={s.slider} minimumValue={0} maximumValue={6} step={0.5} value={lyricsResyncLocal}
@@ -1620,11 +1677,11 @@ export default function SettingsScreen() {
                     <View style={s.sliderEnds}><Text style={s.sliderEnd}>0s</Text><Text style={s.sliderEnd}>6s</Text></View>
                     </>)}
                     </>)}
-                    {toggle('DJ Disc', 'A spinning record you can scratch', djDisc, setDjDisc)}
+                    {toggle('DJ Disc', 'Spinning, scratchable record', djDisc, setDjDisc)}
                     {djDisc && (<>
                     <View style={[s.settingHeader, { borderTopWidth: 1, borderTopColor: base.border }]}>
                         <Text style={s.toggleLabel}>DJ Disc Speed</Text>
-                        <Text style={s.toggleSub}>How fast the disc turns at normal playback speed</Text>
+                        <Text style={s.toggleSub}>Spin speed at 1x</Text>
                     </View>
                     <View style={s.sortRow}>
                         {DISC_RPM_OPTIONS.map(opt => (
@@ -1654,8 +1711,8 @@ export default function SettingsScreen() {
                             </TouchableOpacity>
                         ))}
                     </View>
-                    {toggle('Scratch Speed Assist', 'While scratching, the speed clings to 0.5x, 1x, and 2x', djDiscAssist, setDjDiscAssist)}
-                    {toggle('Touch & Scratch', 'Move or scratch the disc with your finger', djDiscTouch, setDjDiscTouch)}
+                    {toggle('Scratch Speed Assist', 'Snaps to 0.5x, 1x, 2x', djDiscAssist, setDjDiscAssist)}
+                    {toggle('Touch & Scratch', 'Drag or scratch with a finger', djDiscTouch, setDjDiscTouch)}
                     </>)}
                     </SubGroup>
                 </Section>
@@ -1672,12 +1729,12 @@ export default function SettingsScreen() {
                     {looksUi}
                     </SubGroup>
                     <SubGroup title="Top Bars & Screen">
-                    {toggle('Colored Top Bars', 'Top tab bar in most screens, uses base color', topBarColor, setTopBarColor, true)}
-                    {toggle('Colored Bottom Bar', 'Bottom tab bar in most screens, uses base color', bottomBarColor, setBottomBarColor)}
+                    {toggle('Colored Top Bars', 'Uses base color', topBarColor, setTopBarColor, true)}
+                    {toggle('Colored Bottom Bar', 'Uses base color', bottomBarColor, setBottomBarColor)}
                     <View style={[s.toggleRow, { borderTopWidth: 1, borderTopColor: base.border }]}>
                         <View style={{ flex: 1 }}>
                             <Text style={s.toggleLabel}>Keep Screen Awake</Text>
-                            <Text style={s.toggleSub}>Keeps your screen on while listening</Text>
+                            <Text style={s.toggleSub}>Screen stays on</Text>
                         </View>
                         <LiveSwitch value={keepScreenAwake} onValueChange={setKeepScreenAwake}
                             trackColor={{ false: '#222', true: theme.accent }} thumbColor="#fff" />
@@ -1695,11 +1752,28 @@ export default function SettingsScreen() {
                     </View>
                 </Section>
 
+                <Section title="App Icon">
+                    <View style={{ flexDirection: 'row', flexWrap: 'wrap', padding: 12 }}>
+                        {APP_ICONS.map(([name, label, color]) => (
+                            <TouchableOpacity key={label} onPress={() => pickAppIcon(name)} accessibilityLabel={`${label} icon`}
+                                style={[s.swatch, {
+                                    width: 44, height: 44, margin: 5, borderRadius: corner('swatch', squircle(44)),
+                                    backgroundColor: color, borderWidth: 1, borderColor: base.border,
+                                }, appIcon === name && s.swatchActive]}>
+                                <Text style={{ color: '#fff', fontSize: 18 }}>{appIcon === name ? '✓' : '★'}</Text>
+                            </TouchableOpacity>
+                        ))}
+                    </View>
+                    <View style={{ paddingHorizontal: 16, paddingBottom: 14 }}>
+                        <Text style={s.locNote}>Original is first. May not work in LiveContainer.</Text>
+                    </View>
+                </Section>
+
                 <Section title="Base Color" simple>
                     <View style={s.toggleRow}>
                         <View style={{ flex: 1 }}>
                             <Text style={s.toggleLabel}>Light Mode</Text>
-                            <Text style={s.toggleSub}>Light background instead of a dark one</Text>
+                            <Text style={s.toggleSub}>Light background</Text>
                         </View>
                         <LiveSwitch value={isLight} onValueChange={toggleLightMode}
                             trackColor={{ false: '#222', true: theme.accent }} thumbColor="#fff" />
@@ -1726,7 +1800,7 @@ export default function SettingsScreen() {
                     <View style={s.toggleRow}>
                         <View style={{ flex: 1 }}>
                             <Text style={s.toggleLabel}>Use Background Image</Text>
-                            <Text style={s.toggleSub}>Background image instead of a solid color</Text>
+                            <Text style={s.toggleSub}>Use an image</Text>
                         </View>
                         <LiveSwitch value={backgroundImageEnabled} onValueChange={v => {
                             if (v && !backgroundImageUri) { pickBackgroundImage(); return; }
@@ -1750,6 +1824,24 @@ export default function SettingsScreen() {
 
                 </>)}
 
+                <GroupHeader title="Siri & Shortcuts" onReset={() => askGroupReset('siri', 'Siri & Shortcuts')} hidden={isHidden('siri')} onToggleHidden={() => toggleGroupHidden('siri')} />
+                {!isHidden('siri') && (<>
+
+                {/* Settings for the Siri / Shortcuts commands (App Intents). Saved in the app and mirrored to the native
+                     side (utils/siri.js), because a command can run while the app itself is not open. Off by default. */}
+                <Section title="Siri">
+                    {toggle('Siri', 'Control SySlate by voice or Shortcuts. Shares song, artist and playlist names with Siri', siri.enabled, (v) => setSiri('enabled', v), true)}
+                    <View pointerEvents={siri.enabled ? 'auto' : 'none'} style={{ opacity: siri.enabled ? 1 : 0.4 }}>
+                        {toggle('Allow on Lock Screen', 'Play and queue by name while locked', siri.locked, (v) => setSiri('locked', v))}
+                    </View>
+                    <View style={{ paddingHorizontal: 16, paddingBottom: 14 }}>
+                        <Text style={s.locNote}>Needs iOS 16 and a SideStore install. Does not work in LiveContainer.</Text>
+                        <Text style={s.locNote}>Try "Play a song in SySlate", "Queue a playlist in SySlate" or "What's playing in SySlate".</Text>
+                    </View>
+                </Section>
+
+                </>)}
+
                 <GroupHeader title="Library" onReset={() => askGroupReset('library', 'Library')} hidden={isHidden('library')} onToggleHidden={() => toggleGroupHidden('library')} />
                 {!isHidden('library') && (<>
 
@@ -1766,7 +1858,7 @@ export default function SettingsScreen() {
                     <SubGroup title="Multiple Artists" first>
                     <View style={s.settingHeader}>
                         <Text style={s.toggleLabel}>Artist Separator</Text>
-                        <Text style={s.toggleSub}>What splits multiple artists in your files, select all that you use</Text>
+                        <Text style={s.toggleSub}>Select every separator your files use</Text>
                     </View>
                     <View style={s.sortRow}>
                         {ARTIST_SEPARATORS.map(opt => {
@@ -1818,7 +1910,7 @@ export default function SettingsScreen() {
                          cut off halfway through a name. */}
                     <View style={[s.settingHeader, { marginTop: 14 }]}>
                         <Text style={s.toggleLabel}>Artist Display Format</Text>
-                        <Text style={s.toggleSub}>How multiple artists are shown after separating them</Text>
+                        <Text style={s.toggleSub}>How multiple artists display</Text>
                     </View>
                     <View style={s.sortRow}>
                         {[
@@ -1842,7 +1934,7 @@ export default function SettingsScreen() {
                     <View style={s.toggleRow}>
                         <View style={{ flex: 1 }}>
                             <Text style={s.toggleLabel}>Use Folder Name for Album</Text>
-                            <Text style={s.toggleSub}>Instead of the song's Album tag</Text>
+                            <Text style={s.toggleSub}>Instead of the Album tag</Text>
                         </View>
                         <LiveSwitch value={albumFromFolder} onValueChange={v => { setAlbumFromFolderState(v); setAlbumFromFolder(v); }}
                             trackColor={{ false: '#222', true: theme.accent }} thumbColor="#fff" />
@@ -1863,15 +1955,15 @@ export default function SettingsScreen() {
                     <SubGroup title="Library" first>
                     <TouchableOpacity style={s.row} onPress={importSongsFlow}>
                         <Text style={s.rowLabel}>Import Songs</Text>
-                        <Text style={s.rowSub}>Pick audio files from the Files app (use this if the Documents folder cannot be reached)</Text>
+                        <Text style={s.rowSub}>Pick files if Documents is unreachable</Text>
                     </TouchableOpacity>
                     <TouchableOpacity style={s.row} onPress={importFolderFlow}>
                         <Text style={s.rowLabel}>Import Folder</Text>
-                        <Text style={s.rowSub}>Pick the folder that holds your playlists (Folder / Playlist / Song). Each folder inside it becomes a playlist</Text>
+                        <Text style={s.rowSub}>Folder / Playlist / Song. Each folder becomes a playlist</Text>
                     </TouchableOpacity>
                     <TouchableOpacity style={s.row} onPress={syncFolderFlow}>
                         <Text style={s.rowLabel}>Sync Folder</Text>
-                        <Text style={s.rowSub}>Like Import Folder, but also replaces changed songs and can remove songs that are no longer in the folder</Text>
+                        <Text style={s.rowSub}>Import, plus update changed and remove missing songs</Text>
                     </TouchableOpacity>
                     <TouchableOpacity style={s.row} onPress={reload}>
                         <Text style={s.rowLabel}>Rescan Music</Text>
@@ -1934,40 +2026,17 @@ export default function SettingsScreen() {
 
                 </>)}
 
-                <GroupHeader title="Siri & Shortcuts" onReset={() => askGroupReset('siri', 'Siri & Shortcuts')} hidden={isHidden('siri')} onToggleHidden={() => toggleGroupHidden('siri')} />
-                {!isHidden('siri') && (<>
-
-                {/* Settings for the Siri / Shortcuts commands (App Intents). Saved in the app and mirrored to the native
-                     side (utils/siri.js), because a command can run while the app itself is not open. Off by default. */}
-                <Section title="Siri" simple>
-                    <SubGroup title="Commands" first>
-                    {toggle('Siri & Shortcuts', 'Let Siri and the Shortcuts app control SySlate. Everything stays on this phone', siri.enabled, (v) => setSiri('enabled', v), true)}
-                    <View pointerEvents={siri.enabled ? 'auto' : 'none'} style={{ opacity: siri.enabled ? 1 : 0.4 }}>
-                        {toggle('Playback Commands', 'Play, pause, next and previous', siri.controls, (v) => setSiri('controls', v))}
-                        {toggle('Play by Name', 'Say a song, artist or playlist. Their names are shared with Siri on this phone only, so it can match what you say', siri.library, (v) => setSiri('library', v))}
-                        {toggle('Play Next & Add to Queue', 'Queue a song without interrupting the one playing', siri.queue, (v) => setSiri('queue', v))}
-                        {toggle("What's Playing", 'Siri says the title and artist', siri.speak, (v) => setSiri('speak', v))}
-                        {toggle('Allow on Lock Screen', "Lets Play by Name, the queue commands and What's Playing work while the phone is locked. Playback Commands always do", siri.locked, (v) => setSiri('locked', v))}
-                    </View>
-                    </SubGroup>
-                    <View style={{ paddingHorizontal: 16, paddingBottom: 14 }}>
-                        <Text style={s.locNote}>Nothing is listened to by SySlate: Siri does the listening and only passes on the command. Needs iOS 16 or later. Try: "Play [playlist] in SySlate", "Shuffle [playlist] in SySlate", "Play a song in SySlate", "Add a song to the queue in SySlate", "Turn shuffle on in SySlate". What's Playing arrives in a later update.</Text>
-                    </View>
-                </Section>
-
-                </>)}
-
                 <GroupHeader title="Data" hidden={isHidden('data')} onToggleHidden={() => toggleGroupHidden('data')} />
                 {!isHidden('data') && (<>
 
                 <Section title="Listening Stats" simple>
                     <TouchableOpacity style={s.row} onPress={() => navigation.navigate('Stats')}>
                         <Text style={s.rowLabel}>View Listening Stats</Text>
-                        <Text style={s.rowSub}>Plays, hours, most played songs, and top artists</Text>
+                        <Text style={s.rowSub}>Plays, hours, top songs and artists</Text>
                     </TouchableOpacity>
                     <TouchableOpacity style={s.row} onPress={askResetPlayCounts}>
                         <Text style={s.rowLabel}>Reset Play Counts</Text>
-                        <Text style={s.rowSub}>Start every song and the stats from 0. Can be undone</Text>
+                        <Text style={s.rowSub}>Reset to 0. Can be undone</Text>
                     </TouchableOpacity>
                     {pcUndo ? (
                         <TouchableOpacity style={s.row} onPress={askRestorePlayCounts}>
@@ -1980,22 +2049,22 @@ export default function SettingsScreen() {
                 <Section title="Backup & Restore">
                     <TouchableOpacity style={s.row} onPress={async () => { try { await autoBackupNow(); Alert.alert('Done', 'Settings backed up. The last 3 copies are kept.'); } catch (e) { Alert.alert('Backup failed', String(e?.message)); } }}>
                         <Text style={s.rowLabel}>Back Up Now</Text>
-                        <Text style={s.rowSub}>A copy is also made about once a day</Text>
+                        <Text style={s.rowSub}>Also runs about daily</Text>
                     </TouchableOpacity>
                     <TouchableOpacity style={[s.row, { borderTopWidth: 1, borderTopColor: base.border }]} onPress={askRestoreBackup}>
                         <Text style={s.rowLabel}>Restore a Backup</Text>
-                        <Text style={s.rowSub}>Choose one of the last 3 copies to restore</Text>
+                        <Text style={s.rowSub}>Last 3 copies</Text>
                     </TouchableOpacity>
                     <TouchableOpacity style={s.row} onPress={async () => {
                         try { const json = await exportAllSettings(); await Share.share({ message: json, title: 'SySlate Settings' }); }
                         catch (e) { Alert.alert('Export failed', String(e?.message)); }
                     }}>
                         <Text style={s.rowLabel}>Export Settings</Text>
-                        <Text style={s.rowSub}>Save all your settings as text to share</Text>
+                        <Text style={s.rowSub}>Share settings as text</Text>
                     </TouchableOpacity>
                     <TouchableOpacity style={s.row} onPress={() => { setImportText(''); setImportFile(null); setShowImport(true); }}>
                         <Text style={s.rowLabel}>Import Settings</Text>
-                        <Text style={s.rowSub}>Paste exported settings to restore them</Text>
+                        <Text style={s.rowSub}>Paste to restore</Text>
                     </TouchableOpacity>
                     <TouchableOpacity style={s.row} onPress={async () => {
                         try {
@@ -2004,27 +2073,22 @@ export default function SettingsScreen() {
                         } catch (e) { Alert.alert('Export failed', String(e?.message)); }
                     }}>
                         <Text style={s.rowLabel}>Export Covers & Background</Text>
-                        <Text style={s.rowSub}>Save the pictures as a file to share</Text>
+                        <Text style={s.rowSub}>Share as a file</Text>
                     </TouchableOpacity>
                     <TouchableOpacity style={s.row} onPress={async () => {
                         try {
-                            let DocumentPicker;
-                            try { DocumentPicker = require('expo-document-picker'); } catch { }
-                            if (!DocumentPicker?.getDocumentAsync) { Alert.alert('Not available', 'File picking is not part of this build.'); return; }
-                            const res = await DocumentPicker.getDocumentAsync({ type: '*/*', copyToCacheDirectory: true });
-                            if (res.canceled || !res.assets?.[0]?.uri) return;
-                            const r = await importPicturesFile(res.assets[0].uri);
-                            // Pull the new background into the running app.
-                            if (r.background) {
-                                setBackgroundImageUri(await getBackgroundImageUri());
-                                setBackgroundImageEnabled(await getBackgroundImageEnabled());
-                            }
-                            reload();
-                            Alert.alert('Done', `${r.covers} playlist cover${r.covers === 1 ? '' : 's'} imported${r.background ? ' and the background' : ''}.`);
-                        } catch (e) { Alert.alert('Import failed', 'That is not a SySlate pictures file.'); }
+                            // The same pictures, as text: the share sheet's Copy puts it on the clipboard to paste into Import.
+                            const r = await exportPicturesFile();
+                            const text = await FileSystem.readAsStringAsync(r.uri);
+                            await Share.share({ message: text, title: 'SySlate Pictures' });
+                        } catch (e) { Alert.alert('Export failed', String(e?.message)); }
                     }}>
+                        <Text style={s.rowLabel}>Copy Covers & Background</Text>
+                        <Text style={s.rowSub}>Share as text (choose Copy)</Text>
+                    </TouchableOpacity>
+                    <TouchableOpacity style={s.row} onPress={() => { picTextRef.current = ''; setPicHasText(false); setShowPicImport(true); }}>
                         <Text style={s.rowLabel}>Import Covers & Background</Text>
-                        <Text style={s.rowSub}>Pick the file to restore the pictures</Text>
+                        <Text style={s.rowSub}>From a file or pasted text</Text>
                     </TouchableOpacity>
                 </Section>
 
@@ -2123,6 +2187,30 @@ export default function SettingsScreen() {
                 </KeyboardAvoidingView>
             </BottomSheet>
 
+            <BottomSheet visible={showPicImport} onClose={() => { Keyboard.dismiss(); setShowPicImport(false); }}
+                footer={(
+                    <TouchableOpacity disabled={!picHasText} style={[s.saveBtn, { backgroundColor: theme.accent, marginTop: 0, opacity: picHasText ? 1 : 0.4 }]} onPress={importPicturesFromText}>
+                        <Text style={[s.saveBtnText, { color: theme.onAccent }]}>Import Pasted Pictures</Text>
+                    </TouchableOpacity>
+                )}>
+                <View style={{ flex: 1, paddingHorizontal: 20 }} onTouchEnd={() => Keyboard.dismiss()}>
+                    <Text style={s.sheetTitle}>Import Covers & Background</Text>
+                    <Text style={{ color: base.textFaint, fontSize: 13, marginBottom: 14 }}>Choose the exported file, or paste the text from Copy Covers & Background.</Text>
+                    <TouchableOpacity onPress={() => { Keyboard.dismiss(); importPicturesFromFile(); }} style={{ borderWidth: 1, borderColor: theme.accent, borderRadius: corner('button', 14), paddingVertical: 14, alignItems: 'center' }}>
+                        <Text style={{ color: theme.accent, fontSize: 15, fontWeight: '700' }}>Choose File</Text>
+                    </TouchableOpacity>
+                    <Text style={{ color: base.textFaint, fontSize: 12, textAlign: 'center', marginVertical: 12 }}>or paste</Text>
+                    <View onTouchEnd={(e) => e.stopPropagation()}>
+                        <TextInput
+                            style={[s.nameInput, { height: 110, textAlignVertical: 'top' }]}
+                            onChangeText={(t) => { picTextRef.current = t; const has = t.trim().length > 0; if (has !== picHasText) setPicHasText(has); }}
+                            placeholder="Paste the copied pictures here" placeholderTextColor={base.textFaint}
+                            multiline autoCorrect={false} autoCapitalize="none"
+                        />
+                    </View>
+                </View>
+            </BottomSheet>
+
             <BottomSheet visible={showImport} guard={importSheet.guard} onClose={() => { Keyboard.dismiss(); setShowImport(false); }}
                 footer={(
                     <TouchableOpacity disabled={!importFile && !importText.trim()} style={[s.saveBtn, { backgroundColor: theme.accent, marginTop: 0, opacity: (importFile || importText.trim()) ? 1 : 0.4 }]} onPress={async () => {
@@ -2202,6 +2290,21 @@ function GroupHeader({ title, onReset, hidden, onToggleHidden }) {
 }
 
 // Words each Section answers to in the search box (besides its title).
+// The alternate icons in Images.xcassets: [asset name, label, swatch color]. '' is the original.
+const APP_ICONS = [
+    ['', 'Original', '#382f42'],
+    ['AppIcon-pink', 'Pink', '#47213a'],
+    ['AppIcon-purple', 'Purple', '#241d47'],
+    ['AppIcon-blue', 'Blue', '#1f2d4a'],
+    ['AppIcon-teal', 'Teal', '#163a3f'],
+    ['AppIcon-green', 'Green', '#1f4530'],
+    ['AppIcon-yellow', 'Yellow', '#4a3d10'],
+    ['AppIcon-orange', 'Orange', '#522a10'],
+    ['AppIcon-red', 'Red', '#521212'],
+    ['AppIcon-rose', 'Crimson', '#522029'],
+    ['AppIcon-black', 'Black', '#222222'],
+];
+
 const SECTION_KW = {
     'EQ Presets': 'equalizer eq bass treble sound tone advanced custom parametric graphic q factor frequency band import export autoeq apo preset share pre-amp preamp gain',
     'Specialized EQs': 'eq equalizer playlist song assign override different layer specialized',
@@ -2219,6 +2322,7 @@ const SECTION_KW = {
     'Look': 'shadow outline border looks style cover pill mini player minimal soft outlined bold shape corners sharp default round status bar pictures screen awake top bar bottom bar tab color transparent',
     'Accent Color': 'accent color theme',
     'Base Color': 'base color dark light theme',
+    'App Icon': 'app icon home screen',
     'Custom Background': 'background image picture wallpaper',
     'Artists & Albums': 'artists separator split join format album folder name',
     'Music & Library': 'music location folder path files library rescan refresh scan iphone slow lag fast battery',

@@ -7088,6 +7088,7 @@ extension AudioEngine {
     @objc(setSiriSettings:)
     func setSiriSettings(_ json: String) {
         UserDefaults.standard.set(json, forKey: SiriSettings.defaultsKey)
+        if #available(iOS 16.0, *) { SySlateShortcuts.updateAppShortcutParameters() }
     }
 
     /// Runs one playback command from an intent through the same paths the lock screen buttons use (the JS side then
@@ -7101,7 +7102,7 @@ extension AudioEngine {
 
     /// Receives the song and playlist names from the app (a compact JSON index, see utils/siri.js and SiriBridge.js) and
     /// keeps them in a file inside the app's own storage, so an intent can match what was said even when the app's
-    /// JavaScript is not running. An empty string deletes it. Called only while Play by Name is on.
+    /// JavaScript is not running. An empty string deletes it. Called only while Siri is on.
     @objc(setSiriLibrary:)
     func setSiriLibrary(_ json: String) {
         SiriLibraryStore.save(json)
@@ -7123,6 +7124,26 @@ extension AudioEngine {
     }
 
     /// The JavaScript side asks for the waiting command (and clears it) when it starts, when it is poked, and on waking.
+    @objc(getAppIcon:rejecter:)
+    func getAppIcon(_ resolve: @escaping RCTPromiseResolveBlock, rejecter reject: @escaping RCTPromiseRejectBlock) {
+        DispatchQueue.main.async { resolve(UIApplication.shared.alternateIconName) }
+    }
+
+    /// An empty name puts the original icon back. iOS shows its own "icon changed" alert.
+    @objc(setAppIcon:resolver:rejecter:)
+    func setAppIcon(_ name: String, resolver resolve: @escaping RCTPromiseResolveBlock, rejecter reject: @escaping RCTPromiseRejectBlock) {
+        DispatchQueue.main.async {
+            let app = UIApplication.shared
+            guard app.supportsAlternateIcons else {
+                reject("E_ICON", "This install cannot change its icon.", nil)
+                return
+            }
+            app.setAlternateIconName(name.isEmpty ? nil : name) { error in
+                if let error = error { reject("E_ICON", error.localizedDescription, error) } else { resolve(nil) }
+            }
+        }
+    }
+
     @objc(takeSiriPending:rejecter:)
     func takeSiriPending(_ resolve: RCTPromiseResolveBlock, rejecter reject: RCTPromiseRejectBlock) {
         let value = UserDefaults.standard.string(forKey: "siriPendingJSON")

@@ -1611,6 +1611,15 @@ export default function PlayerScreen() {
     }, [holdCoverArt, lyricsLayerOn, artwork]);
     // (nothing held yet, e.g. the cover was not known when the Player opened: show the current one rather than an empty box)
     const coverArtShown = holdCoverArt && coverArt ? coverArt : artwork;
+    // When the lyrics have just left because the new song has none, the cover layer is still near invisible and is coming
+    // up: its picture goes straight to the new song's (no second cross-fade from the old song's cover inside the first).
+    const layerWasOnRef = useRef(lyricsLayerOn);
+    const lyricsLeftAtRef = useRef(0);
+    if (layerWasOnRef.current && !lyricsLayerOn) lyricsLeftAtRef.current = Date.now();
+    layerWasOnRef.current = lyricsLayerOn;
+    const coverArtInstant = holdCoverArt || Date.now() - lyricsLeftAtRef.current < 700;
+    // For comparing a LiveContainer run with a plain install: the size the cover is drawn at.
+    useEffect(() => { console.log(`[ENV] player cover ${COVER}px, shape ${coverShape}, rotated ${frameRotated}`); }, [COVER, coverShape, frameRotated]);
     const lyricsFade = useRef(new Animated.Value(lyricsLayerOn ? 1 : 0)).current; // lyrics layer
     const coverFade = useRef(new Animated.Value(lyricsLayerOn || showingDisc ? 0 : 1)).current; // cover layer
     // The lyrics layer itself fades with lyricsFade; the list inside it fades in separately with lyricsShown (so the
@@ -1650,8 +1659,15 @@ export default function PlayerScreen() {
         // After a song change the lyrics cross-fade with the cover right away: both start at once (no wait) and run for
         // about 130 ms. This used to be instant (cover hidden in one frame, lyrics there in the next), which read as sudden.
         const quick = (v, to) => Animated.timing(v, { toValue: to, duration: LYRICS_VIEW_FADE_MS, easing: Easing.inOut(Easing.quad), useNativeDriver: true });
-        const lyricsIn = withSongChange ? quick(lyricsFade, 1) : go(lyricsFade, lyricsLayerOn);
-        const anim = Animated.parallel([withSongChange ? quick(coverFade, 0) : go(coverFade, coverOn), lyricsIn, go(discFade, showingDisc)], { stopTogether: false });
+        // The other way round: the lyrics leaving because the song that came in has none (the old lines were held until
+        // that was known). They went out (190 ms) before the cover started to come in (after a 60 ms wait, over 230 ms),
+        // which left the box empty for a moment, so the cover came up out of nothing. Both go at once over the same time.
+        const lyricsLeavingForSong = !lyricsLayerOn && Date.now() - trackChangedAtRef.current < 4000;
+        const together = withSongChange || lyricsLeavingForSong;
+        const lyricsIn = together ? quick(lyricsFade, lyricsLayerOn ? 1 : 0) : go(lyricsFade, lyricsLayerOn);
+        const coverAnim = together ? quick(coverFade, coverOn ? 1 : 0) : go(coverFade, coverOn);
+        const discAnim = together ? quick(discFade, showingDisc ? 1 : 0) : go(discFade, showingDisc);
+        const anim = Animated.parallel([coverAnim, lyricsIn, discAnim], { stopTogether: false });
         viewAnimRef.current = anim;
         anim.start(({ finished }) => {
             if (viewAnimRef.current === anim) viewAnimRef.current = null;
@@ -1920,7 +1936,8 @@ export default function PlayerScreen() {
         // Closing: 1 again so the lyrics fade out with their layer, but only if they were showing (this runs before the
         // reset effect below, so the ref still holds the state they were left in). Closed before they were placed, the
         // layer was still near 0 and setting 1 here made it pop up to whatever it had reached.
-        if (!showingLyrics) { if (lyricsPlacedRef.current) lyricsShown.setValue(1); if (lyricsGhostRef.current && !lyricsPending) clearGhost(); return; }
+        // (A ghost still up when the lyrics view closes is faded, not cut: the next song has no lyrics and the held lines go out with the cover coming in.)
+        if (!showingLyrics) { if (lyricsPlacedRef.current) lyricsShown.setValue(1); if (lyricsGhostRef.current && !lyricsPending) fadeGhostOut(); return; }
         if (!lyricsPlaced) {
             // Lines that arrive within moments of a song change (read late) are shown at once as well, at the top.
             if (Date.now() - trackChangedAtRef.current < 4000 && lyricsData && lyricsData.length) {
@@ -2607,7 +2624,7 @@ export default function PlayerScreen() {
                                     pointerEvents={showingLyrics ? 'none' : 'auto'}
                                 >
                                     {coverArtShown
-                                        ? <StableArt uri={coverArtShown} style={s.artImg} resizeMode="cover" />
+                                        ? <StableArt uri={coverArtShown} instant={coverArtInstant} style={s.artImg} resizeMode="cover" />
                                         : null
                                     }
                                     {playerVizCover && !vizHold ? <SongVisualizer color={theme.accent} mode="cover" size={COVER} radius={squircle(COVER, coverShape)} /> : null}
@@ -2620,7 +2637,7 @@ export default function PlayerScreen() {
                             {djDisc && (
                                 <DJDisc
                                     size={COVER}
-                                    artwork={artwork}
+                                    artwork={coverArtShown}
                                     accent={theme.accent}
                                     shadow={coverShadow}
                                     outline={playerOutline}

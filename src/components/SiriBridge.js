@@ -6,11 +6,12 @@ import { useLibrary } from '../context/LibraryContext';
 import { usePreferences } from '../context/PreferencesContext';
 import { ALL_SONGS_KEY, getSortedOrder } from '../utils/sortedOrder';
 import { playCountKey } from '../utils/storage';
+import { splitArtists } from '../utils/artists';
 
 // The JavaScript half of the Siri / Shortcuts commands that name something in the library (the Swift half is
 // SiriIntents.swift). It renders nothing and does two jobs:
 //
-//  1. While "Play by Name" is on, it keeps a compact index of song and playlist names in the app's own storage on the
+//  1. While Siri is on, it keeps a compact index of song and playlist names in the app's own storage on the
 //     native side, so Siri's words can be matched even when this code is not running. Turned off, the index is deleted.
 //  2. It carries out the command an intent leaves waiting: an action and an id (never anything that was spoken), through
 //     the same functions the buttons in the app use (play, shuffle, add to queue, shuffle on or off).
@@ -20,7 +21,7 @@ import { playCountKey } from '../utils/storage';
 const MAX_AGE_SEC = 90;
 
 export default function SiriBridge() {
-    const { siri } = usePreferences();
+    const { siri, artistSeparator } = usePreferences();
     const { playlists, allSongs } = useLibrary();
     const playback = usePlayback();
 
@@ -38,24 +39,30 @@ export default function SiriBridge() {
     }, [allSongs]);
 
     const latest = useRef({});
-    latest.current = { songs, playlists, playback };
+    latest.current = { songs, playlists, playback, artistSeparator };
 
     // 1. The index.
     const lastSent = useRef(null);
     useEffect(() => {
-        if (!(siri.enabled && siri.library)) {
+        if (!siri.enabled) {
             if (lastSent.current !== '') { lastSent.current = ''; AudioEngine.setSiriLibrary(''); }
             return undefined;
         }
         const t = setTimeout(() => {
+            const artists = new Map();
+            for (const s of songs) {
+                if (typeof s.artist !== 'string') continue;
+                for (const name of splitArtists(s.artist, artistSeparator)) artists.set(name.toLowerCase(), name);
+            }
             const json = JSON.stringify({
+                artists: [...artists.values()],
                 songs: songs.map(s => ({ i: s.id, t: s.title || '', a: typeof s.artist === 'string' ? s.artist : '' })),
                 playlists: [{ i: ALL_SONGS_KEY, n: 'All Songs' }, ...(playlists || []).map(p => ({ i: p.path, n: p.name }))],
             });
             if (json !== lastSent.current) { lastSent.current = json; AudioEngine.setSiriLibrary(json); }
         }, 2000);
         return () => clearTimeout(t);
-    }, [siri.enabled, siri.library, songs, playlists]);
+    }, [siri.enabled, songs, playlists, artistSeparator]);
 
     // 2. The commands.
     const busy = useRef(false);
@@ -83,6 +90,25 @@ export default function SiriBridge() {
                 case 'queueSong': {
                     const song = all.find(s => s.id === cmd.id);
                     if (song) await pb.addToQueue(song, 'All Songs');
+                    return;
+                }
+                case 'playArtist': {
+                    const want = String(cmd.id).toLowerCase();
+                    const sep = latest.current.artistSeparator;
+                    const list = (await sortedAll()).filter(s => typeof s.artist === 'string'
+                        && splitArtists(s.artist, sep).some(a => a.toLowerCase() === want));
+                    // Filed under All Songs' path so nothing has to know about a new kind of playlist.
+                    if (list.length) await pb.playPlaylistOrdered({ name: cmd.id, path: ALL_SONGS_KEY, songs: list }, list);
+                    return;
+                }
+                case 'queuePlaylist': {
+                    // The same as swiping the playlist's Play button: it takes over after this song, in its own
+                    // order, and with nothing playing it just starts.
+                    const pl = await resolvePlaylist(cmd.id);
+                    if (!pl) return;
+                    const order = pl.path === ALL_SONGS_KEY ? pl.songs : undefined;
+                    const r = await pb.queuePlaylistNext(pl, false, order);
+                    if (!r.ok && r.reason === 'nothing-playing') await pb.playPlaylistOrdered(pl, order);
                     return;
                 }
                 case 'playPlaylist': {

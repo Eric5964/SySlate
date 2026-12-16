@@ -1,6 +1,7 @@
 import 'react-native-gesture-handler';
 import React, { useEffect, useState, useCallback, useMemo, useRef } from 'react';
-import { View, Text, Dimensions, Image, AppState, Animated, Easing, Alert, TouchableOpacity, useWindowDimensions, StatusBar } from 'react-native';
+import * as FileSystem from 'expo-file-system';
+import { View, Text, Dimensions, Image, AppState, Animated, Easing, Alert, TouchableOpacity, useWindowDimensions, StatusBar, PixelRatio, Platform } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { autoBackupIfDue, listAutoBackups, restoreAutoBackup } from './utils/storage';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
@@ -340,6 +341,15 @@ function BusyOverlay({ info, onSkip }) {
 }
 
 function AppInner() {
+    // One line about the screen and the storage path this copy runs with, so a debug log from a LiveContainer run and one
+    // from a plain SideStore install can be compared (the app can look different under LiveContainer).
+    useEffect(() => {
+        try {
+            const w = Dimensions.get('window');
+            const sc = Dimensions.get('screen');
+            console.log(`[ENV] window ${w.width}x${w.height} screen ${sc.width}x${sc.height} scale ${PixelRatio.get()} fontScale ${PixelRatio.getFontScale()} ios ${Platform.Version} docs ${FileSystem.documentDirectory}`);
+        } catch { /* only a log line */ }
+    }, []);
     const { height: winH } = useWindowDimensions();
     const [library, setLibrary] = useState({ playlists: [], allSongs: [], scanPath: '', scanError: null, covers: {} });
     const [playerReady, setPlayerReady] = useState(false);

@@ -55,16 +55,12 @@ export const setAlbumFromFolder = (v) => safe(() => AsyncStorage.setItem('album_
 // Keeps the screen from auto-locking while a song is actively playing
 // (paused doesn't count) — see hooks/useScreenAwake.js for where this
 // actually gets applied.
-// Siri & Shortcuts (App Intents). One key per switch, 'siri_<name>'. Everything starts off except the choices that are
-// only reachable once the master switch is on; nothing is shared with Siri until the person turns it on.
-//   enabled  master switch
-//   controls play, pause, next, previous
-//   library  play a song, artist or playlist by name (the names are offered to Siri on this device to match what is said)
-//   queue    play next / add to queue
-//   speak    answer "what's playing"
-//   locked   allow the commands that touch the library or the queue from the lock screen (controls always work there)
-export const SIRI_KEYS = ['enabled', 'controls', 'library', 'queue', 'speak', 'locked'];
-export const SIRI_DEFAULTS = { enabled: false, controls: true, library: false, queue: true, speak: true, locked: false };
+// Siri & Shortcuts (App Intents). One key per switch, 'siri_<name>'. Both start off; nothing is shared with Siri until
+// the person turns it on.
+//   enabled  the one Siri switch (transport, shuffle, what's playing, play and queue by name)
+//   locked   allow play and queue by name while the phone is locked
+export const SIRI_KEYS = ['enabled', 'locked'];
+export const SIRI_DEFAULTS = { enabled: false, locked: false };
 export const getSiriSettings = () => safe(async () => {
     const out = { ...SIRI_DEFAULTS };
     const rows = await AsyncStorage.multiGet(SIRI_KEYS.map(k => `siri_${k}`));

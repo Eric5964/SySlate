@@ -14,14 +14,16 @@ const FADE_MS = 260;
 
 // One cover image. The first layer of a view appears at once; one that lands on top of another fades in.
 function ArtLayer({ layer, below, resizeMode, onLoaded, onFailed }) {
-    const op = useRef(new Animated.Value(below ? 0 : 1)).current;
+    // An "instant" layer (the view it is in is not showing, or is only just coming up) replaces what is under it without a fade.
+    const fades = below && !layer.instant;
+    const op = useRef(new Animated.Value(fades ? 0 : 1)).current;
     return (
         <Animated.Image
             source={{ uri: layer.uri }}
             style={[StyleSheet.absoluteFill, { opacity: op }]}
             resizeMode={resizeMode}
             onLoad={() => {
-                if (!below) { onLoaded(layer); return; }
+                if (!fades) { onLoaded(layer, false); onLoaded(layer); return; }
                 // Counts as the shown cover straight away (a skip during the fade stacks on top of it), and the layers
                 // under it are dropped once it is fully in.
                 onLoaded(layer, false);
@@ -33,7 +35,9 @@ function ArtLayer({ layer, below, resizeMode, onLoaded, onFailed }) {
     );
 }
 
-export default function StableArt({ uri, style, resizeMode = 'cover' }) {
+export default function StableArt({ uri, style, resizeMode = 'cover', instant = false }) {
+    const instantRef = useRef(instant);
+    instantRef.current = instant;
     const [layers, setLayers] = useState(() => (uri ? [{ id: ++layerSeq, uri }] : []));
     const layersRef = useRef(layers);
     layersRef.current = layers;
@@ -50,7 +54,7 @@ export default function StableArt({ uri, style, resizeMode = 'cover' }) {
         }
         const cur = layersRef.current[layersRef.current.length - 1];
         if (cur?.uri === uri) return undefined;
-        const layer = { id: ++layerSeq, uri };
+        const layer = { id: ++layerSeq, uri, instant: instantRef.current };
         setLayers(prev => {
             const last = prev[prev.length - 1];
             if (last?.uri === uri) return prev;

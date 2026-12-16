@@ -1,13 +1,14 @@
 import Foundation
 import UIKit
 import AppIntents
+import MediaPlayer
 
 // Siri & Shortcuts (App Intents) for SySlate.
 //
 // Privacy: nothing here listens to anything. Siri does the listening and hands over the words; they are matched against a
 // small song and playlist index kept in the app's own storage (never uploaded), and what goes on to the player is only an
 // action and an id. Nothing spoken is stored or logged. Playlist names are offered to Siri (on this phone) only while
-// "Play by Name" is on in Settings; with it off, the index file is deleted and Siri is offered nothing.
+// Siri is on in Settings; with it off, the index file is deleted and Siri is offered nothing.
 //
 // The on/off choices come from Settings > Siri & Shortcuts (mirrored by AudioEngine.setSiriSettings into UserDefaults,
 // because an intent can run while the app's JavaScript is not running).
@@ -20,10 +21,6 @@ import AppIntents
 /// The switches from Settings, as last mirrored by the app.
 struct SiriSettings {
     var enabled = false
-    var controls = true
-    var library = false
-    var queue = true
-    var speak = true
     var locked = false
 
     static let defaultsKey = "siriSettingsJSON"
@@ -34,10 +31,6 @@ struct SiriSettings {
               let data = text.data(using: .utf8),
               let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return out }
         if let v = obj["enabled"] as? Bool { out.enabled = v }
-        if let v = obj["controls"] as? Bool { out.controls = v }
-        if let v = obj["library"] as? Bool { out.library = v }
-        if let v = obj["queue"] as? Bool { out.queue = v }
-        if let v = obj["speak"] as? Bool { out.speak = v }
         if let v = obj["locked"] as? Bool { out.locked = v }
         return out
     }
@@ -51,6 +44,8 @@ struct SiriLibrary: Codable {
     struct Playlist: Codable { var i: String; var n: String }
     var songs: [Song]
     var playlists: [Playlist]
+    /// Each artist once, split with the separators chosen in Settings. Optional so an index from an older build still loads.
+    var artists: [String]?
 }
 
 enum SiriLibraryStore {
@@ -137,6 +132,39 @@ enum SiriMatch {
         return bestScore >= threshold ? best : nil
     }
 
+    enum Kind { case song, playlist, artist }
+
+    /// The best thing in the library for what was said. "playlist X", "artist X" and "songs by X" narrow the search.
+    /// Songs win ties, then playlists, then artists.
+    static func bestNamed(_ spoken: String, in lib: SiriLibrary, allowArtist: Bool) -> (kind: Kind, id: String, name: String)? {
+        var q = normalize(spoken)
+        var only: Kind?
+        let prefixes: [(String, Kind)] = [("the playlist ", .playlist), ("playlist ", .playlist), ("the artist ", .artist),
+                                          ("artist ", .artist), ("songs by ", .artist), ("music by ", .artist)]
+        for (prefix, kind) in prefixes where q.hasPrefix(prefix) {
+            q = String(q.dropFirst(prefix.count))
+            only = kind
+            break
+        }
+        var best: (kind: Kind, id: String, name: String)?
+        var bestScore = 0.0
+        func offer(_ s: Double, _ kind: Kind, _ id: String, _ name: String) {
+            if s >= threshold && s > bestScore { best = (kind, id, name); bestScore = s }
+        }
+        if only == nil, let song = bestSong(q, in: lib.songs) {
+            offer(max(score(query: q, against: song.t),
+                      score(query: q, against: song.t + " " + song.a),
+                      score(query: q, against: song.a + " " + song.t)), .song, song.i, song.t)
+        }
+        if only == nil || only == .playlist {
+            for p in lib.playlists { offer(score(query: q, against: p.n), .playlist, p.i, p.n) }
+        }
+        if allowArtist && (only == nil || only == .artist) {
+            for a in lib.artists ?? [] { offer(score(query: q, against: a), .artist, a, a) }
+        }
+        return best
+    }
+
     static func rankedPlaylists(_ query: String, in playlists: [SiriLibrary.Playlist], limit: Int) -> [SiriLibrary.Playlist] {
         let scored = playlists.map { (playlist: $0, score: score(query: query, against: $0.n)) }
             .filter { $0.score >= 0.5 }
@@ -156,9 +184,8 @@ enum SiriOutcome {
 }
 
 enum SiriNeeds: Equatable {
-    case controls        // transport and shuffle: Playback Commands
-    case library         // anything found by name: Play by Name
-    case libraryQueue    // queueing something found by name: Play by Name and Play Next & Add to Queue
+    case controls        // transport and shuffle: work whenever Siri is on
+    case library         // anything found by name: needs an unlocked phone unless Settings allows the lock screen
 }
 
 enum SiriBridge {
@@ -166,14 +193,7 @@ enum SiriBridge {
     static func check(_ needs: SiriNeeds) async -> SiriOutcome? {
         let s = SiriSettings.load()
         guard s.enabled else { return .turnedOff }
-        switch needs {
-        case .controls: if !s.controls { return .turnedOff }
-        case .library: if !s.library { return .turnedOff }
-        case .libraryQueue: if !(s.library && s.queue) { return .turnedOff }
-        }
-        // Playback Commands always work on the lock screen; anything that touches the library needs an unlocked phone
-        // unless Settings > Allow on Lock Screen is on.
-        if needs != .controls && !s.locked {
+        if needs == .library && !s.locked {
             let locked = await MainActor.run { !UIApplication.shared.isProtectedDataAvailable }
             if locked { return .locked }
         }
@@ -210,12 +230,25 @@ enum SiriBridge {
         return .done
     }
 
-    /// A song said by name: find it in the index, then run `action` on it. Returns the title that was matched.
-    static func runSong(query: String, action: String, needs: SiriNeeds) async -> (outcome: SiriOutcome, title: String) {
-        if let blocked = await check(needs) { return (blocked, "") }
-        guard let song = SiriMatch.bestSong(query, in: SiriLibraryStore.load().songs) else { return (.notFound, "") }
-        let outcome = await runAction(action, id: song.i, needs: needs)
-        return (outcome, song.t)
+    /// Something said by name: find it in the index, then play or queue it. Returns how to say what was matched.
+    static func runNamed(query: String, queue: Bool) async -> (outcome: SiriOutcome, name: String) {
+        if let blocked = await check(.library) { return (blocked, "") }
+        guard let hit = SiriMatch.bestNamed(query, in: SiriLibraryStore.load(), allowArtist: !queue) else { return (.notFound, "") }
+        let action: String
+        let name: String
+        switch hit.kind {
+        case .song:
+            action = queue ? "queueSong" : "playSong"
+            name = hit.name
+        case .playlist:
+            action = queue ? "queuePlaylist" : "playPlaylist"
+            name = "the playlist " + hit.name
+        case .artist:
+            action = "playArtist"
+            name = "songs by " + hit.name
+        }
+        let outcome = await runAction(action, id: hit.id, needs: .library)
+        return (outcome, name)
     }
 }
 
@@ -326,26 +359,63 @@ struct SySlatePreviousIntent: AppIntent {
 }
 
 @available(iOS 16.0, *)
-struct SySlateShuffleOnIntent: AppIntent {
-    static let title: LocalizedStringResource = "Turn Shuffle On"
-    static let description = IntentDescription("Turn shuffle on in SySlate.")
-    static let openAppWhenRun: Bool = false
+enum SySlateShuffleState: String, AppEnum {
+    case on, off
 
-    func perform() async throws -> some IntentResult & ProvidesDialog {
-        let outcome = await SiriBridge.runAction("shuffleOn", id: nil, needs: .controls)
-        return .result(dialog: outcome.dialog(done: "Shuffle is on."))
-    }
+    static let typeDisplayRepresentation: TypeDisplayRepresentation = "Shuffle"
+    static let caseDisplayRepresentations: [SySlateShuffleState: DisplayRepresentation] = [
+        .on: "On",
+        .off: "Off"
+    ]
 }
 
 @available(iOS 16.0, *)
-struct SySlateShuffleOffIntent: AppIntent {
-    static let title: LocalizedStringResource = "Turn Shuffle Off"
-    static let description = IntentDescription("Turn shuffle off in SySlate.")
+struct SySlateShuffleIntent: AppIntent {
+    static let title: LocalizedStringResource = "Set Shuffle"
+    static let description = IntentDescription("Turn shuffle on or off in SySlate.")
+    static let openAppWhenRun: Bool = false
+
+    @Parameter(title: "Shuffle", requestValueDialog: "On or off?")
+    var state: SySlateShuffleState
+
+    func perform() async throws -> some IntentResult & ProvidesDialog {
+        let on = state == .on
+        let outcome = await SiriBridge.runAction(on ? "shuffleOn" : "shuffleOff", id: nil, needs: .controls)
+        let done: IntentDialog = on ? IntentDialog("Shuffle is on.") : IntentDialog("Shuffle is off.")
+        return .result(dialog: outcome.dialog(done: done))
+    }
+}
+
+// MARK: - Intents: what's playing
+
+@available(iOS 16.0, *)
+struct SySlateNowPlayingIntent: AppIntent {
+    static let title: LocalizedStringResource = "What's Playing"
+    static let description = IntentDescription("Say the title and artist of the current song.")
     static let openAppWhenRun: Bool = false
 
     func perform() async throws -> some IntentResult & ProvidesDialog {
-        let outcome = await SiriBridge.runAction("shuffleOff", id: nil, needs: .controls)
-        return .result(dialog: outcome.dialog(done: "Shuffle is off."))
+        var line: IntentDialog = "Nothing is playing in SySlate."
+        if !SiriSettings.load().enabled {
+            line = "Siri commands are turned off in SySlate's settings."
+        } else {
+            // What the lock screen is showing.
+            let now = await MainActor.run { () -> (String, String) in
+                let info = MPNowPlayingInfoCenter.default().nowPlayingInfo
+                return (info?[MPMediaItemPropertyTitle] as? String ?? "",
+                        info?[MPMediaItemPropertyArtist] as? String ?? "")
+            }
+            let title = now.0
+            let artist = now.1.replacingOccurrences(of: " ...", with: " and others")
+            if !title.isEmpty {
+                if artist.isEmpty {
+                    line = "This is \(title)."
+                } else {
+                    line = "This is \(title) by \(artist)."
+                }
+            }
+        }
+        return .result(dialog: line)
     }
 }
 
@@ -383,31 +453,31 @@ struct SySlateShufflePlaylistIntent: AppIntent {
 
 @available(iOS 16.0, *)
 struct SySlatePlaySongIntent: AppIntent {
-    static let title: LocalizedStringResource = "Play Song"
-    static let description = IntentDescription("Play a song by name. You can add the artist to be sure of the right one.")
+    static let title: LocalizedStringResource = "Play by Name"
+    static let description = IntentDescription("Play a song, artist or playlist by name.")
     static let openAppWhenRun: Bool = false
 
-    @Parameter(title: "Song")
+    @Parameter(title: "Name", requestValueDialog: "Which song or artist?")
     var song: String
 
     func perform() async throws -> some IntentResult & ProvidesDialog {
-        let found = await SiriBridge.runSong(query: song, action: "playSong", needs: .library)
-        return .result(dialog: found.outcome.dialog(done: "Playing \(found.title)."))
+        let found = await SiriBridge.runNamed(query: song, queue: false)
+        return .result(dialog: found.outcome.dialog(done: "Playing \(found.name)."))
     }
 }
 
 @available(iOS 16.0, *)
 struct SySlateQueueSongIntent: AppIntent {
-    static let title: LocalizedStringResource = "Add Song to Queue"
-    static let description = IntentDescription("Add a song to the queue, after the one playing and anything already queued.")
+    static let title: LocalizedStringResource = "Add to Queue"
+    static let description = IntentDescription("Queue a song or a whole playlist.")
     static let openAppWhenRun: Bool = false
 
-    @Parameter(title: "Song")
+    @Parameter(title: "Name", requestValueDialog: "Which song or playlist?")
     var song: String
 
     func perform() async throws -> some IntentResult & ProvidesDialog {
-        let found = await SiriBridge.runSong(query: song, action: "queueSong", needs: .libraryQueue)
-        return .result(dialog: found.outcome.dialog(done: "Added \(found.title) to the queue."))
+        let found = await SiriBridge.runNamed(query: song, queue: true)
+        return .result(dialog: found.outcome.dialog(done: "Queued \(found.name)."))
     }
 }
 
@@ -490,10 +560,11 @@ struct SySlateShortcuts: AppShortcutsProvider {
             phrases: [
                 "Play a song in \(.applicationName)",
                 "Play song in \(.applicationName)",
-                "Play a track in \(.applicationName)",
+                "Play an artist in \(.applicationName)",
+                "Play something in \(.applicationName)",
                 "Put on a song in \(.applicationName)"
             ],
-            shortTitle: "Play Song",
+            shortTitle: "Play by Name",
             systemImageName: "music.note"
         )
         AppShortcut(
@@ -501,31 +572,33 @@ struct SySlateShortcuts: AppShortcutsProvider {
             phrases: [
                 "Add a song to the queue in \(.applicationName)",
                 "Queue a song in \(.applicationName)",
-                "Play a song next in \(.applicationName)",
-                "Add a song next in \(.applicationName)"
+                "Queue a playlist in \(.applicationName)",
+                "Add a playlist to the queue in \(.applicationName)",
+                "Play a song next in \(.applicationName)"
             ],
-            shortTitle: "Add Song to Queue",
+            shortTitle: "Add to Queue",
             systemImageName: "text.badge.plus"
         )
         AppShortcut(
-            intent: SySlateShuffleOnIntent(),
+            intent: SySlateShuffleIntent(),
             phrases: [
-                "Turn shuffle on in \(.applicationName)",
-                "Shuffle on in \(.applicationName)",
-                "Start shuffling in \(.applicationName)"
+                "Turn shuffle \(\.$state) in \(.applicationName)",
+                "Shuffle \(\.$state) in \(.applicationName)",
+                "Set shuffle \(\.$state) in \(.applicationName)"
             ],
-            shortTitle: "Shuffle On",
+            shortTitle: "Shuffle On or Off",
             systemImageName: "shuffle"
         )
         AppShortcut(
-            intent: SySlateShuffleOffIntent(),
+            intent: SySlateNowPlayingIntent(),
             phrases: [
-                "Turn shuffle off in \(.applicationName)",
-                "Shuffle off in \(.applicationName)",
-                "Stop shuffling in \(.applicationName)"
+                "What's playing in \(.applicationName)",
+                "What song is this in \(.applicationName)",
+                "What is playing on \(.applicationName)",
+                "Name this song in \(.applicationName)"
             ],
-            shortTitle: "Shuffle Off",
-            systemImageName: "arrow.right"
+            shortTitle: "What's Playing",
+            systemImageName: "waveform"
         )
     }
 }
