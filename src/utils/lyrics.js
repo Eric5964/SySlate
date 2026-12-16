@@ -86,9 +86,16 @@ export async function getLyrics(song) {
     if (memCache.has(song.id)) return memCache.get(song.id);
     const startedInBackground = AppState.currentState !== 'active';
     // A "not there" answer is only believed when the app was in the foreground for the whole lookup.
-    const cacheMiss = () => {
+    //  - asked and answered in the foreground: cached as usual.
+    //  - answered while the app is away: cached for now, remembered as a miss, and looked up again on waking.
+    //  - asked while away but answered after waking (the wake step already ran): not believed and not cached; the caller
+    //    gets undefined and asks again, in the foreground.
+    const finishMiss = () => {
+        const nowActive = AppState.currentState === 'active';
+        if (startedInBackground && nowActive) return undefined;
         memCache.set(song.id, null);
-        if (startedInBackground || AppState.currentState !== 'active') backgroundMisses.add(song.id);
+        if (startedInBackground || !nowActive) backgroundMisses.add(song.id);
+        return null;
     };
     try {
         const lrcUrl = song.url.replace(/\.[a-zA-Z0-9]+$/, '.lrc');
@@ -107,15 +114,14 @@ export async function getLyrics(song) {
                 info = await FileSystem.getInfoAsync(lrcUrl);
             }
             if (!info.exists) {
-                cacheMiss();
-                return null;
+                return finishMiss();
             }
             text = await FileSystem.readAsStringAsync(lrcUrl, { encoding: FileSystem.EncodingType.UTF8 });
         }
         const entries = parseLRC(text);
         const result = entries.length ? entries : null;
         if (result) { memCache.set(song.id, result); backgroundMisses.delete(song.id); }
-        else cacheMiss();
+        else return finishMiss();
         return result;
     } catch {
         // A read that failed is not "this song has no lyrics". Caching null
@@ -125,6 +131,7 @@ export async function getLyrics(song) {
         // path above caches null.
         // Returns undefined (not null) so a caller can tell "the read failed, try again" from
         // "this song has no lyrics".
+        if (startedInBackground || AppState.currentState !== 'active') backgroundMisses.add(song.id);
         return undefined;
     }
 }

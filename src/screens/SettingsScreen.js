@@ -85,6 +85,7 @@ import {
     persistCoverImage,
     deleteStoredImage,
     resetPlaylistScreen,
+    SIRI_DEFAULTS,
 } from '../utils/storage';
 import { importSongs } from '../utils/importMusic';
 import { planMirror, applyMirror } from '../utils/mirrorSync';
@@ -365,7 +366,7 @@ export default function SettingsScreen() {
             setImportFile({ name: a.name || 'settings file', text });
         } catch (e) { Alert.alert('Could not read the file', String(e?.message ?? e)); }
     };
-    const { showPlayCount, setShowPlayCount, showSongCovers, setShowSongCovers, artistSeparator, setArtistSeparator, lyricsOn, setLyricsOn, djDisc, setDjDisc, autoShow, setAutoShow, playerRotation, setPlayerRotation, vizMode, setVizMode, playerVizCover, setPlayerVizCover, playerVizBehind, setPlayerVizBehind, djDiscTouch, setDjDiscTouch, setMiniPlayerShadow, useVolumeTags, setUseVolumeTags, shadowsRaw, djDiscRpm, setDjDiscRpm, djDiscType, setDjDiscType, djDiscAssist, setDjDiscAssist, playerOutline, setPlayerOutline, detailOutline, setDetailOutline, setSongPillShadow, playerBtns, setPlayerBtnShown, lyricsResyncSec, setLyricsResyncSec, lyricsOffsetSec, setLyricsOffsetSec, lyricsGapSec, setLyricsGapSec, lyricsArrows, setLyricsArrows, keepScreenAwake, setKeepScreenAwake, statusBar, setStatusBar, corners, setCorners, showPlayerCover, setShowPlayerCover, setCoverShadow, backgroundImageEnabled, setBackgroundImageEnabled, backgroundImageUri, setBackgroundImageUri, crossfadeEnabled, setCrossfadeEnabled, crossfadeDuration, setCrossfadeDuration, crossfadeDurationEndOfTrack, setCrossfadeDurationEndOfTrack, withinTrackNorm, setWithinTrackNorm, betweenTrackNorm, setBetweenTrackNorm, silenceTrim, setSilenceTrim, preAmp, spatialWidth, setSpatialWidth, spatialBalance, setSpatialBalance, monoAudio, setMonoAudio, showPlaylistTrackCount, setShowPlaylistTrackCount, showPlaylistTitles, setShowPlaylistTitles, lyricsScrollLocked, setLyricsScrollLocked, artistDisplayJoin, setArtistDisplayJoin, topBarColor, setTopBarColor, bottomBarColor, setBottomBarColor, setPlaylistCoverShadow, playlistCards, setPlaylistCards, playlistArrow, setPlaylistArrow, ui, setUiShown } = usePreferences();
+    const { showPlayCount, setShowPlayCount, showSongCovers, setShowSongCovers, artistSeparator, setArtistSeparator, lyricsOn, setLyricsOn, djDisc, setDjDisc, autoShow, setAutoShow, playerRotation, setPlayerRotation, vizMode, setVizMode, playerVizCover, setPlayerVizCover, playerVizBehind, setPlayerVizBehind, djDiscTouch, setDjDiscTouch, setMiniPlayerShadow, useVolumeTags, setUseVolumeTags, shadowsRaw, djDiscRpm, setDjDiscRpm, djDiscType, setDjDiscType, djDiscAssist, setDjDiscAssist, playerOutline, setPlayerOutline, detailOutline, setDetailOutline, setSongPillShadow, playerBtns, setPlayerBtnShown, lyricsResyncSec, setLyricsResyncSec, lyricsOffsetSec, setLyricsOffsetSec, lyricsGapSec, setLyricsGapSec, lyricsArrows, setLyricsArrows, keepScreenAwake, setKeepScreenAwake, siri, setSiri, statusBar, setStatusBar, corners, setCorners, showPlayerCover, setShowPlayerCover, setCoverShadow, backgroundImageEnabled, setBackgroundImageEnabled, backgroundImageUri, setBackgroundImageUri, crossfadeEnabled, setCrossfadeEnabled, crossfadeDuration, setCrossfadeDuration, crossfadeDurationEndOfTrack, setCrossfadeDurationEndOfTrack, withinTrackNorm, setWithinTrackNorm, betweenTrackNorm, setBetweenTrackNorm, silenceTrim, setSilenceTrim, preAmp, spatialWidth, setSpatialWidth, spatialBalance, setSpatialBalance, monoAudio, setMonoAudio, showPlaylistTrackCount, setShowPlaylistTrackCount, showPlaylistTitles, setShowPlaylistTitles, lyricsScrollLocked, setLyricsScrollLocked, artistDisplayJoin, setArtistDisplayJoin, topBarColor, setTopBarColor, bottomBarColor, setBottomBarColor, setPlaylistCoverShadow, playlistCards, setPlaylistCards, playlistArrow, setPlaylistArrow, ui, setUiShown } = usePreferences();
     const topPad = useTopPad();
     const [hdrH, onHdrLayout] = useMeasuredHeight(topPad + 48 + TOP_FADE);
 
@@ -967,6 +968,7 @@ export default function SettingsScreen() {
         covers: () => { setCorners('default'); setPlaylistCoverShadow(true); },
         artists: () => { setArtistSeparator([';']); setArtistDisplayJoin('comma'); },
         album: () => { setAlbumFromFolderState(false); setAlbumFromFolder(false); },
+        siri: () => Object.keys(SIRI_DEFAULTS).forEach(k => setSiri(k, SIRI_DEFAULTS[k])),
     };
     // Reset buttons are per group (Playback, Screens, ...), not per section.
     const groupResetters = {
@@ -976,8 +978,10 @@ export default function SettingsScreen() {
         player: () => ['playerButtons', 'playerCover'].forEach(k => resetters[k]()),
         appearance: () => ['covers', 'screen'].forEach(k => resetters[k]()),
         library: () => ['artists', 'album'].forEach(k => resetters[k]()),
+        siri: () => resetters.siri(),
     };
     const GROUP_RESET_NOTE = {
+        siri: 'Siri & Shortcuts goes back to off, and each command goes back to its default.',
         eq: 'Balance, width and the Specialized EQs switch go back to their defaults. EQ presets and the EQs you assigned are not touched.',
         playback: 'Volume leveling, shuffle, crossfade and fades, queue and the Previous button go back to their defaults.',
         screens: 'Every switch and option for the Song Lists, Playlists, All Songs and Playlist screens goes back to its default.',
@@ -1926,6 +1930,29 @@ export default function SettingsScreen() {
                         )}
                     </View>
                     </SubGroup>
+                </Section>
+
+                </>)}
+
+                <GroupHeader title="Siri & Shortcuts" onReset={() => askGroupReset('siri', 'Siri & Shortcuts')} hidden={isHidden('siri')} onToggleHidden={() => toggleGroupHidden('siri')} />
+                {!isHidden('siri') && (<>
+
+                {/* Settings for the Siri / Shortcuts commands (App Intents). Saved in the app and mirrored to the native
+                     side (utils/siri.js), because a command can run while the app itself is not open. Off by default. */}
+                <Section title="Siri" simple>
+                    <SubGroup title="Commands" first>
+                    {toggle('Siri & Shortcuts', 'Let Siri and the Shortcuts app control SySlate. Everything stays on this phone', siri.enabled, (v) => setSiri('enabled', v), true)}
+                    <View pointerEvents={siri.enabled ? 'auto' : 'none'} style={{ opacity: siri.enabled ? 1 : 0.4 }}>
+                        {toggle('Playback Commands', 'Play, pause, next and previous', siri.controls, (v) => setSiri('controls', v))}
+                        {toggle('Play by Name', 'Say a song, artist or playlist. Their names are shared with Siri on this phone only, so it can match what you say', siri.library, (v) => setSiri('library', v))}
+                        {toggle('Play Next & Add to Queue', 'Queue a song without interrupting the one playing', siri.queue, (v) => setSiri('queue', v))}
+                        {toggle("What's Playing", 'Siri says the title and artist', siri.speak, (v) => setSiri('speak', v))}
+                        {toggle('Allow on Lock Screen', "Lets Play by Name, the queue commands and What's Playing work while the phone is locked. Playback Commands always do", siri.locked, (v) => setSiri('locked', v))}
+                    </View>
+                    </SubGroup>
+                    <View style={{ paddingHorizontal: 16, paddingBottom: 14 }}>
+                        <Text style={s.locNote}>Nothing is listened to by SySlate: Siri does the listening and only passes on the command. Needs iOS 16 or later. Try: "Play [playlist] in SySlate", "Shuffle [playlist] in SySlate", "Play a song in SySlate", "Add a song to the queue in SySlate", "Turn shuffle on in SySlate". What's Playing arrives in a later update.</Text>
+                    </View>
                 </Section>
 
                 </>)}

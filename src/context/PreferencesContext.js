@@ -1,6 +1,7 @@
 import React, { createContext, useContext, useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { Image, AppState } from 'react-native';
 import AudioEngine from '../native/AudioEngine';
+import { syncSiriSettings } from '../utils/siri';
 import {
     getShowPlayCount, setShowPlayCount as persistShowPlayCount,
     getShowSongCovers, setShowSongCovers as persistShowSongCovers,
@@ -28,6 +29,7 @@ import {
     getLyricsGapSec, setLyricsGapSec as persistLyricsGapSec,
     getLyricsArrows, setLyricsArrows as persistLyricsArrows,
     getKeepScreenAwake, setKeepScreenAwake as persistKeepScreenAwake,
+    getSiriSettings, setSiriSetting as persistSiriSetting, SIRI_DEFAULTS,
     getStatusBar, setStatusBar as persistStatusBar,
     getCoverShape,
     getCorners, setCorners as persistCorners,
@@ -98,6 +100,7 @@ const Ctx = createContext({
     lyricsGapSec: 0, setLyricsGapSec: () => { },
     lyricsArrows: false, setLyricsArrows: () => { },
     keepScreenAwake: false, setKeepScreenAwake: () => { },
+    siri: SIRI_DEFAULTS, setSiri: () => { },
     statusBar: 'show', setStatusBar: () => { },
     coverShape: 'rounded',
     corners: 'default', setCorners: () => { },
@@ -177,6 +180,8 @@ export function PreferencesProvider({ children }) {
     const [lyricsGapSec, setLyricsGapSecState] = useState(0);
     const [lyricsArrows, setLyricsArrowsState] = useState(false);
     const [keepScreenAwake, setKeepScreenAwakeState] = useState(false);
+    const [siri, setSiriState] = useState(SIRI_DEFAULTS);
+    const siriRef = useRef(SIRI_DEFAULTS);
     const [statusBar, setStatusBarState] = useState('show');
     const [corners, setCornersState] = useState('default');
     // Shape is the single control now; coverShape / playlistCoverShape stay
@@ -252,6 +257,8 @@ export function PreferencesProvider({ children }) {
         getLyricsGapSec().then(setLyricsGapSecState);
         getLyricsArrows().then(setLyricsArrowsState);
         getKeepScreenAwake().then(setKeepScreenAwakeState);
+        // Mirrored to the native side only once the real values are known (not the defaults while loading).
+        getSiriSettings().then((v) => { siriRef.current = v; setSiriState(v); syncSiriSettings(v); });
         getStatusBar().then(setStatusBarState);
         // One-time: a square cover from the old separate shape switch became
         // the single Shape row's Sharp choice.
@@ -400,6 +407,13 @@ export function PreferencesProvider({ children }) {
         persistBgImageUri(v);
         if (v) Image.prefetch(v).catch(() => { });
     }, []);
+    const setSiri = useCallback((key, v) => {
+        const next = { ...siriRef.current, [key]: !!v };
+        siriRef.current = next;
+        setSiriState(next);
+        persistSiriSetting(key, !!v);
+        syncSiriSettings(next);
+    }, []);
     const setKeepScreenAwake = useCallback((v) => {
         setKeepScreenAwakeState(v);
         persistKeepScreenAwake(v);
@@ -504,6 +518,7 @@ export function PreferencesProvider({ children }) {
         lyricsGapSec, setLyricsGapSec,
         lyricsArrows, setLyricsArrows,
         keepScreenAwake, setKeepScreenAwake,
+        siri, setSiri,
         statusBar, setStatusBar,
         coverShape,
         corners, setCorners,
@@ -532,7 +547,7 @@ export function PreferencesProvider({ children }) {
         ui, setUiShown,
     }), [
         showPlayCount, showSongCovers, artistSeparator, lyricsMode, lyricsOn, djDisc, autoShow, playerRotation, vizMode, playerVizCover, playerVizBehind, djDiscTouch, discSpinOn, autoShowLyrics, autoShowDisc, miniPlayerShadow, useVolumeTags, djDiscType, djDiscAssist, djDiscRpm, playerOutline, detailOutline, songPillShadow, playerBtns,
-        lyricsResyncSec, lyricsOffsetSec, lyricsGapSec, lyricsArrows, keepScreenAwake, statusBar, coverShape, corners, showPlayerCover, coverShadow,
+        lyricsResyncSec, lyricsOffsetSec, lyricsGapSec, lyricsArrows, keepScreenAwake, siri, statusBar, coverShape, corners, showPlayerCover, coverShadow,
         backgroundImageEnabled, backgroundImageUri,
         crossfadeEnabled, crossfadeDuration, crossfadeDurationEndOfTrack, withinTrackNorm, preAmp, spatialWidth, spatialBalance, monoAudio, betweenTrackNorm, silenceTrim,
         showPlaylistTrackCount, showPlaylistTitles, lyricsScrollLocked, artistDisplayJoin,

@@ -55,6 +55,23 @@ export const setAlbumFromFolder = (v) => safe(() => AsyncStorage.setItem('album_
 // Keeps the screen from auto-locking while a song is actively playing
 // (paused doesn't count) — see hooks/useScreenAwake.js for where this
 // actually gets applied.
+// Siri & Shortcuts (App Intents). One key per switch, 'siri_<name>'. Everything starts off except the choices that are
+// only reachable once the master switch is on; nothing is shared with Siri until the person turns it on.
+//   enabled  master switch
+//   controls play, pause, next, previous
+//   library  play a song, artist or playlist by name (the names are offered to Siri on this device to match what is said)
+//   queue    play next / add to queue
+//   speak    answer "what's playing"
+//   locked   allow the commands that touch the library or the queue from the lock screen (controls always work there)
+export const SIRI_KEYS = ['enabled', 'controls', 'library', 'queue', 'speak', 'locked'];
+export const SIRI_DEFAULTS = { enabled: false, controls: true, library: false, queue: true, speak: true, locked: false };
+export const getSiriSettings = () => safe(async () => {
+    const out = { ...SIRI_DEFAULTS };
+    const rows = await AsyncStorage.multiGet(SIRI_KEYS.map(k => `siri_${k}`));
+    rows.forEach(([k, v]) => { if (v === 'true' || v === 'false') out[k.slice(5)] = v === 'true'; });
+    return out;
+}, { ...SIRI_DEFAULTS });
+export const setSiriSetting = (key, v) => safe(() => AsyncStorage.setItem(`siri_${key}`, String(!!v)), null);
 export const getKeepScreenAwake = () => safe(() => AsyncStorage.getItem('keep_screen_awake').then(v => v === 'true'), false);
 export const setKeepScreenAwake = (v) => safe(() => AsyncStorage.setItem('keep_screen_awake', String(v)), null);
 // The iOS status bar: 'show' (everywhere), 'player' (hidden only in the
@@ -1728,7 +1745,7 @@ export const exportAllSettings = async () => {
     // them away, and import could never restore them.
     // Added this round: corners (Sharp/Default/Round) — a live appearance
     // setting, so it has to survive export/import like cover_shape does.
-    const keys = ['theme_id', 'base_color_id', 'base_color_id_pre_light', 'shuffle_mode', 'shuffle_on', 'crossfade', 'crossfade_enabled', 'crossfade_duration', 'crossfade_duration_eot', 'crossfade_duration_skip', 'skip_crossfade', 'vol_norm', 'between_track_norm', 'stats_range', 'silence_trim', 'audio_ramp', 'ramp_on_pause', 'custom_eq_presets', 'hidden_eq_presets', 'eq_preset_overrides', 'eq_builtin_preamps', 'eq_preset_order', 'custom_eq', 'song_eq', 'playlist_eq', 'eq_layering', 'preamp_db', 'eq:global', 'spatial_width', 'spatial_balance', 'mono_audio', 'show_premade_settings', 'show_play_count', 'show_song_covers', 'keep_priority_on_switch', 'artist_separator', 'lyrics_mode', 'lyrics_resync_sec', 'lyrics_offset_sec', 'lyrics_gap_sec', 'lyrics_arrows', 'prev_button_mode', 'restart_threshold_sec', 'album_from_folder', 'keep_screen_awake', 'status_bar', 'cover_shape', 'corners', 'cover_shadow', 'show_player_cover', 'last_session', 'show_playlist_track_count', 'show_playlist_titles', 'lyrics_scroll_locked', 'artist_display_join', 'dj_disc', 'dj_disc_auto', 'playback_rate', 'player_btn_sleep', 'player_btn_speed', 'player_btn_eq', 'player_btn_queue', 'player_btn_label', 'player_btn_back', 'top_bar_color', 'bottom_bar_color', 'bg_image_enabled', 'playlist_cover_shape', 'playlist_cover_shadow', 'playlist_cards', 'playlist_arrow', 'dj_disc_rpm', 'dj_disc_type', 'dj_disc_assist', 'dj_disc_touch', 'auto_show', 'viz_mode', 'player_viz_cover', 'player_viz_behind', 'use_volume_tags', 'settings_hidden_groups', 'player_outline', 'detail_outline', 'song_pill_shadow', 'mini_player_shadow', 'restart_threshold_unit', 'restart_threshold_pct', 'settings_mode', 'my_look', ...UI_TOGGLE_NAMES.map(n => `ui_${n}`)];
+    const keys = ['theme_id', 'base_color_id', 'base_color_id_pre_light', 'shuffle_mode', 'shuffle_on', 'crossfade', 'crossfade_enabled', 'crossfade_duration', 'crossfade_duration_eot', 'crossfade_duration_skip', 'skip_crossfade', 'vol_norm', 'between_track_norm', 'stats_range', 'silence_trim', 'audio_ramp', 'ramp_on_pause', 'custom_eq_presets', 'hidden_eq_presets', 'eq_preset_overrides', 'eq_builtin_preamps', 'eq_preset_order', 'custom_eq', 'song_eq', 'playlist_eq', 'eq_layering', 'preamp_db', 'eq:global', 'spatial_width', 'spatial_balance', 'mono_audio', 'show_premade_settings', 'show_play_count', 'show_song_covers', 'keep_priority_on_switch', 'artist_separator', 'lyrics_mode', 'lyrics_resync_sec', 'lyrics_offset_sec', 'lyrics_gap_sec', 'lyrics_arrows', 'prev_button_mode', 'restart_threshold_sec', 'album_from_folder', 'keep_screen_awake', 'status_bar', 'cover_shape', 'corners', 'cover_shadow', 'show_player_cover', 'last_session', 'show_playlist_track_count', 'show_playlist_titles', 'lyrics_scroll_locked', 'artist_display_join', 'dj_disc', 'dj_disc_auto', 'playback_rate', 'player_btn_sleep', 'player_btn_speed', 'player_btn_eq', 'player_btn_queue', 'player_btn_label', 'player_btn_back', 'top_bar_color', 'bottom_bar_color', 'bg_image_enabled', 'playlist_cover_shape', 'playlist_cover_shadow', 'playlist_cards', 'playlist_arrow', 'dj_disc_rpm', 'dj_disc_type', 'dj_disc_assist', 'dj_disc_touch', 'auto_show', 'viz_mode', 'player_viz_cover', 'player_viz_behind', 'use_volume_tags', 'settings_hidden_groups', 'player_outline', 'detail_outline', 'song_pill_shadow', 'mini_player_shadow', 'restart_threshold_unit', 'restart_threshold_pct', 'settings_mode', 'my_look', ...SIRI_KEYS.map(k => `siri_${k}`), ...UI_TOGGLE_NAMES.map(n => `ui_${n}`)];
     const pairs = await AsyncStorage.multiGet(keys);
     const obj = {};
     pairs.forEach(([k, v]) => { if (v !== null) obj[k] = v; });
@@ -1810,6 +1827,7 @@ export const importAllSettings = async (jsonString) => {
         'show_playlist_track_count', 'show_playlist_titles', 'lyrics_scroll_locked',
         'top_bar_color', 'bottom_bar_color', 'playlist_cover_shadow', 'playlist_cards', 'playlist_arrow',
         'player_outline', 'detail_outline', 'song_pill_shadow', 'mini_player_shadow', 'dj_disc_assist', 'dj_disc_touch', 'use_volume_tags', 'mono_audio',
+        ...SIRI_KEYS.map(k => `siri_${k}`),
     ]);
     // [min, max] — matches each setting's own slider bounds in
     // SettingsScreen.js (see e.g. the Crossfade Duration / Audio Ramp /

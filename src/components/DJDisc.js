@@ -1,5 +1,5 @@
 import React, { useRef, useEffect, useLayoutEffect, useCallback, useMemo, useState } from 'react';
-import { View, Image, Animated, Easing, StyleSheet } from 'react-native';
+import { View, Image, Animated, Easing, StyleSheet, AppState } from 'react-native';
 import { Gesture, GestureDetector, State } from 'react-native-gesture-handler';
 import AudioEngine from '../native/AudioEngine';
 import { subscribeTransportRamp, subscribeSkipPress } from '../utils/transportRamp';
@@ -354,8 +354,10 @@ export default function DJDisc({ size, artwork, accent, shadow = false, outline 
     useEffect(() => {
         if (!visible || !active || !touchOn) return undefined;
         AudioEngine.scratchPrefetch(true);
-        const t = setInterval(() => AudioEngine.scratchPrefetch(true), 5000);
-        return () => { clearInterval(t); AudioEngine.scratchPrefetch(false); };
+        // Nothing can be scratched with the screen off, so the copy is not refreshed in the background; waking refreshes it at once.
+        const t = setInterval(() => { if (AppState.currentState !== 'background') AudioEngine.scratchPrefetch(true); }, 5000);
+        const wakeSub = AppState.addEventListener('change', (st) => { if (st === 'active') AudioEngine.scratchPrefetch(true); });
+        return () => { clearInterval(t); wakeSub.remove(); AudioEngine.scratchPrefetch(false); };
     }, [visible, active, touchOn, trackKey]);
 
     // Only the round disc itself takes touches, not the square box around it.

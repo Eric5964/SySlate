@@ -251,4 +251,9 @@ RCT_EXTERN_METHOD(setVisualizerEnabled:(nonnull NSNumber *)on)
 RCT_EXTERN_METHOD(getDeviceOrientation:(RCTPromiseResolveBlock)resolve
                   rejecter:(RCTPromiseRejectBlock)reject)
 
+// Siri & Shortcuts: the on/off choices from Settings, mirrored as JSON (see utils/siri.js and SiriIntents.swift).
+RCT_EXTERN_METHOD(setSiriSettings:(NSString *)json)
+RCT_EXTERN_METHOD(setSiriLibrary:(NSString *)json)
+RCT_EXTERN_METHOD(takeSiriPending:(RCTPromiseResolveBlock)resolve rejecter:(RCTPromiseRejectBlock)reject)
+
 @end

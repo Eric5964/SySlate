@@ -50,6 +50,8 @@ export const Event = {
     DebugLog: 'DebugLog',
     // Eight loudness readings for the song-list visualizer, only sent while it is on.
     VizLevels: 'VizLevels',
+    // A Siri / Shortcuts command for the library (play a playlist, queue a song, ...) is waiting: ask takeSiriPending().
+    SiriCommand: 'SiriCommand',
 };
 
 export const State = {
@@ -87,6 +89,10 @@ function addEventListener(event, handler) {
 
 const AudioEngine = {
     setupPlayer: (options = {}) => NativeAudioEngine.setupPlayer(options),
+    // Siri & Shortcuts. The song and playlist index for matching names ('' deletes it), and the command waiting from an
+    // intent (or null). Both tolerate an older native build that does not have them yet.
+    setSiriLibrary: (json) => { try { NativeAudioEngine.setSiriLibrary?.(json); } catch { /* old native build */ } },
+    takeSiriPending: () => (NativeAudioEngine.takeSiriPending ? NativeAudioEngine.takeSiriPending() : Promise.resolve(null)),
     updateOptions: (options = {}) => NativeAudioEngine.updateOptions(options),
 
     // "Use Volume Tags" (Settings): when off, the tag gain is not sent, so
@@ -390,6 +396,17 @@ export function matchProgress(p, expectQid, fallbackDuration = 0, expectId) {
     if (p.id && expectId) stale = p.id !== expectId;
     else if (expectQid && p.qid) stale = p.qid !== expectQid;
 
+    // A crossfade that starts at once (resuming a paused song in its last seconds, a cold engine start) can have native
+    // already naming the INCOMING song while the numbers are still the OUTGOING one's: its position AND its length. The
+    // id matches, so it passed as this song's reading and the bar jumped to the old song's last seconds (98%) until the
+    // handoff finished. A reading is another song's when, within the first seconds of this song being shown, its length is
+    // clearly not this song's and its position is further in than this song could be.
+    if (!stale && disp && fallbackDuration > 0 && p.duration > 0 && nowMs - disp.at < CROSSFADE_ESTIMATE_MAX_MS &&
+        Math.abs(p.duration - fallbackDuration) > 3) {
+        const startAt0 = disp.startAt != null ? disp.startAt : (xfEstimate.on ? xfEstimate.sec / 2 : 0);
+        if (p.position > (nowMs - disp.at) / 1000 + startAt0 + 8) stale = true;
+    }
+
     let foreignAccepted = false;
     if (stale) {
         const readingKey = `${p.id || ''}|${p.qid || ''}`;
@@ -495,7 +512,9 @@ export function useProgress(updateInterval = 1000) {
             }).catch(() => { });
         };
         tick();
-        const id = setInterval(tick, updateInterval);
+        // Only the Player and the mini player read this, and neither can be seen while the app is in the background
+        // (screen off): no point asking native and re-rendering them twice a second for hours. Waking re-asks at once (below).
+        const id = setInterval(() => { if (AppState.currentState !== 'background') tick(); }, updateInterval);
         // A screen that mounts right after a song was tapped starts from the OLD song's reading (or none) and used to
         // wait for the first interval tick (up to updateInterval) before the bar and time left 0:00. A few quick extra
         // readings right after mount pick up the new song as soon as native has it.

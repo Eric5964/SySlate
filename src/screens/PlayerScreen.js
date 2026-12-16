@@ -85,7 +85,8 @@ const LiveTime = React.memo(function LiveTime({ position, duration, playing, rat
     useEffect(() => { basis.current = { position, at: Date.now() }; }, [position, playing]);
     useEffect(() => {
         if (!playing) return undefined;
-        const t = setInterval(() => tick(x => x + 1), 200);
+        // Nobody sees the clock while the app is in the background (screen off): skip the re-render, the next tick after waking catches up.
+        const t = setInterval(() => { if (AppState.currentState !== 'background') tick(x => x + 1); }, 200);
         return () => clearInterval(t);
     }, [playing]);
     let p = position;
@@ -1188,7 +1189,7 @@ export default function PlayerScreen() {
             AudioEngine.getProgress().then(p => { if (!cancelled) setLyricsProgress(p); }).catch(() => { });
         };
         tick();
-        const id = setInterval(tick, 500);
+        const id = setInterval(() => { if (AppState.currentState !== 'background') tick(); }, 500);
         return () => { cancelled = true; clearInterval(id); };
     }, [showingLyrics, isPlaying, progressKnown, currentTrack?.id]);
 
@@ -1258,6 +1259,9 @@ export default function PlayerScreen() {
     // the lyrics drifted away from the song and snapped back later. Answers for another song, and answers that took long
     // (a stalled JS thread would make the stamp wrong), are thrown away.
     const nativeLyricSample = useRef({ pos: 0, at: 0, id: null });
+    // After waking, the live line waits (up to 400 ms) for the first fresh reading instead of working the line out from
+    // a reading that is minutes old; the polls and the live line below do not run while the app is in the background.
+    const lyricWakeWaitRef = useRef(0);
     const lyricTrackRef = useRef({ id: null, qid: null });
     lyricTrackRef.current = { id: currentTrack?.id ?? null, qid: currentTrack?._qid ?? null };
     useEffect(() => {
@@ -1273,11 +1277,13 @@ export default function PlayerScreen() {
                 if (!me.id || !p.id || p.id !== me.id) return;
                 if (me.qid && p.qid && p.qid !== me.qid) return;
                 nativeLyricSample.current = { pos: p.position, at: (t0 + t1) / 2, id: me.id };
+                lyricWakeWaitRef.current = 0;
             }).catch(() => { });
         };
         poll();
-        const id = setInterval(poll, 250);
-        return () => { cancelled = true; clearInterval(id); };
+        const id = setInterval(() => { if (AppState.currentState !== 'background') poll(); }, 250);
+        const wakeSub = AppState.addEventListener('change', (st) => { if (st === 'active') poll(); });
+        return () => { cancelled = true; clearInterval(id); wakeSub.remove(); };
     }, [showingLyrics, isPlaying, currentTrack?.id, currentTrack?._qid]);
     const [liveLine, setLiveLine] = useState(null);
     const liveClampRef = useRef({ d: null, pos: 0 });
@@ -1286,6 +1292,7 @@ export default function PlayerScreen() {
         if (!lyricsLive) { setLiveLine(null); return undefined; }
         const rate = playbackRate || 1;
         const tick = () => {
+            if (lyricWakeWaitRef.current && Date.now() < lyricWakeWaitRef.current) return;
             const hold = lyricSeekRef.current;
             const ns = nativeLyricSample.current;
             const nativeFresh = ns.id && ns.id === lyricTrackRef.current.id && Date.now() - ns.at < 2500;
@@ -1304,7 +1311,7 @@ export default function PlayerScreen() {
             setLiveLine(prev => ((prev && prev.d === lyricsData && prev.i === idx) ? prev : { d: lyricsData, i: idx }));
         };
         tick();
-        const id = setInterval(tick, 60);
+        const id = setInterval(() => { if (AppState.currentState !== 'background') tick(); }, 60);
         return () => clearInterval(id);
     }, [lyricsLive, lyricsData, lyricsOffsetSec, playbackRate]);
     // The live line only counts for the lyrics it was worked out on: right after a song change it
@@ -1589,6 +1596,21 @@ export default function PlayerScreen() {
     const LYRICS_VIEW_FADE_MS = 240;
     const LYRICS_SWAP_IN_MS = 260;
     const LYRICS_SWAP_OUT_MS = 220;
+    // The cover layer keeps drawing the PREVIOUS song's cover while a song with lyrics comes in (and while the lyrics are up):
+    // the cover is fading out for them, and the new song's cover must not appear in that fade. It follows the song again
+    // once the lyrics are off, and is brought up to date quietly (cover already invisible) shortly after the fade.
+    // A song whose lyrics are not known yet is held for a moment too, so a lookup that lands a few frames after the
+    // change does not show its cover first.
+    const [coverArt, setCoverArt] = useState(artwork);
+    const lyricsUnknown = lyricsMode !== 'off' && !!nowId && peekLyrics(nowId) === undefined;
+    const holdCoverArt = lyricsLayerOn || lyricsUnknown;
+    useEffect(() => {
+        if (!holdCoverArt) { setCoverArt(artwork); return undefined; }
+        const t = setTimeout(() => setCoverArt(artwork), lyricsLayerOn ? 500 : 250);
+        return () => clearTimeout(t);
+    }, [holdCoverArt, lyricsLayerOn, artwork]);
+    // (nothing held yet, e.g. the cover was not known when the Player opened: show the current one rather than an empty box)
+    const coverArtShown = holdCoverArt && coverArt ? coverArt : artwork;
     const lyricsFade = useRef(new Animated.Value(lyricsLayerOn ? 1 : 0)).current; // lyrics layer
     const coverFade = useRef(new Animated.Value(lyricsLayerOn || showingDisc ? 0 : 1)).current; // cover layer
     // The lyrics layer itself fades with lyricsFade; the list inside it fades in separately with lyricsShown (so the
@@ -1667,8 +1689,12 @@ export default function PlayerScreen() {
     // Every programmatic scroll also records the offset here, so a frame swap
     // (which remounts the native ScrollView) can mount the new one exactly
     // where the old one was without waiting for an onScroll event.
+    // The last scroll that was asked for (where from, where to, when, and whether it glides), so a glide that the screen
+    // being off swallowed can be played again when the app wakes.
+    const lyricsLastScrollRef = useRef(null);
     const scrollLyrics = (y, animated) => {
         const target = Math.max(0, y);
+        lyricsLastScrollRef.current = { from: lyricsOffsetRef.current, to: target, at: Date.now(), animated: !!animated };
         lyricsOffsetRef.current = target;
         lyricsScrollRef.current?.scrollTo({ y: target, animated: !!animated });
     };
@@ -1927,13 +1953,23 @@ export default function PlayerScreen() {
             if (st !== 'active') return;
             const missed = forgetBackgroundMisses();
             if (missed.has(nowIdRef.current)) setLyricsRetryTick(t => t + 1);
+            // The live line and the polls were not running while away: wait for the first fresh reading, and treat the
+            // first move of the lit line as a jump (a far one snaps, a near one still glides, see the scroll effect).
+            lyricWakeWaitRef.current = Date.now() + 400;
+            lyricsJustJumpedRef.current = true;
             // A cross-fade that was started as the screen went off never ran: the old lines held as a picture would still be up.
             if (lyricsGhostRef.current && !lyricsPendingRef.current) clearGhost();
             if (showingLyricsRef.current && lyricsPlacedRef.current) {
                 lyricsFade.setValue(1);
                 lyricsShown.setValue(1);
-                lyricsJustJumpedRef.current = true;
-                setLyricsLayoutVersion(v => v + 1);
+                // A line change that glided just as the screen went off or came on never ran (no frames were drawn), and the
+                // list then cut straight to the new spot. If the last glide was that recent, put the list back where it
+                // started and play it again, so waking onto a line change shows it moving instead of snapping.
+                const last = lyricsLastScrollRef.current;
+                if (last && last.animated && Date.now() - last.at < 1500 && Math.abs(last.to - last.from) <= LYR_LH * 3 && Math.abs(last.to - last.from) > 1) {
+                    lyricsScrollRef.current?.scrollTo({ y: last.from, animated: false });
+                    requestAnimationFrame(() => lyricsScrollRef.current?.scrollTo({ y: last.to, animated: true }));
+                }
             }
         });
         return () => sub.remove();
@@ -2082,7 +2118,12 @@ export default function PlayerScreen() {
         // instead means the used/empty space splits evenly top and bottom —
         // matching how the cover fills that box symmetrically, which is the
         // actual ask ("symmetrical around the song cover").
-        scrollLyrics(Math.max(0, y + LYR_HALF - (COVER) * 0.5), !skipAnimation);
+        const lineY = Math.max(0, y + LYR_HALF - (COVER) * 0.5);
+        // A "jump" (opening, a re-measure after a rotation or a wake, a seek) snaps because the right line could be anywhere.
+        // But when the lyrics are already on screen and the target is only a line or two from where the list sits, snapping
+        // is a visible cut (a line change that landed right after opening snapped instead of gliding), so that one glides.
+        const closeEnough = lyricsPlacedRef.current && wasShowingLyricsRef.current && Math.abs(lineY - lyricsOffsetRef.current) <= LYR_LH * 3;
+        scrollLyrics(lineY, !skipAnimation || closeEnough);
         wasShowingLyricsRef.current = true;
         lyricsJustJumpedRef.current = false;
         markLyricsPlaced();
@@ -2464,6 +2505,30 @@ export default function PlayerScreen() {
     };
 
     // The top edge is TOP_PAD, the same as the other screens' bars. It used the phone's status bar height + 6, which sat a few points lower on some phones.
+    // The lyric rows. They only change with the lines, the lit line, the colours or the gap setting, but this screen
+    // re-renders about twice a second (the progress reading) and every render rebuilt ~100 Text elements with fresh
+    // style arrays for the list to compare. Built once per change instead.
+    const lyricRows = useMemo(() => (lyricsData || []).map((line, i) => {
+                                        if (!line.text) {
+                                            if (!isGapLine(i)) return null;   // an empty timestamp: nothing is drawn (no "...")
+                                            return <View key={i} onLayout={(e) => { lyricsRowYRef.current.set(i, e.nativeEvent.layout.y); lyricsRowHRef.current.set(i, e.nativeEvent.layout.height); bumpLyricsLayout(); }} style={{ height: LYR_LH, marginVertical: LYR_MARGIN }} />;
+                                        }
+                                        // Plain text, one Text per line, never swapped for another structure, so nothing can
+                                        // shift. The top/bottom fade is the MaskedView around this list, not a change to the text.
+                                        const onRowLayout = (e) => { lyricsRowYRef.current.set(i, e.nativeEvent.layout.y); lyricsRowHRef.current.set(i, e.nativeEvent.layout.height); bumpLyricsLayout(); };
+                                        const textColor = i === activeLine ? lyricActiveColor : lyricIdleColor;
+                                        const shadow = { textShadowColor: base.bg, textShadowOffset: { width: 0, height: 0 }, textShadowRadius: 4 };
+                                        return (
+                                            <Text
+                                                key={i}
+                                                allowFontScaling={false}
+                                                onLayout={onRowLayout}
+                                                style={[s.lyricLine, { fontSize: LYR_FS, lineHeight: LYR_LH }, shadow, { color: textColor }, i === activeLine && s.lyricLineActive]}
+                                            >
+                                                {line.text}
+                                            </Text>
+                                        );
+    }), [lyricsData, activeLine, lyricActiveColor, lyricIdleColor, base.bg, lyricsGapSec, lyricsSetKey, lyricsFrameEpochRef.current]);
     const topBarNode = (
             <View style={[s.topBar, frameRotated ? { height: 40, zIndex: 20, paddingHorizontal: 0, marginBottom: 0 } : null]}>
                 {/* no empty slot when the arrow is off, so the title centers between the left edge and the icons.
@@ -2541,8 +2606,8 @@ export default function PlayerScreen() {
                                     style={[s.art, { width: COVER, height: COVER, backgroundColor: base.surface, shadowColor: theme.accent, borderRadius: squircle(COVER, coverShape) }, ]}
                                     pointerEvents={showingLyrics ? 'none' : 'auto'}
                                 >
-                                    {artwork
-                                        ? <StableArt uri={artwork} style={s.artImg} resizeMode="cover" />
+                                    {coverArtShown
+                                        ? <StableArt uri={coverArtShown} style={s.artImg} resizeMode="cover" />
                                         : null
                                     }
                                     {playerVizCover && !vizHold ? <SongVisualizer color={theme.accent} mode="cover" size={COVER} radius={squircle(COVER, coverShape)} /> : null}
@@ -2661,27 +2726,7 @@ export default function PlayerScreen() {
                                         and a RNGH-composed ScrollView generally yields
                                         to a surrounding pan gesture at its own scroll
                                         bounds anyway. */}
-                                    <React.Fragment key={`${lyricsSetKey}-${lyricsFrameEpochRef.current}`}>{(lyricsData || []).map((line, i) => {
-                                        if (!line.text) {
-                                            if (!isGapLine(i)) return null;   // an empty timestamp: nothing is drawn (no "...")
-                                            return <View key={i} onLayout={(e) => { lyricsRowYRef.current.set(i, e.nativeEvent.layout.y); lyricsRowHRef.current.set(i, e.nativeEvent.layout.height); bumpLyricsLayout(); }} style={{ height: LYR_LH, marginVertical: LYR_MARGIN }} />;
-                                        }
-                                        // Plain text, one Text per line, never swapped for another structure, so nothing can
-                                        // shift. The top/bottom fade is the MaskedView around this list, not a change to the text.
-                                        const onRowLayout = (e) => { lyricsRowYRef.current.set(i, e.nativeEvent.layout.y); lyricsRowHRef.current.set(i, e.nativeEvent.layout.height); bumpLyricsLayout(); };
-                                        const textColor = i === activeLine ? lyricActiveColor : lyricIdleColor;
-                                        const shadow = { textShadowColor: base.bg, textShadowOffset: { width: 0, height: 0 }, textShadowRadius: 4 };
-                                        return (
-                                            <Text
-                                                key={i}
-                                                allowFontScaling={false}
-                                                onLayout={onRowLayout}
-                                                style={[s.lyricLine, { fontSize: LYR_FS, lineHeight: LYR_LH }, shadow, { color: textColor }, i === activeLine && s.lyricLineActive]}
-                                            >
-                                                {line.text}
-                                            </Text>
-                                        );
-                                    })}</React.Fragment>
+                                    <React.Fragment key={`${lyricsSetKey}-${lyricsFrameEpochRef.current}`}>{lyricRows}</React.Fragment>
                                 </Animated.ScrollView>
                                 {lyricsGhost ? (
                                     <Animated.View pointerEvents="none" style={{ position: 'absolute', left: 0, right: 0, top: 0, bottom: 0, overflow: 'hidden', opacity: lyricsGhostOp }}>

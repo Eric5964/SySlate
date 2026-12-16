@@ -35,6 +35,7 @@ startDebugLogCapture();
 const NAV_THEME = { ...DarkTheme, colors: { ...DarkTheme.colors, background: 'transparent', card: 'transparent' } };
 
 import { PlaybackProvider } from './context/PlaybackContext';
+import SiriBridge from './components/SiriBridge';
 import { ThemeProvider, useTheme } from './context/ThemeContext';
 import { PreferencesProvider, usePreferences } from './context/PreferencesContext';
 import { LibraryContext } from './context/LibraryContext';
@@ -669,6 +670,7 @@ function AppInner() {
             <PersistentBackgroundImage />
             <LibraryContext.Provider value={libraryContextValue}>
                 <PlaybackProvider engineReady={playerReady} onRestored={handleRestored}>
+                    <SiriBridge />
                     <NavigationContainer theme={NAV_THEME}>
                         {/* transparent, not base.bg — a stack screen's card
                             is an opaque layer by default, which would sit

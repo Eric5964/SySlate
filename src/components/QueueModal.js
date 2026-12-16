@@ -1169,8 +1169,11 @@ export default function QueueModal({ visible, onClose }) {
         // An empty last cell. When a row is added above while the list is scrolled, the list does not move its render
         // window along (the first item, Now Playing, never changes, so it sees no shift), so the cell at the END of the
         // window falls out for a moment and is rebuilt: the last real row lost its cover for a frame or two. With this
-        // spacer at the end, the cell that falls out and is rebuilt is the spacer, which nobody can see.
-        if (items.length) items.push({ type: 'tail', key: 'tail' });
+        // spacers at the end, the cells that fall out and are rebuilt are the spacers, which nobody can see. There are five
+        // because the window can lag by more than one item: the first Priority row also brings its label and the line
+        // under it (three items), and with a single spacer that first add still rebuilt the bottom row (its swipe
+        // spring and glow were cut short, so only the first swipe felt snappy).
+        if (items.length) for (let t = 0; t < 5; t++) items.push({ type: 'tail', key: 'tail' + t });
         return items;
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [rows, currentTrack, newKeys, removingKeys]);

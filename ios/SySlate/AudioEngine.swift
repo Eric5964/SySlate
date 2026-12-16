@@ -413,6 +413,7 @@ class AudioEngine: RCTEventEmitter {
             "EndFadeStarted",
             "ImportProgress",
             "VizLevels",
+            "SiriCommand",
             "RemotePlay",
             "RemotePause",
             "RemoteStop",
@@ -516,6 +517,7 @@ class AudioEngine: RCTEventEmitter {
 
     override init() {
         super.init()
+        AudioEngine.siriInstance = self
         beginDeviceOrientationTrackingIfNeeded()
         // The old per-device "no autoplay on connect" list is gone. Clear it
         // once so nothing stale is left in UserDefaults.
@@ -7072,5 +7074,70 @@ private final class FolderPickDelegate: NSObject, UIDocumentPickerDelegate {
     func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
         let cb = onPick; onPick = nil
         cb?(nil)
+    }
+}
+
+// MARK: - Siri & Shortcuts (App Intents, see SiriIntents.swift)
+
+extension AudioEngine {
+    /// The running engine, for the intents. Weak: it is never kept alive by this.
+    static weak var siriInstance: AudioEngine?
+
+    /// Receives the on/off choices from Settings > Siri & Shortcuts as JSON and keeps them where an intent can read
+    /// them even when the app's JavaScript is not running. Only switches, nothing about the library or playback.
+    @objc(setSiriSettings:)
+    func setSiriSettings(_ json: String) {
+        UserDefaults.standard.set(json, forKey: SiriSettings.defaultsKey)
+    }
+
+    /// Runs one playback command from an intent through the same paths the lock screen buttons use (the JS side then
+    /// does the ramps and the queue handling, exactly as for the lock screen).
+    static func runSiriCommand(_ command: String) {
+        guard let engine = siriInstance else { return }
+        engine.handleSiriCommand(command)
+    }
+
+    // MARK: Library commands (play a song or playlist by name, queue, shuffle)
+
+    /// Receives the song and playlist names from the app (a compact JSON index, see utils/siri.js and SiriBridge.js) and
+    /// keeps them in a file inside the app's own storage, so an intent can match what was said even when the app's
+    /// JavaScript is not running. An empty string deletes it. Called only while Play by Name is on.
+    @objc(setSiriLibrary:)
+    func setSiriLibrary(_ json: String) {
+        SiriLibraryStore.save(json)
+        if #available(iOS 16.0, *) { SySlateShortcuts.updateAppShortcutParameters() }
+    }
+
+    /// Hands a resolved library command (ids, never spoken text) to the JavaScript side. It is stored first, so it is not
+    /// lost if the JavaScript is not up yet; the event only tells a running app to pick it up now.
+    static func runSiriAction(_ json: String) {
+        guard let engine = siriInstance else { return }
+        engine.deliverSiriAction(json)
+    }
+
+    private func deliverSiriAction(_ json: String) {
+        let wrapped = "{\"at\":\(Int(Date().timeIntervalSince1970)),\"cmd\":\(json)}"
+        UserDefaults.standard.set(wrapped, forKey: "siriPendingJSON")
+        debugLog("[SIRI] library command received")
+        sendEvent(withName: "SiriCommand", body: nil)
+    }
+
+    /// The JavaScript side asks for the waiting command (and clears it) when it starts, when it is poked, and on waking.
+    @objc(takeSiriPending:rejecter:)
+    func takeSiriPending(_ resolve: RCTPromiseResolveBlock, rejecter reject: RCTPromiseRejectBlock) {
+        let value = UserDefaults.standard.string(forKey: "siriPendingJSON")
+        UserDefaults.standard.removeObject(forKey: "siriPendingJSON")
+        resolve(value)
+    }
+
+    private func handleSiriCommand(_ command: String) {
+        debugLog("[SIRI] \(command) command received")
+        switch command {
+        case "play": handleRemotePlayPause(wantsPlay: true)
+        case "pause": handleRemotePlayPause(wantsPlay: false)
+        case "next": sendEvent(withName: "RemoteNext", body: nil)
+        case "previous": sendEvent(withName: "RemotePrevious", body: nil)
+        default: break
+        }
     }
 }
