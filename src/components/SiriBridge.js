@@ -4,6 +4,7 @@ import AudioEngine, { Event } from '../native/AudioEngine';
 import { usePlayback } from '../context/PlaybackContext';
 import { useLibrary } from '../context/LibraryContext';
 import { usePreferences } from '../context/PreferencesContext';
+import { SIRI_DEFAULTS } from '../utils/storage';
 import { ALL_SONGS_KEY, getSortedOrder } from '../utils/sortedOrder';
 import { playCountKey } from '../utils/storage';
 import { splitArtists } from '../utils/artists';
@@ -20,7 +21,7 @@ import { splitArtists } from '../utils/artists';
 
 const MAX_AGE_SEC = 90;
 
-export default function SiriBridge() {
+export default function SiriBridge({ ready }) {
     const { siri, artistSeparator } = usePreferences();
     const { playlists, allSongs } = useLibrary();
     const playback = usePlayback();
@@ -39,15 +40,18 @@ export default function SiriBridge() {
     }, [allSongs]);
 
     const latest = useRef({});
-    latest.current = { songs, playlists, playback, artistSeparator };
+    latest.current = { songs, playlists, playback, artistSeparator, ready };
 
     // 1. The index.
     const lastSent = useRef(null);
     useEffect(() => {
+        // Before the saved settings have loaded, "off" is only the default: deleting here wiped the index at every launch.
+        if (siri === SIRI_DEFAULTS) return undefined;
         if (!siri.enabled) {
             if (lastSent.current !== '') { lastSent.current = ''; AudioEngine.setSiriLibrary(''); }
             return undefined;
         }
+        if (!songs.length) return undefined;   // still loading: never replace the index with an empty one
         const t = setTimeout(() => {
             const artists = new Map();
             for (const s of songs) {
@@ -62,7 +66,7 @@ export default function SiriBridge() {
             if (json !== lastSent.current) { lastSent.current = json; AudioEngine.setSiriLibrary(json); }
         }, 2000);
         return () => clearTimeout(t);
-    }, [siri.enabled, songs, playlists, artistSeparator]);
+    }, [siri, songs, playlists, artistSeparator]);
 
     // 2. The commands.
     const busy = useRef(false);
@@ -153,6 +157,14 @@ export default function SiriBridge() {
             return false;
         };
 
+        // The engine must be set up and the last session restored first, or "play" and "shuffle" are run on an empty
+        // player and lost. Capped so a failed restore cannot hold commands for ever.
+        const appReady = async () => {
+            if (latest.current.ready) return;
+            while (!latest.current.ready && Date.now() - startedAt.current < 8000) await new Promise(r => setTimeout(r, 200));
+            await new Promise(r => setTimeout(r, 300));
+        };
+
         const take = async () => {
             if (busy.current) { retry.current = true; return; }
             busy.current = true;
@@ -165,6 +177,7 @@ export default function SiriBridge() {
                     const { id, at, cmd } = entry || {};
                     if (!id || !cmd) break;
                     if (Date.now() / 1000 - at > MAX_AGE_SEC) { await AudioEngine.ackSiriPending(id); continue; }
+                    await appReady();
                     const transport = cmd.action === 'play' || cmd.action === 'pause' || cmd.action === 'next' || cmd.action === 'previous';
                     // A library command that is not ready (or still loading) stays queued; the library effect below and the
                     // next poke will pick it up. Nothing is dropped just because the library is slow or empty.

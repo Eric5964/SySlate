@@ -6,7 +6,7 @@ import { getProgressSeed } from '../utils/progressSeed';
 import StableArt from '../components/StableArt';
 import MaskedView from '@react-native-masked-view/masked-view';
 import { LinearGradient } from 'expo-linear-gradient';
-import AudioEngine, { useProgress, usePlaybackState, matchProgress, peekLastProgress, peekDisplayFlip, State } from '../native/AudioEngine';
+import AudioEngine, { useProgress, usePlaybackState, matchProgress, peekLastProgress, peekDisplayFlip, noteSongShown, State } from '../native/AudioEngine';
 import { useNavigation, useRoute } from '@react-navigation/native';
 import { TransitionPresets } from '@react-navigation/stack';
 import { liteMotion } from '../utils/liteMotion';
@@ -193,15 +193,23 @@ export default function PlayerScreen() {
 
     // The length of the song as remembered from an earlier reading, shown while the player has not reported one yet
     // (right after a tap the time used to read 0:00 / 0:00 for about a second).
-    const [knownDur, setKnownDur] = useState(0);
+    // Kept with the song it belongs to: right after a change the old song's length was still here, for the new song.
+    const [knownDurFor, setKnownDurFor] = useState({ id: null, d: 0 });
+    const knownDur = knownDurFor.id === currentTrack?.id ? knownDurFor.d : 0;
     useEffect(() => {
         let c = false;
-        setKnownDur(0);
         if (!currentTrack) return undefined;
-        AsyncStorage.getItem('pdur:' + playCountKey(currentTrack).slice(4)).then(v => { if (!c) setKnownDur(parseFloat(v) || 0); }).catch(() => { });
+        const id = currentTrack.id;
+        AsyncStorage.getItem('pdur:' + playCountKey(currentTrack).slice(4)).then(v => { if (!c) setKnownDurFor({ id, d: parseFloat(v) || 0 }); }).catch(() => { });
         return () => { c = true; };
     }, [currentTrack?.id]);
     const rawProgress = useProgress(500);
+    // Before matching: tell the matcher this song has only just been put on screen (during render on purpose).
+    const shownSongRef = useRef(currentTrack?._qid ?? currentTrack?.id);
+    if (shownSongRef.current !== (currentTrack?._qid ?? currentTrack?.id)) {
+        shownSongRef.current = currentTrack?._qid ?? currentTrack?.id;
+        noteSongShown(currentTrack?.id, currentTrack?._qid);
+    }
     // Only readings that belong to the song being shown count (a late reading
     // from before a skip used to drag the bar to the old song's spot).
     const progress = useMemo(
@@ -273,7 +281,7 @@ export default function PlayerScreen() {
     // Player tends to stay mounted for the whole session, this is likely
     // why play count looked "off" here even after confirming the actual
     // preference was on.
-    const { playerVizCover, playerVizBehind, showPlayCount, artistSeparator, lyricsResyncSec, lyricsOffsetSec, lyricsGapSec, lyricsArrows, coverShape, showPlayerCover, coverShadow, lyricsScrollLocked, artistDisplayJoin, lyricsMode, djDisc, djDiscType, djDiscAssist, discSpinOn, djDiscTouch, autoShowLyrics, autoShowDisc, discRpmValue, playerOutline, playerBtns, crossfadeEnabled, crossfadeDuration, crossfadeDurationEndOfTrack, playerRotation, statusBar } = usePreferences();
+    const { playerVizCover, playerVizBehind, showPlayCount, artistSeparator, lyricsResyncSec, lyricsOffsetSec, lyricsGapSec, lyricsArrows, coverShape, showPlayerCover, coverShadow, lyricsScrollLocked, lyricsOverCover, artistDisplayJoin, lyricsMode, djDisc, djDiscType, djDiscAssist, discSpinOn, djDiscTouch, autoShowLyrics, autoShowDisc, discRpmValue, playerOutline, playerBtns, crossfadeEnabled, crossfadeDuration, crossfadeDurationEndOfTrack, playerRotation, statusBar } = usePreferences();
 
     // The app never rotates. When the phone is physically sideways and the
     // Player's rotation setting is Auto, the Player draws its content rotated
@@ -1202,7 +1210,7 @@ export default function PlayerScreen() {
     // lyrics were placed on the old song's position (near the end), then slid back to the top.
     const lyricsProgressMatched = useMemo(
         () => matchProgress(lyricsProgress, currentTrack?._qid, currentTrack?.duration || knownDur, currentTrack?.id),
-        [lyricsProgress, currentTrack?._qid, currentTrack?.duration, currentTrack?.id]
+        [lyricsProgress, currentTrack?._qid, currentTrack?.duration, currentTrack?.id, knownDur]
     );
     // The lyrics follow the same reading as the progress bar, playing or paused (it is refreshed every second even
     // while paused). They used a separate one-shot reading while paused, which could be old: pausing near the end of a
@@ -1603,9 +1611,13 @@ export default function PlayerScreen() {
     // once the lyrics are off, and is brought up to date quietly (cover already invisible) shortly after the fade.
     // A song whose lyrics are not known yet is held for a moment too, so a lookup that lands a few frames after the
     // change does not show its cover first.
+    // "Lyrics Over Cover" (sideways only): the cover stays behind the lyrics, dimmed like under the visualizer.
+    const overCover = !!(lyricsOverCover && frameRotated && showPlayerCover);
+    const overCoverRef = useRef(overCover);
+    overCoverRef.current = overCover;
     const [coverArt, setCoverArt] = useState(artwork);
     const lyricsUnknown = autoShowLyrics && lyricsMode !== 'off' && !!nowId && peekLyrics(nowId) === undefined;
-    const holdCoverArt = lyricsLayerOn || lyricsUnknown;
+    const holdCoverArt = !overCover && (lyricsLayerOn || lyricsUnknown);
     useEffect(() => {
         if (!holdCoverArt) { setCoverArt(artwork); return undefined; }
         const t = setTimeout(() => setCoverArt(artwork), lyricsLayerOn ? 500 : 250);
@@ -1623,7 +1635,14 @@ export default function PlayerScreen() {
     // For comparing a LiveContainer run with a plain install: the size the cover is drawn at.
     useEffect(() => { console.log(`[ENV] player cover ${COVER}px, shape ${coverShape}, rotated ${frameRotated}`); }, [COVER, coverShape, frameRotated]);
     const lyricsFade = useRef(new Animated.Value(lyricsLayerOn ? 1 : 0)).current; // lyrics layer
-    const coverFade = useRef(new Animated.Value(lyricsLayerOn || showingDisc ? 0 : 1)).current; // cover layer
+    const coverFade = useRef(new Animated.Value(showingDisc || (lyricsLayerOn && !overCover) ? 0 : 1)).current; // cover layer
+    const coverDim = useRef(new Animated.Value(overCover && lyricsLayerOn && !showingDisc ? 1 : 0)).current;
+    // Which view has finished settling. Once lyrics are up (and not meant to be over the cover), the cover layer is also
+    // hidden outright, so no stuck or skipped fade can leave it showing behind them.
+    const viewKey = `${lyricsLayerOn}|${showingDisc}|${overCover}`;
+    const [viewSettled, setViewSettled] = useState(null);
+    const prevOverRef = useRef(overCover);
+    const coverMustHide = viewSettled === viewKey && lyricsLayerOn && !showingDisc && !overCover;
     // The lyrics layer itself fades with lyricsFade; the list inside it fades in separately with lyricsShown (so the
     // picture of the previous song's lines, which is NOT inside the list, can stay while the new set is placed). The
     // arrows sit next to the list and fade with both.
@@ -1638,11 +1657,24 @@ export default function PlayerScreen() {
     const viewAnimRef = useRef(null);
     const viewSettleTimer = useRef(null);
     useEffect(() => {
-        if (!viewMounted.current) { viewMounted.current = true; return; }
+        setViewSettled(null);
+        if (!viewMounted.current) {
+            viewMounted.current = true;
+            viewSettleTimer.current = setTimeout(() => { viewSettleTimer.current = null; setViewSettled(viewKey); }, 900);
+            return;
+        }
         const go = (v, on) => on
             ? Animated.sequence([Animated.delay(60), Animated.timing(v, { toValue: 1, duration: 230, easing: Easing.out(Easing.cubic), useNativeDriver: true })])
             : Animated.timing(v, { toValue: 0, duration: 190, easing: Easing.in(Easing.quad), useNativeDriver: true });
-        const coverOn = !lyricsLayerOn && !showingDisc;
+        const coverOn = !showingDisc && (!lyricsLayerOn || overCover);
+        const dimOn = overCover && lyricsLayerOn && !showingDisc;
+        // A change of mode (a rotation, under its veil) is applied at once: fading it left the cover showing
+        // behind the lyrics for a moment in portrait.
+        if (prevOverRef.current !== overCover) {
+            prevOverRef.current = overCover;
+            coverFade.setValue(coverOn ? 1 : 0);
+            coverDim.setValue(dimOn ? 1 : 0);
+        }
         // A view change from a track change uses the song-change transition; a toggle pressed by hand right
         // after a skip must not borrow it just because it happened inside the time window.
         const manualSinceTrackChange = manualViewChangeAtRef.current >= trackChangedAtRef.current;
@@ -1673,7 +1705,8 @@ export default function PlayerScreen() {
         const lyricsIn = together ? quick(lyricsFade, lyricsLayerOn ? 1 : 0) : go(lyricsFade, lyricsLayerOn);
         const coverAnim = together ? quick(coverFade, coverOn ? 1 : 0) : go(coverFade, coverOn);
         const discAnim = together ? quick(discFade, showingDisc ? 1 : 0) : go(discFade, showingDisc);
-        const anim = Animated.parallel([coverAnim, lyricsIn, discAnim], { stopTogether: false });
+        const dimAnim = together ? quick(coverDim, dimOn ? 1 : 0) : go(coverDim, dimOn);
+        const anim = Animated.parallel([coverAnim, lyricsIn, discAnim, dimAnim], { stopTogether: false });
         viewAnimRef.current = anim;
         anim.start(({ finished }) => {
             if (viewAnimRef.current === anim) viewAnimRef.current = null;
@@ -1686,13 +1719,16 @@ export default function PlayerScreen() {
         if (viewSettleTimer.current) clearTimeout(viewSettleTimer.current);
         viewSettleTimer.current = setTimeout(() => {
             viewSettleTimer.current = null;
+            if (!coverOn && coverFade.__getValue() > 0.01) console.log(`[VIEW] cover was still ${coverFade.__getValue().toFixed(2)} visible under the lyrics, rotated=${frameRotatedRef.current}`);
             coverFade.setValue(coverOn ? 1 : 0);
+            coverDim.setValue(dimOn ? 1 : 0);
+            setViewSettled(viewKey);
             lyricsFade.setValue(lyricsLayerOn ? 1 : 0);
             discFade.setValue(showingDisc ? 1 : 0);
             if (!showingDisc) setDiscActive(false);
         }, 900);
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [lyricsLayerOn, showingDisc]);
+    }, [lyricsLayerOn, showingDisc, overCover]);
     useEffect(() => () => { if (viewSettleTimer.current) clearTimeout(viewSettleTimer.current); }, []);
 
     const lyricsScrollRef = useRef(null);
@@ -1716,9 +1752,22 @@ export default function PlayerScreen() {
     const lyricsLastScrollRef = useRef(null);
     const scrollLyrics = (y, animated) => {
         const target = Math.max(0, y);
-        lyricsLastScrollRef.current = { from: lyricsOffsetRef.current, to: target, at: Date.now(), animated: !!animated };
+        lyricsLastScrollRef.current = { from: lyricsOffsetRef.current, to: target, at: Date.now(), animated: !!animated, state: AppState.currentState };
         lyricsOffsetRef.current = target;
         lyricsScrollRef.current?.scrollTo({ y: target, animated: !!animated });
+    };
+    const lyricsBgAtRef = useRef(0);         // when the app last went to the background
+    const lyricsWakeGlideRef = useRef(0);    // until then, a move of lines already on screen glides, however far
+    const lyricsSwapSnapRef = useRef(false); // set by a portrait/landscape swap: the next placing must not glide
+    // One rule for how a line is moved to. "jump" = opening, a seek, a new song, a wake.
+    const lyricsGlide = (target, skipAnimation) => {
+        if (lyricsSwapSnapRef.current) return false;
+        if (!skipAnimation) return true;
+        const move = Math.abs(target - lyricsOffsetRef.current);
+        const onScreen = lyricsPlacedRef.current;
+        if (onScreen && (move <= LYR_LH * 3 || Date.now() < lyricsWakeGlideRef.current)) return true;
+        if (onScreen && move > 1) console.log(`[LYRICS] snapped while on screen: ${Math.round(move)} pt, app=${AppState.currentState}`);
+        return false;
     };
     const lyricsRowYRef = useRef(new Map());
     const lyricsRowHRef = useRef(new Map());   // each row's height (a long line wraps to 2 or 3 lines)
@@ -1857,7 +1906,7 @@ export default function PlayerScreen() {
     const lyricsFrameFirstRunRef = useRef(true);
     useLayoutEffect(() => {
         if (lyricsFrameFirstRunRef.current) lyricsFrameFirstRunRef.current = false;
-        else lyricsFrameEpochRef.current += 1;
+        else { lyricsFrameEpochRef.current += 1; lyricsSwapSnapRef.current = true; }
         lyricsRowYRef.current.clear();
         lyricsRowHRef.current.clear();
         // The list is rebuilt, so a drag in progress is over: back to following the song (see onScrollBeginDrag).
@@ -1973,7 +2022,14 @@ export default function PlayerScreen() {
     lyricsPendingRef.current = lyricsPending;
     useEffect(() => {
         const sub = AppState.addEventListener('change', (st) => {
+            if (st === 'background') { lyricsBgAtRef.current = Date.now(); return; }
+            if (st === 'inactive' && Date.now() - lyricsBgAtRef.current < 600000) lyricsWakeGlideRef.current = Date.now() + 1500;
             if (st !== 'active') return;
+            lyricsWakeGlideRef.current = Date.now() + 1500;
+            if (showingLyricsRef.current) {
+                coverFade.setValue(overCoverRef.current ? 1 : 0);
+                coverDim.setValue(overCoverRef.current ? 1 : 0);
+            }
             const missed = forgetBackgroundMisses();
             if (missed.has(nowIdRef.current)) setLyricsRetryTick(t => t + 1);
             // The live line and the polls were not running while away: wait for the first fresh reading, and treat the
@@ -1989,7 +2045,10 @@ export default function PlayerScreen() {
                 // list then cut straight to the new spot. If the last glide was that recent, put the list back where it
                 // started and play it again, so waking onto a line change shows it moving instead of snapping.
                 const last = lyricsLastScrollRef.current;
-                if (last && last.animated && Date.now() - last.at < 1500 && Math.abs(last.to - last.from) <= LYR_LH * 3 && Math.abs(last.to - last.from) > 1) {
+                // Only a glide that could not be seen is played again. One made while the screen was on (the unlock or
+                // app-switch transition) used to be replayed too: the lines jumped back and then moved up a second time.
+                const unseen = !!last && (last.state === 'background' || (lyricsBgAtRef.current >= last.at && lyricsBgAtRef.current - last.at < 600));
+                if (unseen && last.animated && Date.now() - last.at < 1500 && Math.abs(last.to - last.from) <= LYR_LH * 3 && Math.abs(last.to - last.from) > 1) {
                     lyricsScrollRef.current?.scrollTo({ y: last.from, animated: false });
                     requestAnimationFrame(() => lyricsScrollRef.current?.scrollTo({ y: last.to, animated: true }));
                 }
@@ -2068,7 +2127,9 @@ export default function PlayerScreen() {
             else if (hasPrev) target = yPrev + LYR_HALF;
             else if (hasNext) target = yNext + LYR_HALF;
             else return;
-            scrollLyrics(Math.max(0, target - (COVER) * 0.5), !skipAnimation);
+            const gapY = Math.max(0, target - (COVER) * 0.5);
+            scrollLyrics(gapY, lyricsGlide(gapY, skipAnimation));
+            lyricsSwapSnapRef.current = false;
             if (effectiveLyricsProgress.duration > 0) {
                 wasShowingLyricsRef.current = true;
                 lyricsJustJumpedRef.current = false;
@@ -2108,7 +2169,8 @@ export default function PlayerScreen() {
             const firstY = lyricsRowYRef.current.get(firstIdx);
             if (firstY === undefined && lyricsData?.length) return;
             const preRollY = firstY === undefined ? 0 : Math.max(0, firstY + LYR_HALF - (COVER) * 0.5);
-            scrollLyrics(preRollY, !skipAnimation);
+            scrollLyrics(preRollY, lyricsGlide(preRollY, skipAnimation));
+            lyricsSwapSnapRef.current = false;
             if (isRealPosition) {
                 wasShowingLyricsRef.current = true;
                 lyricsJustJumpedRef.current = false;
@@ -2142,11 +2204,9 @@ export default function PlayerScreen() {
         // matching how the cover fills that box symmetrically, which is the
         // actual ask ("symmetrical around the song cover").
         const lineY = Math.max(0, y + LYR_HALF - (COVER) * 0.5);
-        // A "jump" (opening, a re-measure after a rotation or a wake, a seek) snaps because the right line could be anywhere.
-        // But when the lyrics are already on screen and the target is only a line or two from where the list sits, snapping
-        // is a visible cut (a line change that landed right after opening snapped instead of gliding), so that one glides.
-        const closeEnough = lyricsPlacedRef.current && wasShowingLyricsRef.current && Math.abs(lineY - lyricsOffsetRef.current) <= LYR_LH * 3;
-        scrollLyrics(lineY, !skipAnimation || closeEnough);
+        // A jump snaps because the right line could be anywhere; see lyricsGlide for when it glides anyway.
+        scrollLyrics(lineY, lyricsGlide(lineY, skipAnimation));
+        lyricsSwapSnapRef.current = false;
         wasShowingLyricsRef.current = true;
         lyricsJustJumpedRef.current = false;
         markLyricsPlaced();
@@ -2590,6 +2650,7 @@ export default function PlayerScreen() {
                 <View style={[s.artWrap, frameRotated ? { position: 'absolute', left: fInset.left, top: landscapeCoverTop, width: COVER, height: COVER } : { paddingTop: 20 }]} onLayout={(e) => { vizLay.current.artBottom = e.nativeEvent.layout.y + e.nativeEvent.layout.height; recomputeVizTop(); }}>
                     <View style={{ width: COVER, height: COVER }}>
                         {/* Cover layer. Its opacity is coverFade alone: the lyrics layer below shares this wrapper, so nothing here may hide the wrapper. */}
+                        <View style={[StyleSheet.absoluteFill, coverMustHide && { opacity: 0 }]} pointerEvents="box-none">
                         <Animated.View style={[StyleSheet.absoluteFill, { opacity: coverFade }]} pointerEvents={showingDisc || lyricsLayerOn ? 'none' : 'auto'}>
                         <View style={{ flex: 1 }}>
                         {showPlayerCover && (
@@ -2634,11 +2695,13 @@ export default function PlayerScreen() {
                                         : null
                                     }
                                     {playerVizCover && !vizHold ? <SongVisualizer color={theme.accent} mode="cover" size={COVER} radius={squircle(COVER, coverShape)} /> : null}
+                                    <Animated.View pointerEvents="none" style={[StyleSheet.absoluteFill, { backgroundColor: 'rgba(0,0,0,0.5)', opacity: coverDim }]} />
                                 </Animated.View>
                             </Animated.View>
                         )}
                         </View>
                         </Animated.View>
+                        </View>
                         <Animated.View ref={discAreaRef} onLayout={measureDiscArea} style={[StyleSheet.absoluteFill, { opacity: discFade }]} pointerEvents={showingDisc ? 'auto' : 'none'}>
                             {djDisc && (
                                 <DJDisc

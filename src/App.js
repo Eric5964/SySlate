@@ -652,7 +652,19 @@ function AppInner() {
     // that too (with a cap, so a failed restore can never hold it), then gives the
     // screens a short moment to paint and decode their covers before it fades.
     const [sessionRestored, setSessionRestored] = useState(false);
-    const handleRestored = useCallback(() => setSessionRestored(true), []);
+    const [restoreDone, setRestoreDone] = useState(false);   // the real signal, without the loading screen's time cap
+    const handleRestored = useCallback(() => { setSessionRestored(true); setRestoreDone(true); }, []);
+    // Freeze detector for the debug log: says when the app's JavaScript was blocked while on screen.
+    useEffect(() => {
+        let last = Date.now();
+        const id = setInterval(() => {
+            const now = Date.now();
+            if (AppState.currentState === 'active' && now - last > 600) console.log(`[PERF] app froze for about ${now - last - 200} ms`);
+            last = now;
+        }, 200);
+        const sub = AppState.addEventListener('change', () => { last = Date.now(); });
+        return () => { clearInterval(id); sub.remove(); };
+    }, []);
     useEffect(() => { const t = setTimeout(() => setSessionRestored(true), 2500); return () => clearTimeout(t); }, []);
     useEffect(() => {
         if (!playerReady || !themeReady || !sessionRestored || warm) return;
@@ -680,7 +692,7 @@ function AppInner() {
             <PersistentBackgroundImage />
             <LibraryContext.Provider value={libraryContextValue}>
                 <PlaybackProvider engineReady={playerReady} onRestored={handleRestored}>
-                    <SiriBridge />
+                    <SiriBridge ready={restoreDone} />
                     <NavigationContainer theme={NAV_THEME}>
                         {/* transparent, not base.bg — a stack screen's card
                             is an opaque layer by default, which would sit

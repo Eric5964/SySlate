@@ -367,6 +367,18 @@ export function noteDisplayFlipNow(id) {
     displaySince.set(id, { at: nowMs, startAt: 0 });
 }
 
+// A song that has just come on screen starts its own clock, also when it was shown earlier in this session. Keeping the
+// old time made the crossfade protections below count as long expired, so the outgoing song's position was accepted for
+// the new song after under half a second (the bar jumped near the end). A tap already noted by noteDisplayFlipNow stays.
+export function noteSongShown(id, qid) {
+    if (!id) return;
+    const nowMs = Date.now();
+    foreignByKey.delete(songKey(id, qid));
+    const d = displaySince.get(id);
+    if (d && d.startAt === 0 && nowMs - d.at < 1000) return;
+    displaySince.set(id, { at: nowMs, startAt: null });
+}
+
 // Never return a bare 0:00 for a song whose real position we already know. Extrapolate from the last real reading for
 // at most 3 s (enough to cover a handoff/wake hiccup, never enough to run away if the app was suspended for minutes).
 const heldReading = (prev, p, fallbackDuration, nowMs) => {

@@ -3,7 +3,7 @@ import { View, Text, TouchableOpacity, Pressable, StyleSheet, Animated, Easing, 
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { listArtUri } from '../utils/embeddedArt';
 import StableArt from './StableArt';
-import AudioEngine, { usePlaybackState, State, useProgress, matchProgress, peekLastProgress, peekDisplayFlip } from '../native/AudioEngine';
+import AudioEngine, { usePlaybackState, State, useProgress, matchProgress, peekLastProgress, peekDisplayFlip, noteSongShown } from '../native/AudioEngine';
 import { useNavigation } from '@react-navigation/native';
 import { usePlayback } from '../context/PlaybackContext';
 import { useTheme } from '../context/ThemeContext';
@@ -34,6 +34,14 @@ export default function MiniPlayer({ withTabBar = true }) {
     const playbackState = usePlaybackState();
     const isPlaying = playbackState.state === State.Playing;
     const rawProgress = useProgress(500);
+    // The MiniPlayer is always mounted while the Player screen is not, so this is the one place that sees every song
+    // change and refreshes the shared matcher clock (a song shown earlier in the session came back with a stale time).
+    const slotKey = currentTrack?._qid ?? currentTrack?.id;
+    const shownSongRef = useRef(slotKey);
+    if (shownSongRef.current !== slotKey) {
+        shownSongRef.current = slotKey;
+        noteSongShown(currentTrack?.id, currentTrack?._qid);
+    }
     // Only readings that belong to the song being shown count (a late reading
     // from before a skip used to make the bar jump to the old song's spot).
     const progress = useMemo(
@@ -77,8 +85,6 @@ export default function MiniPlayer({ withTabBar = true }) {
         return { position: progress.position, duration: progress.duration, at: Date.now() };
     })());
     const [, forceTick] = useState(0);
-    // The song's slot (per-play _qid), so a change from one copy of a song to another copy of the same song counts as a change.
-    const slotKey = currentTrack?._qid ?? currentTrack?.id;
     const lastTrackIdRef = useRef(slotKey);
     // Seed the bar before the first paint of a restored song, not one frame
     // later (the effect below runs after paint).

@@ -3551,7 +3551,9 @@ class AudioEngine: RCTEventEmitter {
                 if let pt = self.safePlayerTime(outgoingNode), pt.sampleRate > 0 {
                     outgoingPos = self.segmentStartOffsetSeconds + Double(pt.sampleTime) / pt.sampleRate
                 }
-                let audibleEnd = max(0, self.currentDurationSeconds() - self.currentTrailingCutSeconds)
+                // The outgoing song's own end. (currentDurationSeconds() already names the incoming song here, which made
+                // this log line report nonsense such as "diff -50".)
+                let audibleEnd = self.currentFile.map { max(0, Double($0.length) / self.currentFileSampleRate - self.currentTrailingCutSeconds) } ?? 0
                 outgoingNode.stop()
                 outgoingNode.volume = 0
 
@@ -7093,11 +7095,12 @@ extension AudioEngine {
 
     /// Runs one playback command from an intent. It is queued first (JavaScript carries it out through the same paths
     /// the lock screen buttons use, so cold launches cannot drop it) and the event only pokes a running JS side.
-    static func runSiriCommand(_ command: String) {
-        SiriPendingStore.enqueue(["action": command])
+    static func runSiriCommand(_ command: String) -> String {
+        let id = SiriPendingStore.enqueue(["action": command])
         if let engine = siriInstance {
             DispatchQueue.main.async { engine.sendEvent(withName: "SiriCommand", body: nil) }
         }
+        return id
     }
 
     // MARK: Library commands (play a song or playlist by name, queue, shuffle)
@@ -7113,14 +7116,15 @@ extension AudioEngine {
 
     /// Hands a resolved library command (ids, never spoken text) to the JavaScript side. It is queued first, so it is not
     /// lost if the JavaScript is not up yet; the event only tells a running app to pick it up now.
-    static func runSiriAction(_ json: String) {
+    static func runSiriAction(_ json: String) -> String? {
         guard let data = json.data(using: .utf8),
               let obj = try? JSONSerialization.jsonObject(with: data),
-              let cmd = obj as? [String: Any] else { return }
-        SiriPendingStore.enqueue(cmd)
+              let cmd = obj as? [String: Any] else { return nil }
+        let id = SiriPendingStore.enqueue(cmd)
         if let engine = siriInstance {
             DispatchQueue.main.async { engine.sendEvent(withName: "SiriCommand", body: nil) }
         }
+        return id
     }
 
     /// The JavaScript side asks for the waiting command (and clears it) when it starts, when it is poked, and on waking.

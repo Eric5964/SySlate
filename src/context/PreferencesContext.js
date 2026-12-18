@@ -28,6 +28,7 @@ import {
     getLyricsOffsetSec, setLyricsOffsetSec as persistLyricsOffsetSec,
     getLyricsGapSec, setLyricsGapSec as persistLyricsGapSec,
     getLyricsArrows, setLyricsArrows as persistLyricsArrows,
+    getLyricsOverCover, setLyricsOverCover as persistLyricsOverCover,
     getKeepScreenAwake, setKeepScreenAwake as persistKeepScreenAwake,
     getSiriSettings, setSiriSetting as persistSiriSetting, SIRI_DEFAULTS,
     getStatusBar, setStatusBar as persistStatusBar,
@@ -99,6 +100,7 @@ const Ctx = createContext({
     lyricsOffsetSec: 0, setLyricsOffsetSec: () => { },
     lyricsGapSec: 0, setLyricsGapSec: () => { },
     lyricsArrows: false, setLyricsArrows: () => { },
+    lyricsOverCover: false, setLyricsOverCover: () => { },
     keepScreenAwake: false, setKeepScreenAwake: () => { },
     siri: SIRI_DEFAULTS, setSiri: () => { },
     statusBar: 'show', setStatusBar: () => { },
@@ -179,6 +181,7 @@ export function PreferencesProvider({ children }) {
     const [lyricsOffsetSec, setLyricsOffsetSecState] = useState(0);
     const [lyricsGapSec, setLyricsGapSecState] = useState(0);
     const [lyricsArrows, setLyricsArrowsState] = useState(false);
+    const [lyricsOverCover, setLyricsOverCoverState] = useState(false);
     const [keepScreenAwake, setKeepScreenAwakeState] = useState(false);
     const [siri, setSiriState] = useState(SIRI_DEFAULTS);
     const siriRef = useRef(SIRI_DEFAULTS);
@@ -256,6 +259,7 @@ export function PreferencesProvider({ children }) {
         getLyricsOffsetSec().then(setLyricsOffsetSecState);
         getLyricsGapSec().then(setLyricsGapSecState);
         getLyricsArrows().then(setLyricsArrowsState);
+        getLyricsOverCover().then(setLyricsOverCoverState);
         getKeepScreenAwake().then(setKeepScreenAwakeState);
         // Mirrored to the native side only once the real values are known (not the defaults while loading).
         getSiriSettings().then((v) => { siriRef.current = v; setSiriState(v); syncSiriSettings(v); });
@@ -386,6 +390,7 @@ export function PreferencesProvider({ children }) {
     }, []);
     const setLyricsGapSec = useCallback((v) => { setLyricsGapSecState(v); persistLyricsGapSec(v); }, []);
     const setLyricsArrows = useCallback((v) => { setLyricsArrowsState(v); persistLyricsArrows(v); }, []);
+    const setLyricsOverCover = useCallback((v) => { setLyricsOverCoverState(v); persistLyricsOverCover(v); }, []);
     const setLyricsOffsetSec = useCallback((v) => {
         setLyricsOffsetSecState(v);
         persistLyricsOffsetSec(v);
@@ -517,6 +522,7 @@ export function PreferencesProvider({ children }) {
         lyricsOffsetSec, setLyricsOffsetSec,
         lyricsGapSec, setLyricsGapSec,
         lyricsArrows, setLyricsArrows,
+        lyricsOverCover, setLyricsOverCover,
         keepScreenAwake, setKeepScreenAwake,
         siri, setSiri,
         statusBar, setStatusBar,
@@ -547,7 +553,7 @@ export function PreferencesProvider({ children }) {
         ui, setUiShown,
     }), [
         showPlayCount, showSongCovers, artistSeparator, lyricsMode, lyricsOn, djDisc, autoShow, playerRotation, vizMode, playerVizCover, playerVizBehind, djDiscTouch, discSpinOn, autoShowLyrics, autoShowDisc, miniPlayerShadow, useVolumeTags, djDiscType, djDiscAssist, djDiscRpm, playerOutline, detailOutline, songPillShadow, playerBtns,
-        lyricsResyncSec, lyricsOffsetSec, lyricsGapSec, lyricsArrows, keepScreenAwake, siri, statusBar, coverShape, corners, showPlayerCover, coverShadow,
+        lyricsResyncSec, lyricsOffsetSec, lyricsGapSec, lyricsArrows, lyricsOverCover, keepScreenAwake, siri, statusBar, coverShape, corners, showPlayerCover, coverShadow,
         backgroundImageEnabled, backgroundImageUri,
         crossfadeEnabled, crossfadeDuration, crossfadeDurationEndOfTrack, withinTrackNorm, preAmp, spatialWidth, spatialBalance, monoAudio, betweenTrackNorm, silenceTrim,
         showPlaylistTrackCount, showPlaylistTitles, lyricsScrollLocked, artistDisplayJoin,

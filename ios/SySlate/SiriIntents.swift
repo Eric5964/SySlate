@@ -78,17 +78,35 @@ enum SiriPendingStore {
         }
     }
 
-    static func enqueue(_ cmd: [String: Any]) {
+    static func enqueue(_ cmd: [String: Any]) -> String {
         lock.lock()
         defer { lock.unlock() }
         var entries = loadLocked()
+        let id = UUID().uuidString
         entries.append([
-            "id": UUID().uuidString,
+            "id": id,
             "at": Int(Date().timeIntervalSince1970),
             "cmd": cmd
         ])
         if entries.count > 20 { entries.removeFirst(entries.count - 20) }
         saveLocked(entries)
+        return id
+    }
+
+    private static func contains(_ id: String) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return loadLocked().contains { ($0["id"] as? String) == id }
+    }
+
+    /// Waits (about 9 s) for the app to carry a command out. Returning from an intent at once let iOS suspend the app
+    /// before anything had started.
+    static func waitUntilRun(_ id: String) async -> Bool {
+        for _ in 0..<36 {
+            if !contains(id) { return true }
+            try? await Task.sleep(nanoseconds: 250_000_000)
+        }
+        return false
     }
 
     /// The oldest command, left in the queue until `ack` removes it.
@@ -195,7 +213,8 @@ enum SiriMatch {
         if q.isEmpty || t.isEmpty { return 0 }
         if q == t { return 1.0 }
         if t.contains(q) { return 0.85 + 0.1 * Double(q.count) / Double(t.count) }
-        if q.contains(t) && t.count >= 3 { return 0.8 }
+        // Whole words only: a song called "Day" is not named by saying "yesterday".
+        if t.count >= 3 && (" " + q + " ").contains(" " + t + " ") { return 0.8 }
         let qTokens = q.split(separator: " ").map(String.init)
         let tTokens = t.split(separator: " ").map(String.init)
         let tSet = Set(tTokens)
@@ -277,7 +296,7 @@ enum SiriMatch {
 enum SiriOutcome {
     case done
     case turnedOff       // Siri commands, or this kind of command, are switched off in Settings
-    case notRunning      // the audio engine is not up yet (the app was not running)
+    case notRunning      // the app did not carry it out in time (it stays queued for 90 s)
     case locked          // needs the phone unlocked (Settings > Allow on Lock Screen is off)
     case notFound        // nothing in the library matches what was said
 }
@@ -306,8 +325,8 @@ enum SiriBridge {
     /// not listening yet, and it picks the command up as soon as it is ready.
     static func runPlayback(_ command: String) async -> SiriOutcome {
         if let blocked = await check(.controls) { return blocked }
-        await MainActor.run { AudioEngine.runSiriCommand(command) }
-        return .done
+        let id = await MainActor.run { AudioEngine.runSiriCommand(command) }
+        return await SiriPendingStore.waitUntilRun(id) ? .done : .notRunning
     }
 
     /// An action the JavaScript side carries out (play a playlist, shuffle, queue a song, ...), with ids only.
@@ -317,8 +336,8 @@ enum SiriBridge {
         if let id = id { payload["id"] = id }
         guard let data = try? JSONSerialization.data(withJSONObject: payload),
               let json = String(data: data, encoding: .utf8) else { return .notFound }
-        await MainActor.run { AudioEngine.runSiriAction(json) }
-        return .done
+        guard let pending = await MainActor.run(body: { AudioEngine.runSiriAction(json) }) else { return .notFound }
+        return await SiriPendingStore.waitUntilRun(pending) ? .done : .notRunning
     }
 
     /// Something said by name: find it in the index, then play or queue it. Returns how to say what was matched.
@@ -349,7 +368,7 @@ extension SiriOutcome {
         switch self {
         case .done: return done
         case .turnedOff: return "Siri commands are turned off in SySlate's settings."
-        case .notRunning: return "SySlate isn't running yet. Open it once and try again."
+        case .notRunning: return "Open SySlate to finish that."
         case .locked: return "Unlock your phone first, or allow this on the lock screen in SySlate's settings."
         case .notFound: return "I couldn't find that in SySlate."
         }
