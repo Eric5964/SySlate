@@ -8,14 +8,79 @@ import Darwin
 //
 // Privacy: nothing here listens to anything. Siri does the listening and hands over the words; they are matched against a
 // small song and playlist index kept in the app's own storage (never uploaded), and what goes on to the player is only an
-// action and an id. Nothing spoken is stored or logged. Playlist names are offered to Siri (on this phone) only while
-// Siri is on in Settings; with it off, the index file is deleted and Siri is offered nothing.
+// action and an id. The local debug log (on this phone only, never uploaded) keeps a short record of Siri commands and
+// their parameters to help diagnose failures; it is trimmed automatically. Playlist names are offered to Siri (on this
+// phone) only while Siri is on in Settings; with it off, the index file is deleted and Siri is offered nothing.
 //
 // The on/off choices come from Settings > Siri & Shortcuts (mirrored by AudioEngine.setSiriSettings into UserDefaults,
 // because an intent can run while the app's JavaScript is not running).
 //
 // The deployment target is iOS 15.1 and App Intents need iOS 16, so every intent type is availability-guarded: on an
 // iOS 15 phone none of it exists and the app behaves exactly as before.
+
+// MARK: - Siri diagnostic trail
+
+/// A small local file of [SIRI] lines, drained into the in-app debug log by the JavaScript side. Works even when the
+/// JavaScript side is not running (an intent on a cold launch), so the next failure can be read from one log.
+enum SiriTrace {
+    private static let lock = NSLock()
+    private static let maxBytes = 48 * 1024
+    private static let processStartedAt = Date()
+
+    /// Called early by AudioEngine.init so the age below starts near process start.
+    static func markProcessStarted() { _ = processStartedAt }
+
+    private static var fileURL: URL? {
+        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first?
+            .appendingPathComponent("siri_trace.log")
+    }
+
+    static func isAppRunning() -> Bool {
+        if Thread.isMainThread { return AudioEngine.siriInstance != nil }
+        return DispatchQueue.main.sync { AudioEngine.siriInstance != nil }
+    }
+
+    static func appState() -> String {
+        let age = Date().timeIntervalSince(processStartedAt)
+        return "\(isAppRunning() ? "running" : "cold") age=\(String(format: "%.1f", age))s"
+    }
+
+    static func write(_ message: String) {
+        let line = "[SIRI] " + String(message.prefix(400))
+        lock.lock()
+        defer { lock.unlock() }
+        guard let url = fileURL else { return }
+        do {
+            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            var text = (try? String(contentsOf: url, encoding: .utf8)) ?? ""
+            text += line + "\n"
+            if text.utf8.count > maxBytes {
+                let tail = Array(text.utf8.suffix(maxBytes / 2))
+                if let cut = String(bytes: tail, encoding: .utf8) {
+                    let parts = cut.split(separator: "\n", omittingEmptySubsequences: true)
+                    text = parts.dropFirst().map(String.init).joined(separator: "\n") + (parts.count > 1 ? "\n" : "")
+                }
+            }
+            try text.data(using: .utf8)?.write(to: url, options: .atomic)
+        } catch { /* tracing must never break a command */ }
+    }
+
+    /// Everything written since the last call, or an empty string.
+    static func take() -> String {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let url = fileURL, let text = try? String(contentsOf: url, encoding: .utf8) else { return "" }
+        try? FileManager.default.removeItem(at: url)
+        return text
+    }
+
+    static func intent(_ name: String, params: String) {
+        let locked: String
+        if let l = SiriLockState.shared.isLocked { locked = l ? "yes" : "no" } else { locked = "unknown" }
+        let enabled = SiriSettings.load().enabled ? "true" : "false"
+        write("intent received name=\(name) params={\(params)} locked=\(locked) siriEnabled=\(enabled) app=\(appState())")
+    }
+}
 
 // MARK: - Settings
 
@@ -43,6 +108,7 @@ struct SiriSettings {
 /// arrives before the JS listeners exist cannot lose one.
 enum SiriPendingStore {
     private static let defaultsKey = "siriPendingJSON"
+    private static let ackKey = "siriAckResultsJSON"
     private static let lock = NSLock()
 
     private static func loadLocked() -> [[String: Any]] {
@@ -78,9 +144,38 @@ enum SiriPendingStore {
         }
     }
 
+    private static func loadAcksLocked() -> [String: String] {
+        guard let text = UserDefaults.standard.string(forKey: ackKey),
+              let data = text.data(using: .utf8),
+              let raw = try? JSONSerialization.jsonObject(with: data),
+              let obj = raw as? [String: String] else { return [:] }
+        return obj
+    }
+
+    private static func saveAcksLocked(_ acks: [String: String]) {
+        if acks.isEmpty {
+            UserDefaults.standard.removeObject(forKey: ackKey)
+            return
+        }
+        if let data = try? JSONSerialization.data(withJSONObject: acks),
+           let text = String(data: data, encoding: .utf8) {
+            UserDefaults.standard.set(text, forKey: ackKey)
+        }
+    }
+
+    private static func outcome(for result: String) -> SiriOutcome {
+        switch result {
+        case "ok": return .done
+        case "notFound": return .notFound
+        case "nothingLoaded": return .nothingLoaded
+        case "failed": return .failed
+        default: return .failed
+        }
+    }
+
     static func enqueue(_ cmd: [String: Any]) -> String {
+        let action = (cmd["action"] as? String) ?? "unknown"
         lock.lock()
-        defer { lock.unlock() }
         var entries = loadLocked()
         let id = UUID().uuidString
         entries.append([
@@ -88,25 +183,52 @@ enum SiriPendingStore {
             "at": Int(Date().timeIntervalSince1970),
             "cmd": cmd
         ])
-        if entries.count > 20 { entries.removeFirst(entries.count - 20) }
+        var evicted: [String] = []
+        if entries.count > 20 {
+            let removeCount = entries.count - 20
+            evicted = entries.prefix(removeCount).compactMap { $0["id"] as? String }
+            entries.removeFirst(removeCount)
+        }
         saveLocked(entries)
+        let count = entries.count
+        lock.unlock()
+        SiriTrace.write("command enqueued id=\(id) action=\(action) queue=\(count) app=\(SiriTrace.appState())")
+        for old in evicted { SiriTrace.write("queue cap eviction id=\(old) (never ran)") }
         return id
     }
 
-    private static func contains(_ id: String) -> Bool {
-        lock.lock()
-        defer { lock.unlock() }
-        return loadLocked().contains { ($0["id"] as? String) == id }
-    }
-
     /// Waits (about 9 s) for the app to carry a command out. Returning from an intent at once let iOS suspend the app
-    /// before anything had started.
-    static func waitUntilRun(_ id: String) async -> Bool {
+    /// before anything had started. A timed-out command is removed so it can never run later.
+    static func waitUntilRun(_ id: String) async -> SiriOutcome {
         for _ in 0..<36 {
-            if !contains(id) { return true }
-            try? await Task.sleep(nanoseconds: 250_000_000)
+            lock.lock()
+            let pending = loadLocked().contains { ($0["id"] as? String) == id }
+            if pending {
+                lock.unlock()
+                try? await Task.sleep(nanoseconds: 250_000_000)
+                continue
+            }
+            var acks = loadAcksLocked()
+            let result = acks.removeValue(forKey: id)
+            if result != nil { saveAcksLocked(acks) }
+            lock.unlock()
+            if let result = result {
+                SiriTrace.write("ack observed id=\(id) result=\(result)")
+                return outcome(for: result)
+            }
+            SiriTrace.write("command gone without ack id=\(id) (not run)")
+            return .notRunning
         }
-        return false
+        lock.lock()
+        var entries = loadLocked()
+        entries.removeAll { ($0["id"] as? String) == id }
+        saveLocked(entries)
+        var acks = loadAcksLocked()
+        acks.removeValue(forKey: id)
+        saveAcksLocked(acks)
+        lock.unlock()
+        SiriTrace.write("wait timed out after 9s, command removed id=\(id)")
+        return .notRunning
     }
 
     /// The oldest command, left in the queue until `ack` removes it.
@@ -119,12 +241,39 @@ enum SiriPendingStore {
         return text
     }
 
-    static func ack(_ id: String) {
+    /// Removes a command after JavaScript ran it and records the result for the waiting intent. An empty id drops the
+    /// oldest entry (used for a malformed entry that cannot be run).
+    static func ack(_ id: String, result: String) {
         lock.lock()
-        defer { lock.unlock() }
         var entries = loadLocked()
+        if id.isEmpty {
+            if !entries.isEmpty { entries.removeFirst() }
+            saveLocked(entries)
+            let count = entries.count
+            lock.unlock()
+            SiriTrace.write("malformed command dropped, queue=\(count)")
+            return
+        }
+        let before = entries.count
         entries.removeAll { ($0["id"] as? String) == id }
+        if entries.count == before {
+            lock.unlock()
+            SiriTrace.write("ack ignored, command no longer pending id=\(id) result=\(result)")
+            return
+        }
         saveLocked(entries)
+        var acks = loadAcksLocked()
+        acks[id] = result
+        if acks.count > 40 {
+            var remove = acks.count - 40
+            for k in Array(acks.keys) where remove > 0 {
+                if k != id { acks.removeValue(forKey: k); remove -= 1 }
+            }
+        }
+        saveAcksLocked(acks)
+        let count = entries.count
+        lock.unlock()
+        SiriTrace.write("ack id=\(id) result=\(result) queue=\(count)")
     }
 }
 
@@ -212,7 +361,8 @@ enum SiriMatch {
         let t = normalize(target)
         if q.isEmpty || t.isEmpty { return 0 }
         if q == t { return 1.0 }
-        if t.contains(q) { return 0.85 + 0.1 * Double(q.count) / Double(t.count) }
+        // Title contains spoken words: whole words only (a song called "Day" is not named by saying "yesterday").
+        if (" " + t + " ").contains(" " + q + " ") { return 0.85 + 0.1 * Double(q.count) / Double(t.count) }
         // Whole words only: a song called "Day" is not named by saying "yesterday".
         if t.count >= 3 && (" " + q + " ").contains(" " + t + " ") { return 0.8 }
         let qTokens = q.split(separator: " ").map(String.init)
@@ -296,9 +446,11 @@ enum SiriMatch {
 enum SiriOutcome {
     case done
     case turnedOff       // Siri commands, or this kind of command, are switched off in Settings
-    case notRunning      // the app did not carry it out in time (it stays queued for 90 s)
+    case notRunning      // the app did not carry it out in time, or the queued entry vanished
     case locked          // needs the phone unlocked (Settings > Allow on Lock Screen is off)
     case notFound        // nothing in the library matches what was said
+    case nothingLoaded   // there was nothing to play, pause or queue
+    case failed          // the app tried and could not do it
 }
 
 enum SiriNeeds: Equatable {
@@ -326,7 +478,7 @@ enum SiriBridge {
     static func runPlayback(_ command: String) async -> SiriOutcome {
         if let blocked = await check(.controls) { return blocked }
         let id = await MainActor.run { AudioEngine.runSiriCommand(command) }
-        return await SiriPendingStore.waitUntilRun(id) ? .done : .notRunning
+        return await SiriPendingStore.waitUntilRun(id)
     }
 
     /// An action the JavaScript side carries out (play a playlist, shuffle, queue a song, ...), with ids only.
@@ -337,7 +489,7 @@ enum SiriBridge {
         guard let data = try? JSONSerialization.data(withJSONObject: payload),
               let json = String(data: data, encoding: .utf8) else { return .notFound }
         guard let pending = await MainActor.run(body: { AudioEngine.runSiriAction(json) }) else { return .notFound }
-        return await SiriPendingStore.waitUntilRun(pending) ? .done : .notRunning
+        return await SiriPendingStore.waitUntilRun(pending)
     }
 
     /// Something said by name: find it in the index, then play or queue it. Returns how to say what was matched.
@@ -364,14 +516,19 @@ enum SiriBridge {
 
 extension SiriOutcome {
     @available(iOS 16.0, *)
-    func dialog(done: IntentDialog) -> IntentDialog {
+    func dialog(done: String) -> IntentDialog {
+        let text: String
         switch self {
-        case .done: return done
-        case .turnedOff: return "Siri commands are turned off in SySlate's settings."
-        case .notRunning: return "Open SySlate to finish that."
-        case .locked: return "Unlock your phone first, or allow this on the lock screen in SySlate's settings."
-        case .notFound: return "I couldn't find that in SySlate."
+        case .done: text = done
+        case .turnedOff: text = "Siri commands are turned off in SySlate's settings."
+        case .notRunning: text = "SySlate did not answer in time. Try again."
+        case .locked: text = "Unlock your phone first, or allow this on the lock screen in SySlate's settings."
+        case .notFound: text = "I couldn't find that in SySlate."
+        case .nothingLoaded: text = "Nothing is playing in SySlate."
+        case .failed: text = "SySlate could not do that."
         }
+        SiriTrace.write("intent outcome spoken: \(text)")
+        return IntentDialog("\(text)")
     }
 }
 
@@ -427,6 +584,7 @@ struct SySlatePlayIntent: AppIntent {
     static let openAppWhenRun: Bool = false
 
     func perform() async throws -> some IntentResult & ProvidesDialog {
+        await SiriTrace.intent("Play", params: "")
         let outcome = await SiriBridge.runPlayback("play")
         return .result(dialog: outcome.dialog(done: "Playing."))
     }
@@ -439,6 +597,7 @@ struct SySlatePauseIntent: AppIntent {
     static let openAppWhenRun: Bool = false
 
     func perform() async throws -> some IntentResult & ProvidesDialog {
+        await SiriTrace.intent("Pause", params: "")
         let outcome = await SiriBridge.runPlayback("pause")
         return .result(dialog: outcome.dialog(done: "Paused."))
     }
@@ -451,6 +610,7 @@ struct SySlateNextIntent: AppIntent {
     static let openAppWhenRun: Bool = false
 
     func perform() async throws -> some IntentResult & ProvidesDialog {
+        await SiriTrace.intent("Next Song", params: "")
         let outcome = await SiriBridge.runPlayback("next")
         return .result(dialog: outcome.dialog(done: "Skipping to the next song."))
     }
@@ -463,6 +623,7 @@ struct SySlatePreviousIntent: AppIntent {
     static let openAppWhenRun: Bool = false
 
     func perform() async throws -> some IntentResult & ProvidesDialog {
+        await SiriTrace.intent("Previous Song", params: "")
         let outcome = await SiriBridge.runPlayback("previous")
         return .result(dialog: outcome.dialog(done: "Going back."))
     }
@@ -490,8 +651,9 @@ struct SySlateShuffleIntent: AppIntent {
 
     func perform() async throws -> some IntentResult & ProvidesDialog {
         let on = state == .on
+        await SiriTrace.intent("Set Shuffle", params: "state=\(on ? "on" : "off")")
         let outcome = await SiriBridge.runAction(on ? "shuffleOn" : "shuffleOff", id: nil, needs: .controls)
-        let done: IntentDialog = on ? IntentDialog("Shuffle is on.") : IntentDialog("Shuffle is off.")
+        let done = on ? "Shuffle is on." : "Shuffle is off."
         return .result(dialog: outcome.dialog(done: done))
     }
 }
@@ -505,7 +667,8 @@ struct SySlateNowPlayingIntent: AppIntent {
     static let openAppWhenRun: Bool = false
 
     func perform() async throws -> some IntentResult & ProvidesDialog {
-        var line: IntentDialog = "Nothing is playing in SySlate."
+        await SiriTrace.intent("What's Playing", params: "")
+        var line: String = "Nothing is playing in SySlate."
         if !SiriSettings.load().enabled {
             line = "Siri commands are turned off in SySlate's settings."
         } else {
@@ -525,7 +688,8 @@ struct SySlateNowPlayingIntent: AppIntent {
                 }
             }
         }
-        return .result(dialog: line)
+        SiriTrace.write("intent outcome spoken: \(line)")
+        return .result(dialog: IntentDialog("\(line)"))
     }
 }
 
@@ -541,6 +705,7 @@ struct SySlatePlayPlaylistIntent: AppIntent {
     var playlist: SySlatePlaylistEntity
 
     func perform() async throws -> some IntentResult & ProvidesDialog {
+        await SiriTrace.intent("Play Playlist", params: "playlist=\(playlist.name) id=\(playlist.id)")
         let outcome = await SiriBridge.runAction("playPlaylist", id: playlist.id, needs: .library)
         return .result(dialog: outcome.dialog(done: "Playing \(playlist.name)."))
     }
@@ -556,6 +721,7 @@ struct SySlateShufflePlaylistIntent: AppIntent {
     var playlist: SySlatePlaylistEntity
 
     func perform() async throws -> some IntentResult & ProvidesDialog {
+        await SiriTrace.intent("Shuffle Playlist", params: "playlist=\(playlist.name) id=\(playlist.id)")
         let outcome = await SiriBridge.runAction("shufflePlaylist", id: playlist.id, needs: .library)
         return .result(dialog: outcome.dialog(done: "Shuffling \(playlist.name)."))
     }
@@ -571,6 +737,7 @@ struct SySlatePlaySongIntent: AppIntent {
     var song: String
 
     func perform() async throws -> some IntentResult & ProvidesDialog {
+        await SiriTrace.intent("Play by Name", params: "query=\(song)")
         let found = await SiriBridge.runNamed(query: song, queue: false)
         return .result(dialog: found.outcome.dialog(done: "Playing \(found.name)."))
     }
@@ -586,6 +753,7 @@ struct SySlateQueueSongIntent: AppIntent {
     var song: String
 
     func perform() async throws -> some IntentResult & ProvidesDialog {
+        await SiriTrace.intent("Add to Queue", params: "query=\(song)")
         let found = await SiriBridge.runNamed(query: song, queue: true)
         return .result(dialog: found.outcome.dialog(done: "Queued \(found.name)."))
     }

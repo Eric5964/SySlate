@@ -14,6 +14,7 @@
 import { NativeModules, NativeEventEmitter, AppState } from 'react-native';
 import { useEffect, useState } from 'react';
 import { getProgressSeed, setProgressSeed } from '../utils/progressSeed';
+import { logWake } from '../utils/wakeWindow';
 
 const { AudioEngine: NativeAudioEngine } = NativeModules;
 const emitter = new NativeEventEmitter(NativeAudioEngine);
@@ -93,7 +94,8 @@ const AudioEngine = {
     // intent (or null). Commands are acknowledged only after JS has run them. Both tolerate an older native build.
     setSiriLibrary: (json) => { try { NativeAudioEngine.setSiriLibrary?.(json); } catch { /* old native build */ } },
     takeSiriPending: () => (NativeAudioEngine.takeSiriPending ? NativeAudioEngine.takeSiriPending() : Promise.resolve(null)),
-    ackSiriPending: (id) => (NativeAudioEngine.ackSiriPending ? NativeAudioEngine.ackSiriPending(id) : Promise.resolve(null)),
+    takeSiriTrace: () => (NativeAudioEngine.takeSiriTrace ? NativeAudioEngine.takeSiriTrace() : Promise.resolve('')),
+    ackSiriPending: (id, result) => (NativeAudioEngine.ackSiriPending ? NativeAudioEngine.ackSiriPending(id, result || 'ok') : Promise.resolve(null)),
     runSiriPlayback: (command) => (NativeAudioEngine.runSiriPlayback ? NativeAudioEngine.runSiriPlayback(command) : Promise.resolve(null)),
     getAppIcon: () => (NativeAudioEngine.getAppIcon ? NativeAudioEngine.getAppIcon() : Promise.resolve(null)),
     setAppIcon: (name) => (NativeAudioEngine.setAppIcon ? NativeAudioEngine.setAppIcon(name || '') : Promise.reject(new Error('Needs a new build.'))),
@@ -375,7 +377,7 @@ export function noteSongShown(id, qid) {
     const nowMs = Date.now();
     foreignByKey.delete(songKey(id, qid));
     const d = displaySince.get(id);
-    if (d && d.startAt === 0 && nowMs - d.at < 1000) return;
+    if (d && d.startAt === 0 && nowMs - d.at < 3000) return;
     displaySince.set(id, { at: nowMs, startAt: null });
 }
 
@@ -504,8 +506,7 @@ export function useProgress(updateInterval = 1000) {
     });
     useEffect(() => {
         let cancelled = false;
-        const tick = () => {
-            NativeAudioEngine.getProgress().then(p => {
+        const tick = () => NativeAudioEngine.getProgress().then(p => {
                 if (cancelled || !p) return;
                 const now = Date.now();
                 // A real poll is as good as a pushed event: remember it so a
@@ -524,9 +525,8 @@ export function useProgress(updateInterval = 1000) {
                 // A real reading for the restored song is what the seed was standing in for: retire it now.
                 // Do not retire it on a held 0:00 — that is the restored position being carried across a loading gap.
                 const seed = getProgressSeed();
-                if (seed && s && s.duration > 0 && s.id && !s.stale && !s.held) setProgressSeed(null);
+                if (seed && s && s.duration > 0 && s.id && !s.stale && !s.held) setProgressSeed(null, 'real engine reading');
             }).catch(() => { });
-        };
         tick();
         // Only the Player and the mini player read this, and neither can be seen while the app is in the background
         // (screen off): no point asking native and re-rendering them twice a second for hours. Waking re-asks at once (below).
@@ -549,7 +549,8 @@ export function useProgress(updateInterval = 1000) {
         let wakeTimers = [];
         const appSub = AppState.addEventListener('change', (state) => {
             if (state === 'active') {
-                tick();
+                const wakeStartedAt = Date.now();
+                Promise.resolve(tick()).then(() => logWake('progress wake', wakeStartedAt));
                 wakeTimers.forEach(clearTimeout);
                 wakeTimers = [setTimeout(tick, 350), setTimeout(tick, 1200)];
             }
@@ -585,8 +586,9 @@ export function usePlaybackState() {
         // self-correcting regardless of whether the event made it through.
         const appSub = AppState.addEventListener('change', (nextState) => {
             if (nextState === 'active') {
+                const wakeStartedAt = Date.now();
                 const resync = () => NativeAudioEngine.getState().then(state => { if (!cancelled) setPlaybackState({ state }); }).catch(() => { });
-                resync();
+                Promise.resolve(resync()).then(() => logWake('state resync wake', wakeStartedAt));
                 setTimeout(resync, 350);   // native may still be settling right after waking
             }
         });

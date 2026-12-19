@@ -16,6 +16,11 @@
         ],
         "UIFileSharingEnabled": true,
         "LSSupportsOpeningDocumentsInPlace": true,
+        "NSCameraUsageDescription": "SySlate uses the camera to scan a pairing QR code shown on your other device when setting up local syncing.",
+        "NSBonjourServices": [
+          "_syslatesync._tcp"
+        ],
+        "NSLocalNetworkUsageDescription": "SySlate uses your local network to sync play counts and lyrics and to offer live playback control with paired devices nearby. Syncing stays off until you enable it in Settings.",
         "NSPhotoLibraryUsageDescription": "SySlate uses your photo library to let you pick a cover image for a playlist."
       }
     },

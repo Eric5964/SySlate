@@ -131,6 +131,23 @@ export function startDebugLogCapture() {
         if (NativeAudioEngine) {
             const emitter = new NativeEventEmitter(NativeAudioEngine);
             emitter.addListener('DebugLog', ({ message }) => push(`[native] ${message}`));
+            // The Siri intents can run before JavaScript is listening (cold launch), so their [SIRI] trail is kept in
+            // a small native file and drained into this same ring buffer a few times a second.
+            const drainSiriTrace = () => {
+                try {
+                    const p = NativeAudioEngine.takeSiriTrace && NativeAudioEngine.takeSiriTrace();
+                    if (!p || typeof p.then !== 'function') return;
+                    p.then((text) => {
+                        if (!text || typeof text !== 'string') return;
+                        for (const raw of text.split('\n')) {
+                            const line = raw.trim();
+                            if (line) push(`[native] ${line}`);
+                        }
+                    }).catch(() => { });
+                } catch { /* logging must never throw */ }
+            };
+            drainSiriTrace();
+            setInterval(drainSiriTrace, 750);
         }
     } catch (e) {
         push(`[debugLog] failed to subscribe to native DebugLog: ${String(e)}`);

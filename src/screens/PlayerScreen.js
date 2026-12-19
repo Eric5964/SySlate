@@ -15,6 +15,7 @@ import { useLibrary } from '../context/LibraryContext';
 import { usePreferences } from '../context/PreferencesContext';
 import ArtistText from '../components/ArtistText';
 import { getLyrics, activeLyricIndex, peekLyrics, forgetBackgroundMisses } from '../utils/lyrics';
+import { lyricsLayoutKey, getCachedLyricsLayout, saveLyricsRowLayout, lyricsRowTarget } from '../utils/lyricsLayout';
 import { useTheme } from '../context/ThemeContext';
 import { skipWithRamp, playWithRamp, pauseWithRamp, isTransitionLocked } from '../services/PlaybackService';
 import { PlayIcon, PauseIcon, SkipNextIcon, SkipPrevIcon, ShuffleIcon, LoopIcon, MenuBarsIcon, MoonIcon } from '../components/Icons';
@@ -36,6 +37,7 @@ import useDeviceOrientation from '../hooks/useDeviceOrientation';
 import { isLandscapeOrientation } from '../native/deviceOrientation';
 import { useCardAnimation } from '@react-navigation/stack';
 import { PlayerFrameContext } from '../context/PlayerFrameContext';
+import { logWake, msSinceActive } from '../utils/wakeWindow';
 
 const CONTENT_MAX = 640;
 // Lyric text follows the phone's Text Size setting like any other text (it was switched to a fixed 24 pt in the last round,
@@ -150,6 +152,12 @@ export default function PlayerScreen() {
     const { theme, base } = useTheme();
     const insets = useSafeAreaInsets();
     const { width: winW, height: winH } = useWindowDimensions();
+    const setPlayerOptions = useCallback((opts, caller) => {
+        if (Object.prototype.hasOwnProperty.call(opts, 'gestureEnabled')) {
+            console.log(`[GESTURE] setOptions gestureEnabled=${opts.gestureEnabled} caller=${caller} (active ${msSinceActive()}ms ago)`);
+        }
+        navigation.setOptions(opts);
+    }, [navigation]);
     // The app is portrait-only now: P_W/P_H are the device's portrait width
     // and height and never change while the Player is open. The cover keeps
     // the same size in both arrangements (a rotated Player doesn't resize
@@ -362,14 +370,14 @@ export default function PlayerScreen() {
     useEffect(() => {
         navigation.setParams({ openedLandscape: frameRotated, landscapeDeg: frameRotated ? frameDeg : undefined });
         if (frameRotated) {
-            navigation.setOptions({
+            setPlayerOptions({
                 gestureEnabled: false,
                 cardStyleInterpolator: playerLandscapeSlide(frameDeg),
                 transitionSpec: playerLandscapeSpec,
-            });
+            }, 'frameRotation landscape');
             return;
         }
-        navigation.setOptions({
+        setPlayerOptions({
             ...TransitionPresets.ModalSlideFromBottomIOS,
             cardStyleInterpolator: liteMotion.on
                 ? playerSlideLite
@@ -377,8 +385,8 @@ export default function PlayerScreen() {
             gestureEnabled: !showQueueRef.current,
             gestureResponseDistance: P_H,
             gestureVelocityImpact: BACK_GESTURE_VELOCITY_IMPACT,
-        });
-    }, [frameRotated, frameDeg, navigation, P_H]);
+        }, 'frameRotation portrait');
+    }, [frameRotated, frameDeg, navigation, P_H, setPlayerOptions]);
 
     // The count is credited once a song passes half way, so the shown count is read again
     // at that moment (it used to stay stale until the next song). The `cancelled` flag stops a
@@ -1066,6 +1074,9 @@ export default function PlayerScreen() {
             { time: 1e9, text: '' },
         ];
     }, [lyricsBase, lyricsGapSec]);
+    const lyricsPadH = (frameRotated && lyricsArrows) ? 30 : 6;
+    const lyricsLayoutCacheKey = lyricsLayoutKey(lyricsBase, lyricsGapSec, COVER, lyricsPadH);
+    const cachedLyricsLayout = getCachedLyricsLayout(lyricsLayoutCacheKey, lyricsData?.length || 0);
     const showingLyrics = showingRaw.id === nowId ? showingRaw.on : (autoShowLyrics && !!peekLyrics(nowId));
     // When this song became the current one. A view change that comes right after it (a song with lyrics follows one
     // without) is part of the song change, not a button press, and is shown at once: see the view effect below.
@@ -1333,6 +1344,24 @@ export default function PlayerScreen() {
         && !!lyricsData[i + 1] && (lyricsData[i + 1].time - lyricsData[i].time) >= lyricsGapSec;
     const activeLine = (rawActiveLine >= 0 && lyricsData && !lyricsData[rawActiveLine]?.text && !isGapLine(rawActiveLine)) ? -3 : rawActiveLine;
 
+    // B5: when the Player opens on a song whose lyrics and row positions were already measured, place
+    // the list on the current line before its first frame (no hidden top frame, no late fade). The
+    // cached layout is only used on the first render; every later change goes through the normal paths.
+    const initialLyricsPlacementRef = useRef(undefined);
+    if (initialLyricsPlacementRef.current === undefined) {
+        let placement = null;
+        if (showingLyrics && lyricsData?.length && cachedLyricsLayout && effectiveLyricsProgress.duration > 0) {
+            const target = lyricsRowTarget({
+                data: lyricsData, ys: cachedLyricsLayout.ys, hs: cachedLyricsLayout.hs,
+                activeLine, rawActiveLine, cover: COVER, lh: LYR_LH, half: LYR_HALF,
+            });
+            if (target !== null) placement = { target };
+        }
+        initialLyricsPlacementRef.current = placement;
+    }
+    const initialLyricsPlacement = initialLyricsPlacementRef.current;
+    const initialLyricsPreplaced = !!initialLyricsPlacement;
+
     // Seeded from the same initial guess as showingLyrics above (not always
     // 0/cover) so a cache-hit mount goes straight to lyrics without playing
     // the 280ms crossfade on first paint — that fade is for a real
@@ -1393,7 +1422,7 @@ export default function PlayerScreen() {
         }, touching ? 150 : 500);
     }, [navigation]);
     useEffect(() => () => { if (discHeldTimer.current) clearTimeout(discHeldTimer.current); }, []);
-    useEffect(() => () => navigation.setOptions({ gestureEnabled: true }), [navigation]);
+    useEffect(() => () => setPlayerOptions({ gestureEnabled: true }, 'unmount restore'), [setPlayerOptions]);
     // While the queue sheet is open, the Player's own swipe-down-to-close must be off:
     // dragging a queue row down (or up and then down) started it, and the whole Player
     // followed the finger ("the page moves"). The sheet closes from its own handle.
@@ -1412,7 +1441,7 @@ export default function PlayerScreen() {
     // are locked, exactly like the upright Player's own gesture).
     const lyricsDragRef = useRef(false);
     lyricsDragRef.current = !!(showingLyrics && !lyricsScrollLocked);
-    useEffect(() => { navigation.setOptions({ gestureEnabled: !showQueue && !frameRotatedRef.current }); }, [navigation, showQueue]);
+    useEffect(() => { setPlayerOptions({ gestureEnabled: !showQueue && !frameRotatedRef.current }, 'queue sheet'); }, [setPlayerOptions, showQueue]);
     // Swipe-down-to-close is also off while a finger is on the progress bar or on any button (a scrub or a press with
     // a little downward drift used to close the Player). Released as soon as the finger lifts; a backstop timer lets
     // go anyway if a lift is ever missed, so the gesture can never stay off.
@@ -1421,9 +1450,9 @@ export default function PlayerScreen() {
     const holdDismiss = useCallback((on) => {
         holdActiveRef.current = !!on;
         if (dismissHoldTimer.current) { clearTimeout(dismissHoldTimer.current); dismissHoldTimer.current = null; }
-        if (on) dismissHoldTimer.current = setTimeout(() => { dismissHoldTimer.current = null; navigation.setOptions({ gestureEnabled: !showQueueRef.current && !frameRotatedRef.current }); }, 20000);
-        navigation.setOptions({ gestureEnabled: on ? false : (!showQueueRef.current && !frameRotatedRef.current) });
-    }, [navigation]);
+        if (on) dismissHoldTimer.current = setTimeout(() => { dismissHoldTimer.current = null; setPlayerOptions({ gestureEnabled: !showQueueRef.current && !frameRotatedRef.current }, 'holdDismiss timeout (20s)'); }, 20000);
+        setPlayerOptions({ gestureEnabled: on ? false : (!showQueueRef.current && !frameRotatedRef.current) }, on ? 'holdDismiss on' : 'holdDismiss off');
+    }, [setPlayerOptions]);
     useEffect(() => () => { if (dismissHoldTimer.current) clearTimeout(dismissHoldTimer.current); }, []);
     const holdDismissRef = useRef(holdDismiss);
     holdDismissRef.current = holdDismiss;
@@ -1436,7 +1465,7 @@ export default function PlayerScreen() {
         if (holdActiveRef.current && (!t || t.length === 0)) holdDismissRef.current(false);
     }).current;
     // Leaving the disc view always lets go of a finger-on-disc state and turns the gesture back on.
-    useEffect(() => { if (!showingDisc && discHeldRef.current) { discHeldRef.current = false; setDiscHeld(false); navigation.setOptions({ gestureEnabled: !showQueueRef.current && !frameRotatedRef.current }); } }, [showingDisc, navigation]);
+    useEffect(() => { if (!showingDisc && discHeldRef.current) { discHeldRef.current = false; setDiscHeld(false); setPlayerOptions({ gestureEnabled: !showQueueRef.current && !frameRotatedRef.current }, 'leaving disc view'); } }, [showingDisc, setPlayerOptions]);
     // The swipe-down-to-close gesture is only switched off AFTER a finger lands on
     // the disc, and that takes a moment to reach the native side, so it is sent
     // straight to the navigator (see setDiscTouching) to keep that moment as short as
@@ -1532,6 +1561,13 @@ export default function PlayerScreen() {
         const t = setTimeout(remeasure, 600);
         return () => { u1(); u2(); clearTimeout(t); };
     }, [navigation, applyDismissZone, measureDiscArea]);
+    useEffect(() => {
+        const make = (name) => () => console.log(`[GESTURE] ${name} (active ${msSinceActive()}ms ago)`);
+        const u1 = navigation.addListener('gestureStart', make('gestureStart'));
+        const u2 = navigation.addListener('gestureEnd', make('gestureEnd'));
+        const u3 = navigation.addListener('gestureCancel', make('gestureCancel'));
+        return () => { u1(); u2(); u3(); };
+    }, [navigation]);
     useEffect(() => {
         discZoneOn.current = !!(showingDisc && djDisc);
         measureDiscArea();
@@ -1651,7 +1687,10 @@ export default function PlayerScreen() {
     // stops) out of sight and is out of step when it is attached again, so pressing the view
     // button repeatedly could bring the lyrics in at full strength on top of the fading cover.
     // lyricsShown is 0 only while the lyrics view is open but not yet put on its line.
-    const lyricsShown = useRef(new Animated.Value(0)).current;
+    const lyricsShown = useRef(new Animated.Value(initialLyricsPreplaced ? 1 : 0)).current;
+    // Set when the first open reveals the list directly at full strength after a real placement;
+    // the opacity effect below then skips the delay fade that belongs to song changes.
+    const lyricsDirectRevealRef = useRef(false);
     const lyricsOpacity = useRef(Animated.multiply(lyricsFade, lyricsShown)).current;
     const viewMounted = useRef(false);
     const viewAnimRef = useRef(null);
@@ -1719,7 +1758,7 @@ export default function PlayerScreen() {
         if (viewSettleTimer.current) clearTimeout(viewSettleTimer.current);
         viewSettleTimer.current = setTimeout(() => {
             viewSettleTimer.current = null;
-            if (!coverOn && coverFade.__getValue() > 0.01) console.log(`[VIEW] cover was still ${coverFade.__getValue().toFixed(2)} visible under the lyrics, rotated=${frameRotatedRef.current}`);
+            if (!coverOn && coverFade.__getValue() > 0.01) console.log(`[VIEW] cover was still ${coverFade.__getValue().toFixed(2)} visible under the lyrics (JS-side value, may be stale with native driver), rotated=${frameRotatedRef.current}`);
             coverFade.setValue(coverOn ? 1 : 0);
             coverDim.setValue(dimOn ? 1 : 0);
             setViewSettled(viewKey);
@@ -1739,11 +1778,13 @@ export default function PlayerScreen() {
     // is what the new view is mounted at (contentOffset), so the lyrics are
     // already in place before the veil fades. It is also what tells the
     // rotated dismiss gesture whether the lyrics are at their top.
-    const lyricsOffsetRef = useRef(0);
+    const lyricsOffsetRef = useRef(initialLyricsPreplaced ? initialLyricsPlacement.target : 0);
     const lyricsMountOffset = useMemo(() => ({ x: 0, y: lyricsOffsetRef.current }), [frameRotated]);
-    // Drives the per-line opacity fade (Spotify-style — replaces the old
+    // A preplaced mount also re-applies its offset once the native content height is known (see onContentSizeChange).
+    const lyricsMountSyncRef = useRef(initialLyricsPreplaced ? initialLyricsPlacement.target : null);
+    // Drives the per-line opacity fade (Spotify-style - replaces the old
     // box-edge gradient overlay entirely, see the lyrics map() below).
-    const lyricsScrollY = useRef(new Animated.Value(0)).current;
+    const lyricsScrollY = useRef(new Animated.Value(initialLyricsPreplaced ? initialLyricsPlacement.target : 0)).current;
     // Every programmatic scroll also records the offset here, so a frame swap
     // (which remounts the native ScrollView) can mount the new one exactly
     // where the old one was without waiting for an onScroll event.
@@ -1752,6 +1793,7 @@ export default function PlayerScreen() {
     const lyricsLastScrollRef = useRef(null);
     const scrollLyrics = (y, animated) => {
         const target = Math.max(0, y);
+        if (animated && Math.abs(target - lyricsOffsetRef.current) < 0.5) return;
         lyricsLastScrollRef.current = { from: lyricsOffsetRef.current, to: target, at: Date.now(), animated: !!animated, state: AppState.currentState };
         lyricsOffsetRef.current = target;
         lyricsScrollRef.current?.scrollTo({ y: target, animated: !!animated });
@@ -1766,11 +1808,29 @@ export default function PlayerScreen() {
         const move = Math.abs(target - lyricsOffsetRef.current);
         const onScreen = lyricsPlacedRef.current;
         if (onScreen && (move <= LYR_LH * 3 || Date.now() < lyricsWakeGlideRef.current)) return true;
-        if (onScreen && move > 1) console.log(`[LYRICS] snapped while on screen: ${Math.round(move)} pt, app=${AppState.currentState}`);
+        if (onScreen && move > 1) {
+            const now = Date.now();
+            const lastSeek = AudioEngine.getLastSeekAt ? AudioEngine.getLastSeekAt() : 0;
+            if (now - lastSeek > 1000 && now - trackChangedAtRef.current > 1000) {
+                console.log(`[LYRICS] snapped while on screen: ${Math.round(move)} pt, app=${AppState.currentState}`);
+            }
+        }
         return false;
     };
-    const lyricsRowYRef = useRef(new Map());
-    const lyricsRowHRef = useRef(new Map());   // each row's height (a long line wraps to 2 or 3 lines)
+    const lyricsRowYRef = useRef(null);
+    const lyricsRowHRef = useRef(null);   // each row's height (a long line wraps to 2 or 3 lines)
+    if (!lyricsRowYRef.current) {
+        const yMap = new Map();
+        const hMap = new Map();
+        if (cachedLyricsLayout && lyricsData && cachedLyricsLayout.count === lyricsData.length) {
+            for (let i = 0; i < cachedLyricsLayout.count; i++) {
+                if (cachedLyricsLayout.ys[i] !== undefined) yMap.set(i, cachedLyricsLayout.ys[i]);
+                if (cachedLyricsLayout.hs[i] !== undefined) hMap.set(i, cachedLyricsLayout.hs[i]);
+            }
+        }
+        lyricsRowYRef.current = yMap;
+        lyricsRowHRef.current = hMap;
+    }
     // For a line that wraps onto several rows of text: the text of each visual row, from
     // onTextLayout. Each visual row then fades on its own at the top and bottom edge, so a long
     // line fades smoothly instead of as one flat block.
@@ -1780,7 +1840,7 @@ export default function PlayerScreen() {
     // (the only ones drawn as slices) can be picked without re-rendering on every pixel.
     // Every new lyric set (a different song's lines) gets a new key, so its rows
     // remount and report their real positions through onLayout.
-    const lyricsSetRef = useRef({ data: undefined, n: 0 });
+    const lyricsSetRef = useRef({ data: lyricsData, n: 1 });
     const prevSetDataRef = useRef(undefined);   // the set of lines that was on screen before the current one
     if (lyricsSetRef.current.data !== lyricsData) {
         prevSetDataRef.current = lyricsSetRef.current.data;
@@ -1830,9 +1890,15 @@ export default function PlayerScreen() {
         lyricsWasOnRef.current = false;
         if (lyricsGhostRef.current) fadeGhostOut();
     }, [lyricsPending]);
+    const lyricsInitialSetSkipRef = useRef(initialLyricsPreplaced);
     useLayoutEffect(() => {
+        if (lyricsInitialSetSkipRef.current) {
+            lyricsInitialSetSkipRef.current = false;
+            return;
+        }
         const prevOffset = lyricsOffsetRef.current;
         const prevData = prevSetDataRef.current;
+        lyricsDirectRevealRef.current = false;
         // Also when the new song's lines are not known yet (lyricsPending): the old ones are held as the picture until the answer.
         // During a hold they are held even if lyricsPlacedRef was reset since (the last song change showed them at once,
         // then the track-change effect cleared the flag: a fast skip from a cached-lyrics song to a song still unread).
@@ -1906,9 +1972,12 @@ export default function PlayerScreen() {
     const lyricsFrameFirstRunRef = useRef(true);
     useLayoutEffect(() => {
         if (lyricsFrameFirstRunRef.current) lyricsFrameFirstRunRef.current = false;
-        else { lyricsFrameEpochRef.current += 1; lyricsSwapSnapRef.current = true; }
-        lyricsRowYRef.current.clear();
-        lyricsRowHRef.current.clear();
+        else {
+            lyricsFrameEpochRef.current += 1;
+            lyricsSwapSnapRef.current = true;
+            lyricsRowYRef.current.clear();
+            lyricsRowHRef.current.clear();
+        }
         // The list is rebuilt, so a drag in progress is over: back to following the song (see onScrollBeginDrag).
         if (lyricsResyncTimer.current) { clearTimeout(lyricsResyncTimer.current); lyricsResyncTimer.current = null; }
         setLyricsManualScroll(false);
@@ -1935,7 +2004,17 @@ export default function PlayerScreen() {
     // snap the scroll position itself back to the top and drop manual-scroll
     // mode, so a song switch always starts from a clean, unscrolled view
     // instead of wherever the last song's lyrics happened to leave it.
+    // Opening the Player straight onto lyrics: the first placement is revealed at full strength at once
+    // (the slide-in is still covering the rows measuring), instead of fading in late after the open.
+    const initialLyricsOpenRevealRef = useRef(initialLyricsPreplaced || !showingLyrics ? null : { id: nowIdRef.current });
+    const lyricsTrackResetFirstRef = useRef(true);
     useEffect(() => {
+        const firstRun = lyricsTrackResetFirstRef.current;
+        lyricsTrackResetFirstRef.current = false;
+        if (firstRun && initialLyricsPreplaced) return;
+        // A later song change is not the first open, so it gets the normal song-change fade.
+        if (!firstRun) initialLyricsOpenRevealRef.current = null;
+        lyricsDirectRevealRef.current = false;
         // The row map is NOT cleared here any more. Clearing it, then relying on
         // onLayout to refill it, failed whenever a new song's line kept the same
         // index and height: onLayout does not fire again for an unchanged row, so
@@ -1970,13 +2049,22 @@ export default function PlayerScreen() {
     // Player opens the real position (and the row measurements) can arrive a few frames late, and the
     // list used to show its top for that moment and then snap down. A short timer shows it anyway if
     // that placing never happens (a song with no timed line yet, a position that never arrives).
-    const [lyricsPlaced, setLyricsPlaced] = useState(false);
-    const lyricsPlacedRef = useRef(false);
+    const [lyricsPlaced, setLyricsPlaced] = useState(initialLyricsPreplaced);
+    const lyricsPlacedRef = useRef(initialLyricsPreplaced);
     const lyricsWaitSince = useRef(Date.now());
-    const markLyricsPlaced = () => {
+    const markLyricsPlaced = (byPosition = true) => {
         if (!lyricsPlacedRef.current) {
             lyricsPlacedRef.current = true;
             setLyricsPlaced(true);
+            if (initialLyricsOpenRevealRef.current && initialLyricsOpenRevealRef.current.id === nowIdRef.current) {
+                initialLyricsOpenRevealRef.current = null;
+                // A timeout fallback has no confirmed position: let the normal fade handle it rather than
+                // showing the top at full strength before a late position arrives.
+                if (byPosition) {
+                    lyricsShown.setValue(1);
+                    lyricsDirectRevealRef.current = true;
+                }
+            }
             // The new lines are in place: the picture of the previous song's lines can go as they fade in.
             fadeGhostOut();
             const waited = Date.now() - lyricsWaitSince.current;
@@ -1986,14 +2074,21 @@ export default function PlayerScreen() {
     // Hidden at once while a song's lyrics are being put on their line (the old text must never show on the new
     // song), then faded in as soon as they are ready: no pop, and the wait itself is short (see markLyricsPlaced).
     const lyricsShownAnimRef = useRef(null);
+    // A cached first open already mounts the list visible on its line; skip the fade-in effect on that mount.
+    const lyricsSkipFirstShownEffectRef = useRef(initialLyricsPreplaced);
     useEffect(() => {
         if (lyricsShownAnimRef.current) { lyricsShownAnimRef.current.stop(); lyricsShownAnimRef.current = null; }
+        if (lyricsSkipFirstShownEffectRef.current) {
+            lyricsSkipFirstShownEffectRef.current = false;
+            return;
+        }
         // Closing: 1 again so the lyrics fade out with their layer, but only if they were showing (this runs before the
         // reset effect below, so the ref still holds the state they were left in). Closed before they were placed, the
         // layer was still near 0 and setting 1 here made it pop up to whatever it had reached.
         // (A ghost still up when the lyrics view closes is faded, not cut: the next song has no lyrics and the held lines go out with the cover coming in.)
-        if (!showingLyrics) { if (lyricsPlacedRef.current) lyricsShown.setValue(1); if (lyricsGhostRef.current && !lyricsPending) fadeGhostOut(); return; }
+        if (!showingLyrics) { initialLyricsOpenRevealRef.current = null; lyricsDirectRevealRef.current = false; if (lyricsPlacedRef.current) lyricsShown.setValue(1); if (lyricsGhostRef.current && !lyricsPending) fadeGhostOut(); return; }
         if (!lyricsPlaced) {
+            lyricsDirectRevealRef.current = false;
             // Lines that arrive within moments of a song change (read late) are shown at once as well, at the top.
             if (Date.now() - trackChangedAtRef.current < 4000 && lyricsData && lyricsData.length) {
                 lyricsJustJumpedRef.current = true;
@@ -2006,6 +2101,11 @@ export default function PlayerScreen() {
                 } else lyricsShown.setValue(1);
                 fadeGhostOut(); console.log(`[LYRICS] late lines shown at once, ${Date.now() - trackChangedAtRef.current} ms after the song changed`); }
             else lyricsShown.setValue(0);
+            return;
+        }
+        if (lyricsDirectRevealRef.current) {
+            lyricsDirectRevealRef.current = false;
+            lyricsShown.setValue(1);
             return;
         }
         const anim = Animated.timing(lyricsShown, { toValue: 1, duration: (Date.now() - trackChangedAtRef.current < 1500) ? LYRICS_SWAP_IN_MS : 220, easing: Easing.out(Easing.cubic), useNativeDriver: true });
@@ -2022,6 +2122,7 @@ export default function PlayerScreen() {
     lyricsPendingRef.current = lyricsPending;
     useEffect(() => {
         const sub = AppState.addEventListener('change', (st) => {
+            const wakeStartedAt = Date.now();
             if (st === 'background') { lyricsBgAtRef.current = Date.now(); return; }
             if (st === 'inactive' && Date.now() - lyricsBgAtRef.current < 600000) lyricsWakeGlideRef.current = Date.now() + 1500;
             if (st !== 'active') return;
@@ -2053,6 +2154,7 @@ export default function PlayerScreen() {
                     requestAnimationFrame(() => lyricsScrollRef.current?.scrollTo({ y: last.to, animated: true }));
                 }
             }
+            logWake('lyrics wake', wakeStartedAt);
         });
         return () => sub.remove();
         // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -2061,11 +2163,21 @@ export default function PlayerScreen() {
         if (!showingLyrics || lyricsPlaced) return undefined;
         // Shown after 250 ms even without a position, but not while NO row has been measured yet (the list would then be
         // drawn at the top and jump): that gets up to 700 ms in total, and rows that are measured end the wait on their own.
+        // A first open onto lyrics waits longer for a real position so it can be placed and revealed directly.
+        // Last-resort timeout uses a normal fade (never a forced full-strength reveal) to avoid flashing the top.
         let id = null;
         const check = () => {
-            if (lyricsRowYRef.current.size === 0 && lyricsData?.length && Date.now() - lyricsWaitSince.current < 700) { id = setTimeout(check, 100); return; }
+            const elapsed = Date.now() - lyricsWaitSince.current;
+            const openRevealPending = !!(initialLyricsOpenRevealRef.current && initialLyricsOpenRevealRef.current.id === nowIdRef.current);
+            const hasRows = lyricsRowYRef.current.size > 0;
+            if (openRevealPending) {
+                if (elapsed < 1200) { id = setTimeout(check, 100); return; }
+                if (!hasRows && lyricsData?.length && elapsed < 2000) { id = setTimeout(check, 100); return; }
+            } else {
+                if (!hasRows && lyricsData?.length && elapsed < 700) { id = setTimeout(check, 100); return; }
+            }
             console.log('[LYRICS] shown without a measured position (timeout)');
-            markLyricsPlaced();
+            markLyricsPlaced(false);
         };
         id = setTimeout(check, 250);
         return () => { if (id) clearTimeout(id); };
@@ -2160,7 +2272,7 @@ export default function PlayerScreen() {
             // A song that has only just started (this Player was open when it changed) is at its start, where the list
             // already is (the first line sits on the middle at offset 0): it is shown at once instead of waiting for the
             // first position reading, which used to keep the lyrics hidden for the first second or more.
-            const isRealPosition = effectiveLyricsProgress.duration > 0 || (trackChangedAtRef.current > 0 && Date.now() - trackChangedAtRef.current < 3000);
+            const isRealPosition = effectiveLyricsProgress.duration > 0 || effectiveLyricsProgress.position > 0 || (trackChangedAtRef.current > 0 && Date.now() - trackChangedAtRef.current < 3000);
             // Before the first line: sit exactly where the first line will sit once it is the
             // active one, so when it lights up nothing has to move. (Used to scroll to 0, which
             // is only the same spot when the first row happens to be near the top.) The first
@@ -2495,7 +2607,7 @@ export default function PlayerScreen() {
         // is exact, and the wide grace tolerance (1.5 s) used to keep a bar that was behind where it was.
         const check = (log) => {
             const askedAt = Date.now();
-            AudioEngine.getProgress().then(p => {
+            return AudioEngine.getProgress().then(p => {
                 if (!p || !(p.duration > 0) || p.position > p.duration) return;
                 if (p.id && nowIdRef.current && p.id !== nowIdRef.current) return;
                 // The reading was taken somewhere between asking and the answer arriving. Counting it as taken at the
@@ -2519,6 +2631,7 @@ export default function PlayerScreen() {
         const park = () => { if (barRun.current) animPct.setValue(barPctNow()); };
         let prevSt = AppState.currentState;
         const sub = AppState.addEventListener('change', (st) => {
+            const wakeStartedAt = Date.now();
             const was = prevSt; prevSt = st;
             if (st === 'background') { park(); stopBg(); bgTimer = setInterval(park, 1000); return; }
             stopBg();
@@ -2527,8 +2640,9 @@ export default function PlayerScreen() {
             barGraceUntil.current = 0;
             const clockPct = barPctNow();
             if (barRun.current) startAnimRef.current?.(clockPct, false);
-            check(st === 'active');
+            const first = check(st === 'active');
             timers = [150, 450, 1200].map(ms => setTimeout(() => check(false), ms));
+            if (st === 'active') Promise.resolve(first).then(() => logWake('BAR wake', wakeStartedAt));
         });
         return () => { sub.remove(); stopBg(); timers.forEach(clearTimeout); };
         // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -2592,26 +2706,33 @@ export default function PlayerScreen() {
     // re-renders about twice a second (the progress reading) and every render rebuilt ~100 Text elements with fresh
     // style arrays for the list to compare. Built once per change instead.
     const lyricRows = useMemo(() => (lyricsData || []).map((line, i) => {
+                                        const recordRowLayout = (e) => {
+                                            const y = e.nativeEvent.layout.y;
+                                            const h = e.nativeEvent.layout.height;
+                                            lyricsRowYRef.current.set(i, y);
+                                            lyricsRowHRef.current.set(i, h);
+                                            saveLyricsRowLayout(lyricsLayoutCacheKey, lyricsData.length, i, y, h);
+                                            bumpLyricsLayout();
+                                        };
                                         if (!line.text) {
                                             if (!isGapLine(i)) return null;   // an empty timestamp: nothing is drawn (no "...")
-                                            return <View key={i} onLayout={(e) => { lyricsRowYRef.current.set(i, e.nativeEvent.layout.y); lyricsRowHRef.current.set(i, e.nativeEvent.layout.height); bumpLyricsLayout(); }} style={{ height: LYR_LH, marginVertical: LYR_MARGIN }} />;
+                                            return <View key={i} onLayout={recordRowLayout} style={{ height: LYR_LH, marginVertical: LYR_MARGIN }} />;
                                         }
                                         // Plain text, one Text per line, never swapped for another structure, so nothing can
                                         // shift. The top/bottom fade is the MaskedView around this list, not a change to the text.
-                                        const onRowLayout = (e) => { lyricsRowYRef.current.set(i, e.nativeEvent.layout.y); lyricsRowHRef.current.set(i, e.nativeEvent.layout.height); bumpLyricsLayout(); };
                                         const textColor = i === activeLine ? lyricActiveColor : lyricIdleColor;
                                         const shadow = { textShadowColor: base.bg, textShadowOffset: { width: 0, height: 0 }, textShadowRadius: 4 };
                                         return (
                                             <Text
                                                 key={i}
                                                 allowFontScaling={false}
-                                                onLayout={onRowLayout}
+                                                onLayout={recordRowLayout}
                                                 style={[s.lyricLine, { fontSize: LYR_FS, lineHeight: LYR_LH }, shadow, { color: textColor }, i === activeLine && s.lyricLineActive]}
                                             >
                                                 {line.text}
                                             </Text>
                                         );
-    }), [lyricsData, activeLine, lyricActiveColor, lyricIdleColor, base.bg, lyricsGapSec, lyricsSetKey, lyricsFrameEpochRef.current]);
+    }), [lyricsData, activeLine, lyricActiveColor, lyricIdleColor, base.bg, lyricsGapSec, lyricsSetKey, lyricsFrameEpochRef.current, lyricsLayoutCacheKey]);
     const topBarNode = (
             <View style={[s.topBar, frameRotated ? { height: 40, zIndex: 20, paddingHorizontal: 0, marginBottom: 0 } : null]}>
                 {/* no empty slot when the arrow is off, so the title centers between the left edge and the icons.
@@ -2772,7 +2893,7 @@ export default function PlayerScreen() {
                                     // Half the box above the first line and below the last one (in points: a percent padding is
                                     // a share of the WIDTH, which was 40 percent here, so the first line sat above the middle and
                                     // the view could never put it, or the last line, where every other line sits). 7 is a row's margin.
-                                    contentContainerStyle={[s.lyricsContent, { paddingTop: (COVER) * 0.5 - (LYR_HALF + LYR_MARGIN), paddingBottom: (COVER) * 0.5, paddingHorizontal: (frameRotated && lyricsArrows) ? 30 : 6 }]}
+                                    contentContainerStyle={[s.lyricsContent, { paddingTop: (COVER) * 0.5 - (LYR_HALF + LYR_MARGIN), paddingBottom: (COVER) * 0.5, paddingHorizontal: lyricsPadH }]}
                                     showsVerticalScrollIndicator={false}
                                     scrollEnabled={showingLyrics && !lyricsScrollLocked}
                                     onScroll={Animated.event(
@@ -2784,6 +2905,14 @@ export default function PlayerScreen() {
                                     )}
                                     scrollEventThrottle={16}
                                     onContentSizeChange={(_w, h) => {
+                                        // A first open placed from the cached layout: once the content has its
+                                        // real height, make sure the native list sits at that offset before any
+                                        // other placement can run.
+                                        if (h > 0 && lyricsMountSyncRef.current !== null) {
+                                            const y = lyricsMountSyncRef.current;
+                                            lyricsMountSyncRef.current = null;
+                                            lyricsScrollRef.current?.scrollTo({ y, animated: false });
+                                        }
                                         // Scrolling before the content has its height is clamped to the top:
                                         // while the lyrics are still hidden, place again once it is known.
                                         if (h > 0 && !lyricsPlacedRef.current) setLyricsLayoutVersion(v => v + 1);
@@ -2816,7 +2945,7 @@ export default function PlayerScreen() {
                                 </Animated.ScrollView>
                                 {lyricsGhost ? (
                                     <Animated.View pointerEvents="none" style={{ position: 'absolute', left: 0, right: 0, top: 0, bottom: 0, overflow: 'hidden', opacity: lyricsGhostOp }}>
-                                        <View style={{ transform: [{ translateY: -lyricsGhost.offset }], paddingTop: (COVER) * 0.5 - (LYR_HALF + LYR_MARGIN), paddingHorizontal: (frameRotated && lyricsArrows) ? 30 : 6 }}>
+                                        <View style={{ transform: [{ translateY: -lyricsGhost.offset }], paddingTop: (COVER) * 0.5 - (LYR_HALF + LYR_MARGIN), paddingHorizontal: lyricsPadH }}>
                                             {lyricsGhost.data.map((line, i, arr) => {
                                                 if (!line.text) {
                                                     const gap = lyricsGapSec > 0 && !!arr[i + 1] && (arr[i + 1].time - line.time) >= lyricsGapSec;

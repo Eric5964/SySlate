@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { View, Animated, StyleSheet } from 'react-native';
+import { View, Animated, StyleSheet, AppState } from 'react-native';
 import AudioEngine, { Event, usePlaybackState, State } from '../native/AudioEngine';
+import { logWake } from '../utils/wakeWindow';
 
 // A soft, see-through bar visualizer that fills the box it is placed in (a song's cover or
 // its whole row). It is only mounted on the ONE row that is playing, so the audio tap and
@@ -124,8 +125,9 @@ export default function SongVisualizer({ color, mode, radius = 0, size = 0 }) {
             if (playingRef.current && healTries.current < MAX_HEAL_TRIES && nowMs - Math.max(lastEvent.current, mountedAt.current) > 300 && nowMs - lastHeal > 1500) {
                 lastHeal = nowMs;
                 healTries.current += 1;
-                console.log(`[VIZ] no readings while playing, putting the tap in again (try ${healTries.current}/${MAX_HEAL_TRIES})`);
+                console.log(`[VIZ] re-tap (try ${healTries.current}/${MAX_HEAL_TRIES}) appState=${AppState.currentState}`);
                 AudioEngine.setVisualizerEnabled(true);
+                logWake('VIZ re-tap', nowMs);
             }
             for (let i = 0; i < bars; i++) {
                 const pos = (i / Math.max(1, bars - 1)) * (nb - 1);

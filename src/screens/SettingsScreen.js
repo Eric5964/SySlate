@@ -19,6 +19,7 @@ import { squircle } from '../utils/squircle';
 import { useCorners } from '../utils/corners';
 import { MODE_PARTS, modeId } from '../utils/shuffle';
 import PureSlider from '../components/PureSlider';
+import SyncSection from '../components/SyncSection';
 import EQGraph from '../components/EQGraph';
 import ScreenBackground from '../components/ScreenBackground';
 import TopBarBack from '../components/TopBarFade';
@@ -167,7 +168,7 @@ function LiveSwitch({ value, onValueChange, ...rest }) {
 }
 
 const CHIP_H = 44;
-const HOLD_MS = 450;
+const HOLD_MS = 300;
 // The EQ preset chips: two columns, hold one and drag it to a new spot (like the playlists).
 // Every chip sits at an absolute slot, so the others slide out of the way smoothly.
 function EQChipGrid({ presets, onReorder, scrollRef, base, renderChip }) {
@@ -2109,7 +2110,12 @@ export default function SettingsScreen() {
                     </TouchableOpacity>
                 </Section>
 
-                </>)}
+                </>
+                )}
+
+                <Section title="Syncing" simple>
+                    <SyncSection />
+                </Section>
 
             </SettingsViewCtx.Provider>
             </ScrollView>
@@ -2329,6 +2335,7 @@ const SECTION_KW = {
     'Music & Library': 'music location folder path files library rescan refresh scan iphone slow lag fast battery',
     'Listening Stats': 'stats listening plays most played hours top',
     'Backup & Restore': 'backup restore export import settings covers pictures auto transfer',
+    'Syncing': 'sync syncing device devices pair pairing remote control live lyrics offline transfer musicsync qr code',
     'Reset': 'reset defaults all',
     'Debug': 'debug log',
 };

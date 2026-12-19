@@ -262,7 +262,12 @@ export function PreferencesProvider({ children }) {
         getLyricsOverCover().then(setLyricsOverCoverState);
         getKeepScreenAwake().then(setKeepScreenAwakeState);
         // Mirrored to the native side only once the real values are known (not the defaults while loading).
-        getSiriSettings().then((v) => { siriRef.current = v; setSiriState(v); syncSiriSettings(v); });
+        getSiriSettings().then((v) => {
+            siriRef.current = v;
+            setSiriState(v);
+            // A failed read returns SIRI_DEFAULTS as the "unknown" value; mirroring that would turn Siri off natively.
+            if (v !== SIRI_DEFAULTS) syncSiriSettings(v);
+        });
         getStatusBar().then(setStatusBarState);
         // One-time: a square cover from the old separate shape switch became
         // the single Shape row's Sharp choice.

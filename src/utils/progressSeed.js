@@ -3,5 +3,14 @@
 // player reads it so its progress bar is drawn on its very first frame instead
 // of popping in once the first position reading arrives.
 let seed = null;
-export const setProgressSeed = (s) => { seed = s; };
+const fmtNum = (v) => (Number.isFinite(v) ? v.toFixed(2) : '0.00');
+export const setProgressSeed = (s, why = '') => {
+    const prev = seed;
+    seed = s;
+    if (s) {
+        console.log(`[BAR] seed set: ${s.id} pos=${fmtNum(s.position)} dur=${fmtNum(s.duration)}${why ? ' (' + why + ')' : ''}`);
+    } else if (prev) {
+        console.log(`[BAR] seed cleared: ${prev.id} (${why || 'unspecified'})`);
+    }
+};
 export const getProgressSeed = () => seed;

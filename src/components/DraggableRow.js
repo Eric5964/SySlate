@@ -15,6 +15,8 @@ import { LongPressGestureHandler, PanGestureHandler, State as GHState } from 're
 // PlaylistDetailScreen (playlist song reordering) so both use identical,
 // already-exercised gesture logic instead of two separate copies drifting
 // apart over time.
+const DRAG_HOLD_MS = 300;
+
 export default function DraggableRow({ dragKey, disabled, onDragStart, onDragMove, onDragEnd, children }) {
     const longPressRef = useRef(null);
     const panRef = useRef(null);
@@ -47,7 +49,7 @@ export default function DraggableRow({ dragKey, disabled, onDragStart, onDragMov
         <LongPressGestureHandler
             ref={longPressRef}
             enabled={!disabled}
-            minDurationMs={500}
+            minDurationMs={DRAG_HOLD_MS}
             maxDist={999999}
             simultaneousHandlers={panRef}
             onHandlerStateChange={onLongPressStateChange}

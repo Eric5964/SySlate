@@ -1,4 +1,5 @@
 import { setPlayingIdForSync, processPendingDeletes } from '../utils/mirrorSync';
+import { isSyncPlaybackHooksActive, syncBeforeLocalPlay, syncAfterLocalPlay } from '../sync/playbackHook';
 import * as FileSystem from 'expo-file-system';
 import React, { createContext, useContext, useState, useCallback, useRef, useEffect, useMemo } from 'react';
 import { AppState, Image } from 'react-native';
@@ -30,8 +31,24 @@ import { prefetchCover } from '../utils/coverPrefetch';
 import { getLyrics } from '../utils/lyrics';
 import { setProgressSeed } from '../utils/progressSeed';
 import { setVizPending, clearVizPending } from '../utils/vizPending';
+import { logWake } from '../utils/wakeWindow';
 
 const Ctx = createContext(null);
+
+// Update-27 B7: duration trail. tag = the song's stored/library duration on the native queue copy passed with the
+// event, engine = the length just measured from the file, matcher = the duration JS's progress matcher currently
+// holds for the song (queue slot after any measured overwrite).
+const fmtDur = (v) => (Number.isFinite(Number(v)) ? Number(v).toFixed(2) : '?');
+const logDur = (stage, track, tag, engine, matcher) => {
+    const title = track?.ourTitle ?? track?.title ?? track?.id ?? '?';
+    const tagN = Number(tag) || 0;
+    const engN = Number(engine) || 0;
+    const mat = Number(matcher) || 0;
+    console.log(`[DUR] ${stage} song=${title} tag=${fmtDur(tagN)} engine=${fmtDur(engN)} matcher=${fmtDur(mat)}`);
+    if (tagN > 0 && engN > 0 && Math.abs(tagN - engN) > 2) {
+        console.log(`[DUR] mismatch ${Math.abs(tagN - engN).toFixed(2)}s ${stage} song=${title} tag=${fmtDur(tagN)} engine=${fmtDur(engN)} matcher=${fmtDur(mat)}`);
+    }
+};
 
 // Smart shuffle needs each song's play count to weight the order, and that
 // lives in async storage, so every queue build goes through this.
@@ -374,10 +391,11 @@ export function PlaybackProvider({ children, engineReady = true, onRestored }) {
         let lastActiveAt = Date.now();
         const sub = AppState.addEventListener('change', (st) => {
             if (st !== 'active') return;
+            const wakeStartedAt = Date.now();
             const now = Date.now();
-            if (now - lastActiveAt < 120000) return;
+            if (now - lastActiveAt < 120000) { logWake('cover prefetch wake skipped', wakeStartedAt); return; }
             lastActiveAt = now;
-            run();
+            Promise.resolve(run()).then(() => logWake('cover prefetch wake', wakeStartedAt));
         });
         return () => { cancelled = true; timers.forEach(clearTimeout); sub.remove(); };
     }, [currentTrack?.id, currentTrack?._qid, currentTrack?.artwork]);
@@ -659,7 +677,19 @@ export function PlaybackProvider({ children, engineReady = true, onRestored }) {
             pc.lastAt = now;
             if (!pc.credited && pc.listened >= duration * 0.5) {
                 pc.credited = true;
-                incrementPlayCount(track, duration, libraryFor(track));
+                if (isSyncPlaybackHooksActive()) {
+                    // Optional Syncing layer: capture baseline / apply pending
+                    // totals before the local increment, then append the
+                    // trackPlayed event. When the feature is OFF this branch
+                    // is never taken and the original call runs unchanged.
+                    const libSong = libraryFor(track);
+                    syncBeforeLocalPlay(track, libSong)
+                        .then(() => incrementPlayCount(track, duration, libSong))
+                        .then(() => syncAfterLocalPlay(track, libSong, duration))
+                        .catch(() => { });
+                } else {
+                    incrementPlayCount(track, duration, libraryFor(track));
+                }
             }
         });
         return () => sub.remove();
@@ -750,7 +780,8 @@ export function PlaybackProvider({ children, engineReady = true, onRestored }) {
     // sheet reads the native queue, so it must not rebuild during this window (Priority vanished for the whole crossfade).
     const queueFrozenRef = useRef(0);
     useEffect(() => {
-        const sub = AudioEngine.addEventListener(Event.PlaybackTrackChanged, async ({ nextTrack }) => {
+        const sub = AudioEngine.addEventListener(Event.PlaybackTrackChanged, async (ev) => {
+            const { nextTrack } = ev || {};
             const seq = ++trackChangeSeqRef.current;
             if (nextTrack === null || nextTrack === undefined) return;
             setPlayBlocked(false);   // a song was loaded: Play works again after a replaced song
@@ -761,6 +792,8 @@ export function PlaybackProvider({ children, engineReady = true, onRestored }) {
                     track = await AudioEngine.getTrack(nextTrack);
                 }
                 if (!track) return;
+                if (ev?.durDone) logDur('crossfade done', track, ev.tagDur, ev.engineDur, track.duration);
+                else if (ev?.duration > 0) logDur('track change', track, ev.tagDur, ev.duration, track.duration);
                 if (seq !== trackChangeSeqRef.current) return; // a newer change already took over
                 // Attach an already-known cover in the SAME update that
                 // switches the track, so the new song never renders once
@@ -991,6 +1024,45 @@ export function PlaybackProvider({ children, engineReady = true, onRestored }) {
                 setPriorityQueue(priority);
                 return priority;
             } catch (e) { console.error('addToQueue:', e); return priorityRef.current; }
+        };
+        const next = addQueueLockRef.current.then(run, run);
+        addQueueLockRef.current = next;
+        return next;
+    }, []);
+
+    // Additive helper for optional remote control: appends to the logical
+    // queue end (loaded by the normal top-up/loop path) without disturbing
+    // the priority zone. Existing queue functions above are unchanged.
+    const appendToQueue = useCallback((song, sourceName) => {
+        if (!song?.id) return Promise.resolve(priorityRef.current);
+        if (sourceName) queueSourceRef.current[song.id] = sourceName;
+        const run = async () => {
+            try {
+                const currentIndex = await AudioEngine.getCurrentTrack();
+                if (currentIndex === null || currentIndex === undefined) return priorityRef.current;
+                logicalQueueRef.current = [...logicalQueueRef.current, song];
+                const pl = playlistRef.current;
+                if (pl) {
+                    const nextPl = {
+                        ...pl,
+                        queue: [...(Array.isArray(pl.queue) ? pl.queue : []), song],
+                    };
+                    playlistRef.current = nextPl;
+                    setCurrentPlaylist(nextPl);
+                    if (pl.path) {
+                        try {
+                            const existing = await getSession(pl.path);
+                            await setSession(pl.path, { ...existing, queue: nextPl.queue });
+                        } catch { }
+                    }
+                }
+                setQueueEpoch(e => e + 1);
+                await topUpQueueIfNeeded();
+                return priorityRef.current;
+            } catch (e) {
+                console.error('appendToQueue:', e);
+                return priorityRef.current;
+            }
         };
         const next = addQueueLockRef.current.then(run, run);
         addQueueLockRef.current = next;
@@ -2219,7 +2291,7 @@ export function PlaybackProvider({ children, engineReady = true, onRestored }) {
             // moment longer to load).
             try {
                 const cur0 = queue[last.index];
-                if (cur0 && cur0.duration > 0) setProgressSeed({ id: cur0.id, qid: cur0._qid, position: Math.max(0, last.position || 0), duration: cur0.duration });
+                if (cur0 && cur0.duration > 0) setProgressSeed({ id: cur0.id, qid: cur0._qid, position: Math.max(0, last.position || 0), duration: cur0.duration }, 'session restore');
                 if (cur0?.artwork) {
                     Image.prefetch(cur0.artwork).catch(() => { });
                     const thumb = listArtUri(cur0.artwork);
@@ -2607,7 +2679,8 @@ export function PlaybackProvider({ children, engineReady = true, onRestored }) {
         let wake = [];
         const sub = AppState.addEventListener('change', (state) => {
             if (state !== 'active') return;
-            followNative();
+            const wakeStartedAt = Date.now();
+            Promise.resolve(followNative()).then(() => logWake('NP resync wake', wakeStartedAt));
             // Native can still be settling right after the app wakes (a song that ended while it was away): ask again.
             wake.forEach(clearTimeout);
             wake = [setTimeout(() => followNative(), 400), setTimeout(() => followNative(), 1300)];
@@ -2727,13 +2800,13 @@ export function PlaybackProvider({ children, engineReady = true, onRestored }) {
         currentPlaylist, currentTrack, shuffleOn, shuffleMode, eqPresetId, singleLoop, priorityQueue, queueSource, queueEpoch,
         loadPlaylist, playSongFromPlaylist, playPlaylistOrdered, playPlaylistShuffled, restoreSession, isPlaylistActionInFlight,
         toggleShuffle, changeShuffleMode, toggleSingleLoop, changeEQPreset, saveSession, songEQMap, assignSongEQ, playlistEQMap, assignPlaylistEQ, eqLayer, eqOverride,
-        addToQueue, removeFromQueue, promoteToQueue, moveInQueue, libraryFor, jumpToQueueIndex, queueFrozenRef, queuePlaylistNext, holdPlaybackForReplace, releasePlaybackHold, replaceSongsInPlayback, dropSongsFromPlayback,
+        addToQueue, appendToQueue, removeFromQueue, promoteToQueue, moveInQueue, libraryFor, jumpToQueueIndex, queueFrozenRef, queuePlaylistNext, holdPlaybackForReplace, releasePlaybackHold, replaceSongsInPlayback, dropSongsFromPlayback,
         sleepTimerEndAt, sleepAtTrackEnd, setSleepTimer, setSleepTimerAtTrackEnd, cancelSleepTimer, playbackRate, setPlaybackRate,
     }), [
         currentPlaylist, currentTrack, shuffleOn, shuffleMode, eqPresetId, singleLoop, priorityQueue, queueSource, queueEpoch,
         loadPlaylist, playSongFromPlaylist, playPlaylistOrdered, playPlaylistShuffled, restoreSession, isPlaylistActionInFlight,
         toggleShuffle, changeShuffleMode, toggleSingleLoop, changeEQPreset, saveSession, songEQMap, assignSongEQ, playlistEQMap, assignPlaylistEQ, eqLayer, eqOverride,
-        addToQueue, removeFromQueue, promoteToQueue, moveInQueue, libraryFor, jumpToQueueIndex, queueFrozenRef, queuePlaylistNext, holdPlaybackForReplace, releasePlaybackHold, replaceSongsInPlayback, dropSongsFromPlayback,
+        addToQueue, appendToQueue, removeFromQueue, promoteToQueue, moveInQueue, libraryFor, jumpToQueueIndex, queueFrozenRef, queuePlaylistNext, holdPlaybackForReplace, releasePlaybackHold, replaceSongsInPlayback, dropSongsFromPlayback,
         sleepTimerEndAt, sleepAtTrackEnd, setSleepTimer, setSleepTimerAtTrackEnd, cancelSleepTimer, playbackRate, setPlaybackRate,
     ]);
 

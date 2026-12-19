@@ -19,6 +19,11 @@ import { startDebugLogCapture } from './utils/debugLog';
 // Xcode/console on a sideloaded GH-Actions build).
 startDebugLogCapture();
 
+const BOOT_T0 = Date.now();
+const BOOT_SEEN = new Set();
+const bootLog = (label) => { console.log(`[BOOT] t+${Date.now() - BOOT_T0}ms ${label}`); };
+const bootLogOnce = (key, label) => { if (BOOT_SEEN.has(key)) return; BOOT_SEEN.add(key); bootLog(label); };
+
 // Real cause of the background image (and, before it, any custom base
 // color) never actually showing through: NavigationContainer was never
 // given a `theme` prop, so it silently used React Navigation's own default
@@ -36,6 +41,8 @@ startDebugLogCapture();
 const NAV_THEME = { ...DarkTheme, colors: { ...DarkTheme.colors, background: 'transparent', card: 'transparent' } };
 
 import { PlaybackProvider } from './context/PlaybackContext';
+import { SyncProvider } from './sync/SyncProvider';
+import SyncSessionBar from './components/SyncSessionBar';
 import SiriBridge from './components/SiriBridge';
 import { ThemeProvider, useTheme } from './context/ThemeContext';
 import { PreferencesProvider, usePreferences } from './context/PreferencesContext';
@@ -62,6 +69,7 @@ import { getPlaylistCovers } from './utils/storage';
 import { subscribeLibraryDirty } from './utils/mirrorSync';
 import { fillSongDurations } from './utils/durations';
 import { BACK_GESTURE_VELOCITY_IMPACT } from './utils/layout';
+import { inWakeWindow } from './utils/wakeWindow';
 
 // Real cause of "background is a mixture of all screens" (torn/overlapping
 // content from two different tabs painting at once, e.g. Playlists' grid
@@ -384,6 +392,7 @@ function AppInner() {
         })();
     }, [playerReady]);
     const { ready: themeReady, base } = useTheme();
+    useEffect(() => { if (themeReady) bootLogOnce('themeReady', 'themeReady'); }, [themeReady]);
     const { showSongCovers, keepScreenAwake, backgroundImageEnabled, backgroundImageUri, statusBar } = usePreferences();
     // Plainer screen transitions while iOS Low Power Mode is on (see utils/liteMotion.js). The native
     // answer is asked again each time the app comes back to the front (Low Power Mode is usually switched in Control Center).
@@ -481,11 +490,12 @@ function AppInner() {
         try {
             const covers = await getPlaylistCovers();
             // Warm what we can, but never hold the splash screen more than
-            // ~0.8s for it (the library scan runs alongside, so this mostly overlaps with it). Anything not warm by then just loads as it shows.
+            // ~0.4s for it (the library scan runs alongside, so this mostly overlaps with it). Anything not warm by then just loads as it shows.
             await Promise.race([
                 Promise.all(Object.values(covers).filter(Boolean).map(uri => Image.prefetch(uri).catch(() => { }))),
-                new Promise(r => setTimeout(r, 800)),
+                new Promise(r => setTimeout(r, 400)),
             ]);
+            bootLogOnce('covers', 'cover prefetch done');
             return covers;
         } catch { return null; }
     }, []);
@@ -522,7 +532,8 @@ function AppInner() {
             // the whole point is the UI doesn't render until images are
             // already in RN's cache, otherwise this preload step does
             // nothing to prevent the first-render flash it's meant to fix.
-            const [firstLib, covers] = await Promise.all([scanLibrary(), prefetchPlaylistCovers()]);
+            const scan = scanLibrary().then((res) => { if (seq === reloadSeq.current) bootLogOnce('scan', 'library scan done'); return res; });
+            const [firstLib, covers] = await Promise.all([scan, prefetchPlaylistCovers()]);
             if (seq !== reloadSeq.current) return;   // a newer scan was started: its result wins
             let lib = firstLib;
             // Songs whose tags were never read still carry the single artist guessed from the file
@@ -549,7 +560,7 @@ function AppInner() {
             }
             setLibrary({ playlists: lib.playlists, allSongs: lib.allSongs, scanPath: lib.scanPath ?? '', scanError: lib.scanError ?? null, covers: covers ?? {} });
         } catch (e) { console.error('reload:', e); }
-        finally { releaseHold(); if (seq === reloadSeq.current) setWarm(null); }
+        finally { releaseHold(); if (seq === reloadSeq.current) { bootLogOnce('warmFalse', 'warm false'); setWarm(null); } }
     }, [prefetchPlaylistCovers]);
     reloadRef.current = reload;
 
@@ -601,6 +612,7 @@ function AppInner() {
             // gates its restore effect on it rather than relying on render
             // order alone.
             setPlayerReady(true);
+            bootLogOnce('playerReady', 'playerReady');
         })();
     }, []);
 
@@ -653,26 +665,43 @@ function AppInner() {
     // screens a short moment to paint and decode their covers before it fades.
     const [sessionRestored, setSessionRestored] = useState(false);
     const [restoreDone, setRestoreDone] = useState(false);   // the real signal, without the loading screen's time cap
-    const handleRestored = useCallback(() => { setSessionRestored(true); setRestoreDone(true); }, []);
+    const handleRestored = useCallback(() => { bootLogOnce('session', 'session restored'); setSessionRestored(true); setRestoreDone(true); }, []);
     // Freeze detector for the debug log: says when the app's JavaScript was blocked while on screen.
     useEffect(() => {
         let last = Date.now();
+        let lastActiveAt = AppState.currentState === 'active' ? last : 0;
         const id = setInterval(() => {
             const now = Date.now();
-            if (AppState.currentState === 'active' && now - last > 600) console.log(`[PERF] app froze for about ${now - last - 200} ms`);
+            const gap = now - last;
+            // Only a gap measured entirely since the last active event counts; a tick that runs before the active handler
+            // after background is ignored (lastActiveAt is 0 then), so a gap spanning background never logs a freeze.
+            if (AppState.currentState === 'active' && lastActiveAt > 0 && last >= lastActiveAt) {
+                if (inWakeWindow(3000, now)) {
+                    if (gap > 250) console.log(`[PERF] wake window stall ${gap - 200} ms`);
+                } else if (gap > 600) {
+                    console.log(`[PERF] app froze for about ${gap - 200} ms`);
+                }
+            }
             last = now;
         }, 200);
-        const sub = AppState.addEventListener('change', () => { last = Date.now(); });
+        const sub = AppState.addEventListener('change', (st) => {
+            const now = Date.now();
+            if (st === 'active') lastActiveAt = now;
+            else lastActiveAt = 0;
+            last = now;
+        });
         return () => { clearInterval(id); sub.remove(); };
     }, []);
-    useEffect(() => { const t = setTimeout(() => setSessionRestored(true), 2500); return () => clearTimeout(t); }, []);
+    useEffect(() => { const t = setTimeout(() => { bootLogOnce('sessionCap', 'session restored (2.5s cap)'); setSessionRestored(true); }, 2500); return () => clearTimeout(t); }, []);
     useEffect(() => {
         if (!playerReady || !themeReady || !sessionRestored || warm) return;
         const settle = setTimeout(() => {
+            bootLogOnce('fadeStart', 'overlay fade start');
             Animated.timing(overlayOpacity, { toValue: 0, duration: 160, useNativeDriver: true }).start(() => {
                 setShowOverlay(false);
+                bootLogOnce('overlayGone', 'overlay gone');
             });
-        }, 250);
+        }, 100);
         return () => clearTimeout(settle);
     }, [playerReady, themeReady, sessionRestored, warm]);
 
@@ -692,6 +721,7 @@ function AppInner() {
             <PersistentBackgroundImage />
             <LibraryContext.Provider value={libraryContextValue}>
                 <PlaybackProvider engineReady={playerReady} onRestored={handleRestored}>
+                    <SyncProvider>
                     <SiriBridge ready={restoreDone} />
                     <NavigationContainer theme={NAV_THEME}>
                         {/* transparent, not base.bg — a stack screen's card
@@ -763,6 +793,8 @@ function AppInner() {
                             />
                         </Root.Navigator>
                     </NavigationContainer>
+                    <SyncSessionBar />
+                    </SyncProvider>
                 </PlaybackProvider>
             </LibraryContext.Provider>
             {showOverlay && (

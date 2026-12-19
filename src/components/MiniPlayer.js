@@ -17,6 +17,7 @@ import { squircle } from '../utils/squircle';
 import ArtistText from './ArtistText';
 import { PILL_H, PILL_COVER, PILL_COVER_PAD } from '../utils/layout';
 import { getProgressSeed } from '../utils/progressSeed';
+import { logWake } from '../utils/wakeWindow';
 import { getDeviceOrientation, isLandscapeOrientation } from '../native/deviceOrientation';
 import { useCorners } from '../utils/corners';
 
@@ -73,6 +74,7 @@ export default function MiniPlayer({ withTabBar = true }) {
     // effect — it always does. A short ticker just extrapolates forward in
     // plain JS between real polls instead of running an Animated.timing
     // that has its own start/stop state to get out of sync.
+    const basisSourceRef = useRef('none');
     const basisRef = useRef((() => {
         // A restored paused song already knows where it is before the first
         // reading arrives: draw the bar from that on the very first frame
@@ -80,8 +82,10 @@ export default function MiniPlayer({ withTabBar = true }) {
         // the engine reports a real position for it.
         const seed = getProgressSeed();
         if (seed && seed.id === currentTrack?.id && seed.duration > 0 && (!seed.qid || !currentTrack?._qid || seed.qid === currentTrack._qid)) {
+            basisSourceRef.current = 'seed';
             return { position: seed.position, duration: seed.duration, at: Date.now() };
         }
+        basisSourceRef.current = progress.duration > 0 ? 'engine' : 'none';
         return { position: progress.position, duration: progress.duration, at: Date.now() };
     })());
     const [, forceTick] = useState(0);
@@ -91,6 +95,7 @@ export default function MiniPlayer({ withTabBar = true }) {
     if (lastTrackIdRef.current !== slotKey) {
         const seed = getProgressSeed();
         if (seed && seed.id === currentTrack?.id && seed.duration > 0 && (!seed.qid || !currentTrack?._qid || seed.qid === currentTrack._qid)) {
+            basisSourceRef.current = 'seed';
             basisRef.current = { position: seed.position, duration: seed.duration, at: Date.now() };
         }
     }
@@ -108,6 +113,7 @@ export default function MiniPlayer({ withTabBar = true }) {
             const idAtChange = currentTrack?.id;
             const seed = getProgressSeed();
             if (seed && seed.id === idAtChange && seed.duration > 0 && (!seed.qid || !currentTrack?._qid || seed.qid === currentTrack._qid)) {
+                basisSourceRef.current = 'seed';
                 basisRef.current = { position: seed.position, duration: seed.duration, at: Date.now() };
                 forceTick(t => t + 1);
                 return;
@@ -115,6 +121,7 @@ export default function MiniPlayer({ withTabBar = true }) {
             const lp = peekLastProgress();
             if (lp && lp.duration > 0 && idAtChange && lp.id === idAtChange && Date.now() - lp.at < 1200 && lp.position <= 40) {
                 const adv = isPlaying ? ((Date.now() - lp.at) / 1000) * (playbackRate || 1) : 0;
+                basisSourceRef.current = 'engine';
                 basisRef.current = { position: Math.min(lp.duration, lp.position + adv), duration: lp.duration, at: Date.now() };
                 forceTick(t => t + 1);
                 return;
@@ -126,11 +133,13 @@ export default function MiniPlayer({ withTabBar = true }) {
             // Same rule as the main bar: a song shown at the start of its transition counts from then; a crossfade's own
             // halfway guess is only used if the engine has not answered within 90 ms (a wrong guess flashed 0:01).
             const estSec = flip ? (isPlaying ? Math.min(3, Math.max(0, (Date.now() - flip.at) / 1000 - 0.08)) : 0) : 0;
+            basisSourceRef.current = 'none';
             basisRef.current = { position: estDur > 0 ? Math.min(estSec, estDur) : 0, duration: estDur, at: Date.now() };
             if (!flip && crossfadeEnabled && isPlaying && estDur > 0) {
                 const guessSec = Math.min(estDur, ((wasNearEnd ? crossfadeDurationEndOfTrack : crossfadeDuration) || 0) / 2);
                 setTimeout(() => {
                     if (settledRef.current || lastTrackIdRef.current !== trackAtChange) return;
+                    basisSourceRef.current = 'none';
                     basisRef.current = { position: guessSec, duration: estDur, at: Date.now() };
                     forceTick(t => t + 1);
                 }, 90);
@@ -144,12 +153,14 @@ export default function MiniPlayer({ withTabBar = true }) {
                     const usable = p?.duration > 0 && !(idAtChange && p.id && p.id !== idAtChange) && p.position <= p.duration && p.position <= 40;
                     if (!usable) { retry(); return; }
                     settledRef.current = true;
+                    basisSourceRef.current = 'engine';
                     basisRef.current = { position: p.position, duration: p.duration, at: Date.now() };
                     forceTick(t => t + 1);
                 }).catch(retry);
             };
             trySeed();
         } else {
+            basisSourceRef.current = progress.duration > 0 ? 'engine' : 'none';
             basisRef.current = { position: progress.position, duration: progress.duration, at: Date.now() };
         }
         forceTick(t => t + 1);
@@ -171,13 +182,15 @@ export default function MiniPlayer({ withTabBar = true }) {
         const fix = () => AudioEngine.getProgress().then(p => {
             if (!(p?.duration > 0) || p.position > p.duration) return;
             if (curIdRef.current && p.id && p.id !== curIdRef.current) return;
+            basisSourceRef.current = 'engine';
             basisRef.current = { position: p.position, duration: p.duration, at: Date.now() };
             forceTick(t => t + 1);
         }).catch(() => { });
         const sub = AppState.addEventListener('change', (st) => {
             if (st !== 'active') return;
+            const wakeStartedAt = Date.now();
             timers.forEach(clearTimeout);
-            fix();
+            Promise.resolve(fix()).then(() => logWake('mini bar wake', wakeStartedAt));
             timers = [150, 450, 1200].map(ms => setTimeout(fix, ms));
         });
         return () => { sub.remove(); timers.forEach(clearTimeout); };
@@ -193,17 +206,35 @@ export default function MiniPlayer({ withTabBar = true }) {
         AudioEngine.getProgress().then(p => {
             if (cancelled || lastTrackIdRef.current !== trackAtStart || !(p?.duration > 0)) return;
             if (idAtStart && p.id && p.id !== idAtStart) return;
+            basisSourceRef.current = 'engine';
             basisRef.current = { position: p.position, duration: p.duration, at: Date.now() };
             forceTick(t => t + 1);
         }).catch(() => { });
         return () => { cancelled = true; };
     }, [isPlaying]);
 
+    const firstPaintRef = useRef(false);
+    const lastShownRef = useRef({ key: null, position: 0, duration: 0 });
+
     if (!currentTrack) return null;
 
     const bottom = (withTabBar ? TAB_BAR_HEIGHT : 0) + insets.bottom + 6;
     const title = currentTrack.ourTitle ?? currentTrack.title ?? '';
     const artwork = listArtUri(currentTrack.artwork);
+    const shownBasis = basisRef.current || { position: 0, duration: 0 };
+    if (!firstPaintRef.current) {
+        firstPaintRef.current = true;
+        console.log(`[BAR] first paint: source=${basisSourceRef.current} pos=${(shownBasis.position || 0).toFixed(2)} dur=${(shownBasis.duration || 0).toFixed(2)}`);
+    }
+    {
+        const prevShown = lastShownRef.current;
+        const loaded = isPlaying || playbackState.state === State.Ready || playbackState.state === State.Paused;
+        if (loaded && prevShown.key === slotKey && prevShown.position > 0.5 && (shownBasis.position || 0) <= 0.05) {
+            const why = `source=${basisSourceRef.current} was=${prevShown.position.toFixed(2)}/${prevShown.duration.toFixed(2)} now=${(shownBasis.position || 0).toFixed(2)}/${(shownBasis.duration || 0).toFixed(2)} playing=${isPlaying} state=${playbackState.state} poll=${Number(progress.position || 0).toFixed(2)}/${Number(progress.duration || 0).toFixed(2)} stale=${!!progress.stale} estimated=${!!progress.estimated} held=${!!progress.held} seed=${getProgressSeed() ? 'yes' : 'no'}`;
+            console.log(`[BAR] bar went to 0 (${why}, track=${title})`);
+        }
+        lastShownRef.current = { key: slotKey, position: shownBasis.position || 0, duration: shownBasis.duration || 0 };
+    }
 
     // The app stays portrait. When the phone is already sideways and the
     // Player is set to Auto, the Player opens with a short fade and draws its

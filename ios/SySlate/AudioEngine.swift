@@ -518,6 +518,7 @@ class AudioEngine: RCTEventEmitter {
     override init() {
         super.init()
         AudioEngine.siriInstance = self
+        SiriTrace.markProcessStarted()
         beginDeviceOrientationTrackingIfNeeded()
         // The old per-device "no autoplay on connect" list is gone. Clear it
         // once so nothing stale is left in UserDefaults.
@@ -1408,9 +1409,13 @@ class AudioEngine: RCTEventEmitter {
             DispatchQueue.main.async { [weak self] in self?.handleAppDidBecomeActive(notification) }
             return
         }
+        let wakeStartedAt = Date()
         if interruptionActive { return }
         if state == .playing, displayedAsPaused != true {
-            if Date().timeIntervalSince(lastReclaimAt) < 5 { return }
+            if Date().timeIntervalSince(lastReclaimAt) < 5 {
+                debugLog(String(format: "[WAKE] NP re-send wake took %.1fms (skipped, recent reclaim)", Date().timeIntervalSince(wakeStartedAt) * 1000))
+                return
+            }
             // Only claim again when what we last told iOS is missing or says "not playing" (or a reclaim is already
             // pending). Clearing and rewriting the entry makes iOS treat it as a new claim, and a car display then
             // refreshes (flashes the track, resets) every time the app comes to the foreground, even though it was
@@ -1421,13 +1426,16 @@ class AudioEngine: RCTEventEmitter {
             let looksWrong = needsNowPlayingReclaim || info == nil || center.playbackState != .playing || rate <= 0
             if !looksWrong {
                 debugLog("[NP] app became active while playing: Now Playing already says playing, leaving it alone")
+                debugLog(String(format: "[WAKE] NP re-send wake took %.1fms (already playing)", Date().timeIntervalSince(wakeStartedAt) * 1000))
                 return
             }
             debugLog("[NP] app became active while playing: claiming Now Playing again so iOS shows playing")
             reclaimNowPlaying()
+            debugLog(String(format: "[WAKE] NP re-send wake took %.1fms (reclaimed)", Date().timeIntervalSince(wakeStartedAt) * 1000))
         } else if state != .playing, displayedAsPaused != false {
             debugLog("[NP] app became active while paused: sending paused to iOS again")
             updateNowPlayingInfo()
+            debugLog(String(format: "[WAKE] NP re-send wake took %.1fms (paused)", Date().timeIntervalSince(wakeStartedAt) * 1000))
         }
     }
 
@@ -2083,6 +2091,7 @@ class AudioEngine: RCTEventEmitter {
         if let t = track, duration > 0, position.isFinite {
             body["position"] = max(0, position)
             body["duration"] = duration
+            body["tagDur"] = t.duration ?? 0
             body["id"] = t.id
             body["qid"] = t.qid ?? ""
         }
@@ -2907,6 +2916,28 @@ class AudioEngine: RCTEventEmitter {
             scheduleCrossfadeLeadIn()
             return
         }
+        // B1: a Play/resume ramp-in that is still under way when the crossfade
+        // window arrives must not be taken over by the crossfade's own curve.
+        // Advance as a plain track change instead, so JS's normal ramp-in
+        // fades the next song in over the configured Audio Ramp duration.
+        if rampInProgressInCrossfadeWindow() {
+            let left = max(0, currentDurationSeconds() - currentPositionSeconds())
+            debugLog(String(format: "[RAMP] resume landed in the crossfade window (left %.2fs): crossfade skipped, plain advance with ramp", left))
+            crossfadeSelfLoop = false
+            if repeatMode == .track {
+                loadAndScheduleCurrentTrack(autoPlay: true, announceChange: false)
+                return
+            }
+            var nextIndex = idx + 1
+            if nextIndex >= queue.count {
+                guard repeatMode == .queue else { return }
+                nextIndex = 0
+            }
+            guard nextIndex >= 0, nextIndex < queue.count else { return }
+            currentIndex = nextIndex
+            loadAndScheduleCurrentTrack(autoPlay: true)
+            return
+        }
         if repeatMode == .track {
             crossfadeSelfLoop = true
             startCrossfade(toIndex: idx, duration: crossfadeLeadDurationSeconds ?? crossfadeDurationEndOfTrackSeconds, why: "lead-in timer, loop")
@@ -3172,6 +3203,12 @@ class AudioEngine: RCTEventEmitter {
         // requested for ramping generally.
         let incomingDuration = queue[newIndex].duration ?? 0
         let incomingLongEnough = incomingDuration <= 0 || incomingDuration >= crossfadeDuration * 2
+        // B1: plain (non-manual) advances also respect a play/resume ramp-in.
+        let rampInProgress = !isManualSkip && rampInProgressInCrossfadeWindow()
+        if rampInProgress, crossfadeEnabled, crossfadeDuration > 0.05, incomingLongEnough, autoPlay, !isCrossfading, state == .playing {
+            let left = max(0, currentDurationSeconds() - currentPositionSeconds())
+            debugLog(String(format: "[RAMP] resume landed in the crossfade window (left %.2fs): crossfade skipped, plain advance with ramp", left))
+        }
         // Real bug found here: this used to require direction == 1, so the
         // Previous button could never crossfade at all, even with it on —
         // it always did a plain cut. startCrossfade(toIndex:duration:)
@@ -3183,7 +3220,7 @@ class AudioEngine: RCTEventEmitter {
         // (fireCrossfadeLeadIn, the only caller for the natural
         // end-of-track case, always passes direction: 1), so this doesn't
         // need an isManualSkip check alongside it to stay scoped correctly.
-        if !suppressCrossfade, crossfadeEnabled, crossfadeDuration > 0.05, incomingLongEnough, autoPlay, (direction == 1 || direction == -1), !isCrossfading, state == .playing {
+        if !rampInProgress, !suppressCrossfade, crossfadeEnabled, crossfadeDuration > 0.05, incomingLongEnough, autoPlay, (direction == 1 || direction == -1), !isCrossfading, state == .playing {
             currentIndex = newIndex
             crossfadeSelfLoop = false
             startCrossfade(toIndex: newIndex, duration: crossfadeDuration, why: "advance()", skipDirection: direction, manual: isManualSkip)
@@ -3222,6 +3259,9 @@ class AudioEngine: RCTEventEmitter {
 
     private func startCrossfade(toIndex idx: Int, duration: Double, why: String = "", skipDirection: Int = 1, manual: Bool = false) {
         crossfadeIsManual = manual
+        if rampInProgressInCrossfadeWindow() {
+            debugLog(String(format: "[RAMP] crossfade took over the ramp-in (len %.2fs)", duration))
+        }
         // The length of the song fading OUT (currentIndex already points at the incoming one, so the queue cannot say).
         let fromDuration = currentDurationSeconds()
         debugLog("[XFADE] starting (\(why)): position=\(String(format: "%.2f", currentPositionSeconds()))s of \(String(format: "%.2f", fromDuration))s, duration=\(String(format: "%.2f", duration))s, to index \(idx)")
@@ -3601,10 +3641,11 @@ class AudioEngine: RCTEventEmitter {
                 // Same fix as loadAndScheduleCurrentTrack's equivalent —
                 // always trust the just-measured real duration over
                 // whatever JS/tag value was there, not just when nil.
-                let liveIdx = self.commitMeasuredDuration(Double(file.length) / sampleRate - trailingCutSeconds, for: track, hint: idx)
+                let measuredDur = Double(file.length) / sampleRate - trailingCutSeconds
+                let liveIdx = self.commitMeasuredDuration(measuredDur, for: track, hint: idx)
 
                 if !self.crossfadeSelfLoop {
-                    self.sendEvent(withName: "PlaybackTrackChanged", body: ["nextTrack": liveIdx])
+                    self.sendEvent(withName: "PlaybackTrackChanged", body: ["nextTrack": liveIdx, "tagDur": track.duration ?? 0, "engineDur": measuredDur, "durDone": true])
                 }
                 self.crossfadeSelfLoop = false
                 self.setState(.playing)
@@ -3810,6 +3851,14 @@ class AudioEngine: RCTEventEmitter {
     private var coldMuteHeld: Bool = false
     // When JS last set the volume to ~0 (the first step of every fade-in).
     private var lastZeroVolumeAt: Date? = nil
+
+    // B1: true while a play/resume ramp-in is starting or under way, so an
+    // automatic crossfade must step aside and let the normal Audio Ramp run.
+    private func rampInProgressInCrossfadeWindow() -> Bool {
+        if rampInFlightTarget != nil || coldMuteHeld { return true }
+        if let z = lastZeroVolumeAt, Date().timeIntervalSince(z) < 3 { return true }
+        return false
+    }
 
     // The mute lifts in a few short steps (was 8 x 15 ms) and a fade-in waits for
     // the whole lift to finish before it starts, so the ramp is heard in full.
@@ -4144,13 +4193,14 @@ class AudioEngine: RCTEventEmitter {
             // Same fix as loadAndScheduleCurrentTrack's equivalent —
             // always trust the just-measured real duration over whatever
             // JS/tag value was there, not just when nil.
-            let liveIdx = commitMeasuredDuration(Double(file.length) / crossfadeIncomingSampleRate - crossfadeIncomingTrailingCutSeconds, for: incomingTrack, hint: idx)
+            let measuredDur = Double(file.length) / crossfadeIncomingSampleRate - crossfadeIncomingTrailingCutSeconds
+            let liveIdx = commitMeasuredDuration(measuredDur, for: incomingTrack, hint: idx)
             // Covers landing here before runCrossfade's own halfway-point
-            // announcement ever fired — JS still needs to know the track
+            // announcement ever fired - JS still needs to know the track
             // changed. Harmless if it already fired; JS de-dupes by queue
             // slot (see PlaybackContext.js's PlaybackTrackChanged listener).
             if !crossfadeSelfLoop {
-                sendEvent(withName: "PlaybackTrackChanged", body: ["nextTrack": liveIdx])
+                sendEvent(withName: "PlaybackTrackChanged", body: ["nextTrack": liveIdx, "tagDur": incomingTrack.duration ?? 0, "engineDur": measuredDur, "durDone": true])
             }
         }
         crossfadeSelfLoop = false
@@ -7127,7 +7177,7 @@ extension AudioEngine {
         return id
     }
 
-    /// The JavaScript side asks for the waiting command (and clears it) when it starts, when it is poked, and on waking.
+    /// The JavaScript side asks for the chosen alternate app icon, or nil for the default icon.
     @objc(getAppIcon:rejecter:)
     func getAppIcon(_ resolve: @escaping RCTPromiseResolveBlock, rejecter reject: @escaping RCTPromiseRejectBlock) {
         DispatchQueue.main.async { resolve(UIApplication.shared.alternateIconName) }
@@ -7148,17 +7198,23 @@ extension AudioEngine {
         }
     }
 
-    /// The oldest waiting command (peek; it stays queued until `ackSiriPending`). Called when the JS side starts, when it
+    /// The JavaScript side asks for the waiting command (and clears it only after running it) when it starts, when it
     /// is poked, and on waking.
     @objc(takeSiriPending:rejecter:)
     func takeSiriPending(_ resolve: RCTPromiseResolveBlock, rejecter reject: RCTPromiseRejectBlock) {
         resolve(SiriPendingStore.peek())
     }
 
-    /// Removes a command only after JavaScript has actually run it.
-    @objc(ackSiriPending:resolver:rejecter:)
-    func ackSiriPending(_ id: String, resolver resolve: @escaping RCTPromiseResolveBlock, rejecter reject: @escaping RCTPromiseRejectBlock) {
-        SiriPendingStore.ack(id)
+    /// Everything the [SIRI] trace file has recorded since the last drain (see SiriIntents.swift), for the debug log.
+    @objc(takeSiriTrace:rejecter:)
+    func takeSiriTrace(_ resolve: RCTPromiseResolveBlock, rejecter reject: RCTPromiseRejectBlock) {
+        resolve(SiriTrace.take())
+    }
+
+    /// Removes a command after JavaScript has reported how it went.
+    @objc(ackSiriPending:result:resolver:rejecter:)
+    func ackSiriPending(_ id: String, result: String, resolver resolve: @escaping RCTPromiseResolveBlock, rejecter reject: @escaping RCTPromiseRejectBlock) {
+        SiriPendingStore.ack(id, result: result)
         resolve(nil)
     }
 
@@ -7172,7 +7228,7 @@ extension AudioEngine {
     }
 
     private func handleSiriCommand(_ command: String) {
-        debugLog("[SIRI] \(command) command received")
+        SiriTrace.write("remote transport \(command) command received")
         switch command {
         case "play": handleRemotePlayPause(wantsPlay: true)
         case "pause": handleRemotePlayPause(wantsPlay: false)

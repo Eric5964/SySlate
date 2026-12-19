@@ -218,7 +218,7 @@ const PlaylistRow = memo(function PlaylistRow({ item, index, format, numCols, co
 });
 
 const COVER_MS = 350;       // hold this long and let go: the cover picker opens
-const LIFT_MS = 500;        // hold this long: the playlist can be moved (iOS touch-and-hold)
+const LIFT_MS = 300;        // hold this long: the playlist can be moved (iOS touch-and-hold)
 const EDIT_LIFT_MS = 150;   // in edit mode a playlist can be grabbed almost at once
 const EMPTY_HOLD_MS = 600;  // hold empty space to enter edit mode
 const DRAG_SLOP = 6;        // points the finger must move after the lift to start a drag

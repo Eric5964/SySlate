@@ -1262,6 +1262,31 @@ export const incrementPlayCount = async (song, durationSec, libSong) => {
     } catch { }
 };
 
+// Additive export used only by the optional Syncing feature. Adds a signed
+// delta to a song's play count under the exact same keys incrementPlayCount
+// writes, without recording a new local history entry or emitting a local
+// play event. Existing callers/functions above are unchanged.
+export const applySyncedPlayCountDelta = async (song, delta) => {
+    const d = Math.trunc(Number(delta) || 0);
+    if (!song || !d) return 0;
+    try {
+        const main = song;
+        const idKey = `pci:${song.id}`;
+        const keys = [...new Set([...primaryKeys(main), idKey])];
+        const rows = await AsyncStorage.multiGet(keys);
+        let cur = 0;
+        rows.forEach(([, v]) => { cur = Math.max(cur, parseInt(v) || 0); });
+        const n = Math.max(0, cur + d);
+        const writes = [[playCountKey(main), String(n)], [playCountKeyN(main), String(n)], [idKey, String(n)]];
+        await AsyncStorage.multiSet(writes);
+        playCountCache.clear();
+        looseIndex = null;
+        const notify = (key) => playCountListeners.forEach(fn => { try { fn({ key, n }); } catch { } });
+        [...new Set(primaryKeys(main))].forEach(notify);
+        return n;
+    } catch { return 0; }
+};
+
 // Takes full song objects (needs title/artist to compute the shared key),
 // not bare ids. Returns counts keyed by song.id for callers, but the VALUE
 // is the same for every song sharing a title+artist. The first time a given
