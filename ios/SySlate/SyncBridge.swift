@@ -474,7 +474,8 @@ class SyncBridge: RCTEventEmitter {
         attachFramer(params)
         currentServiceName = makeUniqueServiceName()
         let service = NWListener.Service(name: currentServiceName, type: serviceType, domain: nil, txtRecord: currentTXTRecord())
-        let newListener = try NWListener(service: service, using: params)
+        let newListener = try NWListener(using: params)
+        newListener.service = service
         listener = newListener
         newListener.newConnectionHandler = { [weak self] connection in
             self?.acceptIncomingConnection(connection)
