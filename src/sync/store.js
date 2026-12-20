@@ -54,8 +54,11 @@ export async function ensureDeviceId(existing) {
         if (isAvailable) id = String(await SyncNative.randomUUID() || '');
     } catch { }
     if (!id) id = fallbackUUID();
-    await AsyncStorage.setItem(STORAGE_KEYS.deviceId, id);
-    return id;
+    // New installs get a short 8-character id. An id that already exists is never rewritten (it is the pairing identity).
+    let short = String(id).replace(/[^0-9a-fA-F]/g, '').slice(0, 8).toLowerCase();
+    if (short.length < 8) short = fallbackUUID().replace(/[^0-9a-fA-F]/g, '').slice(0, 8).toLowerCase();
+    await AsyncStorage.setItem(STORAGE_KEYS.deviceId, short);
+    return short;
 }
 
 export async function defaultDeviceName() {

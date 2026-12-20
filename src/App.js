@@ -13,6 +13,7 @@ import { enableScreens } from 'react-native-screens';
 import AudioEngine, { Capability, usePlaybackState, State, Event } from './native/AudioEngine';
 import { liteMotion } from './utils/liteMotion';
 import { startDebugLogCapture } from './utils/debugLog';
+import { onMiniPlayerPainted } from './utils/launchSignals';
 
 // Started here, at true app entry, before anything else has a chance to
 // log — see debugLog.js's own comment for why this exists at all (no
@@ -665,7 +666,13 @@ function AppInner() {
     // screens a short moment to paint and decode their covers before it fades.
     const [sessionRestored, setSessionRestored] = useState(false);
     const [restoreDone, setRestoreDone] = useState(false);   // the real signal, without the loading screen's time cap
-    const handleRestored = useCallback(() => { bootLogOnce('session', 'session restored'); setSessionRestored(true); setRestoreDone(true); }, []);
+    const [expectMini, setExpectMini] = useState(false);   // a song was restored, so a mini player will appear
+    const [miniPainted, setMiniPainted] = useState(false);
+    const handleRestored = useCallback((hadSong) => { bootLogOnce('session', 'session restored'); setExpectMini(!!hadSong); setSessionRestored(true); setRestoreDone(true); }, []);
+    useEffect(() => {
+        if (!expectMini) return undefined;
+        return onMiniPlayerPainted(() => { bootLogOnce('mini', 'mini player painted'); setMiniPainted(true); });
+    }, [expectMini]);
     // Freeze detector for the debug log: says when the app's JavaScript was blocked while on screen.
     useEffect(() => {
         let last = Date.now();
@@ -693,8 +700,16 @@ function AppInner() {
         return () => { clearInterval(id); sub.remove(); };
     }, []);
     useEffect(() => { const t = setTimeout(() => { bootLogOnce('sessionCap', 'session restored (2.5s cap)'); setSessionRestored(true); }, 2500); return () => clearTimeout(t); }, []);
+    const gatesMet = playerReady && themeReady && sessionRestored && !warm;
+    // Never hold the start screen for the mini player more than 600 ms once everything else is ready.
+    useEffect(() => {
+        if (!gatesMet || !expectMini || miniPainted) return undefined;
+        const t = setTimeout(() => { bootLogOnce('miniCap', 'mini player wait capped (600 ms)'); setMiniPainted(true); }, 600);
+        return () => clearTimeout(t);
+    }, [gatesMet, expectMini, miniPainted]);
     useEffect(() => {
         if (!playerReady || !themeReady || !sessionRestored || warm) return;
+        if (expectMini && !miniPainted) return;
         const settle = setTimeout(() => {
             bootLogOnce('fadeStart', 'overlay fade start');
             Animated.timing(overlayOpacity, { toValue: 0, duration: 160, useNativeDriver: true }).start(() => {
@@ -703,7 +718,7 @@ function AppInner() {
             });
         }, 100);
         return () => clearTimeout(settle);
-    }, [playerReady, themeReady, sessionRestored, warm]);
+    }, [playerReady, themeReady, sessionRestored, warm, expectMini, miniPainted]);
 
     return (
         <View style={{ flex: 1 }}>

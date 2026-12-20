@@ -141,6 +141,16 @@ function computePlayTotals(state) {
     return totals;
 }
 
+/**
+ * What this device's baseline for a track has to be so the merged total can
+ * never come out lower than the local count. Local count = baseline + every
+ * logged play (own and remote). Returns 0 when nothing needs recording.
+ */
+function neededOwnBaseline(localCount, playsLogged, ownBaseline) {
+    const need = Math.max(0, Math.floor(Number(localCount) || 0) - Math.floor(Number(playsLogged) || 0));
+    return need > (Number(ownBaseline) || 0) ? need : 0;
+}
+
 function compareVersion(a, b) {
     const ac = Number.isFinite(a?.counter) ? a.counter : 0;
     const bc = Number.isFinite(b?.counter) ? b.counter : 0;
@@ -338,4 +348,5 @@ module.exports = {
     bookmarkMap,
     nextLocalSeq,
     compareVersion,
+    neededOwnBaseline,
 };

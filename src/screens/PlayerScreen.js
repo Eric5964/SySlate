@@ -39,6 +39,11 @@ import { useCardAnimation } from '@react-navigation/stack';
 import { PlayerFrameContext } from '../context/PlayerFrameContext';
 import { logWake, msSinceActive } from '../utils/wakeWindow';
 
+// Player view fades (disc, cover, lyrics). Outgoing leaves fast, incoming starts a moment later.
+const VIEW_OUT_MS = 120;
+const VIEW_IN_DELAY_MS = 80;
+const VIEW_IN_MS = 180;
+
 const CONTENT_MAX = 640;
 // Lyric text follows the phone's Text Size setting like any other text (it was switched to a fixed 24 pt in the last round,
 // which made it larger for anyone on a smaller text size). The geometry below is built on fixed-height rows, so the font and
@@ -289,7 +294,7 @@ export default function PlayerScreen() {
     // Player tends to stay mounted for the whole session, this is likely
     // why play count looked "off" here even after confirming the actual
     // preference was on.
-    const { playerVizCover, playerVizBehind, showPlayCount, artistSeparator, lyricsResyncSec, lyricsOffsetSec, lyricsGapSec, lyricsArrows, coverShape, showPlayerCover, coverShadow, lyricsScrollLocked, lyricsOverCover, artistDisplayJoin, lyricsMode, djDisc, djDiscType, djDiscAssist, discSpinOn, djDiscTouch, autoShowLyrics, autoShowDisc, discRpmValue, playerOutline, playerBtns, crossfadeEnabled, crossfadeDuration, crossfadeDurationEndOfTrack, playerRotation, statusBar } = usePreferences();
+    const { playerVizCover, playerVizBehind, showPlayCount, artistSeparator, lyricsResyncSec, lyricsOffsetSec, lyricsGapSec, lyricsArrows, coverShape, showPlayerCover, coverShadow, lyricsScrollLocked, lyricsOverCover, coverUnderEffect, artistDisplayJoin, lyricsMode, djDisc, djDiscType, djDiscAssist, discSpinOn, djDiscTouch, autoShowLyrics, autoShowDisc, discRpmValue, playerOutline, playerBtns, crossfadeEnabled, crossfadeDuration, crossfadeDurationEndOfTrack, playerRotation, statusBar } = usePreferences();
 
     // The app never rotates. When the phone is physically sideways and the
     // Player's rotation setting is Auto, the Player draws its content rotated
@@ -837,6 +842,26 @@ export default function PlayerScreen() {
                 try {
                     await AudioEngine.seekTo(targetRatio * duration);
                     console.log('[SEEK-DEBUG] seekTo resolved', { targetRatio });
+                    // Landing check: 700 ms later the engine should be at the target (plus the 0.7 s it has played).
+                    // If it is not, say so in the log and try the seek once more.
+                    const askedSec = targetRatio * duration;
+                    const askedForSong = nowTrackId;
+                    setTimeout(async () => {
+                        try {
+                            if (latestSeekRatioRef.current !== targetRatio || nowTrackIdRef.current !== askedForSong) return;
+                            if (await AudioEngine.getCrossfadeFirstHalf().catch(() => false)) return;
+                            const [p, st] = await Promise.all([AudioEngine.getProgress(), AudioEngine.getState()]);
+                            const playingNow = st === State.Playing || st === State.Buffering;
+                            const pos = Number(p?.position) || 0;
+                            const expect = askedSec + (playingNow ? 0.7 : 0);
+                            const missed = Math.abs(pos - expect) > 1.5;
+                            console.log(`[SEEK] check target=${askedSec.toFixed(1)}s engine=${pos.toFixed(1)}s ${missed ? 'MISS' : 'ok'} (state=${st})`);
+                            if (missed && latestSeekRatioRef.current === targetRatio) {
+                                console.log('[SEEK] retry');
+                                await AudioEngine.seekTo(askedSec);
+                            }
+                        } catch (e) { console.log(`[SEEK] check failed ${e?.message || e}`); }
+                    }, 700);
                 } catch (e) {
                     console.log('[SEEK-DEBUG] seekTo THREW', { targetRatio, error: String(e) });
                 }
@@ -1648,7 +1673,7 @@ export default function PlayerScreen() {
     // A song whose lyrics are not known yet is held for a moment too, so a lookup that lands a few frames after the
     // change does not show its cover first.
     // "Lyrics Over Cover" (sideways only): the cover stays behind the lyrics, dimmed like under the visualizer.
-    const overCover = !!(lyricsOverCover && frameRotated && showPlayerCover);
+    const overCover = !!(lyricsOverCover && showPlayerCover);
     const overCoverRef = useRef(overCover);
     overCoverRef.current = overCover;
     const [coverArt, setCoverArt] = useState(artwork);
@@ -1672,7 +1697,33 @@ export default function PlayerScreen() {
     useEffect(() => { console.log(`[ENV] player cover ${COVER}px, shape ${coverShape}, rotated ${frameRotated}`); }, [COVER, coverShape, frameRotated]);
     const lyricsFade = useRef(new Animated.Value(lyricsLayerOn ? 1 : 0)).current; // lyrics layer
     const coverFade = useRef(new Animated.Value(showingDisc || (lyricsLayerOn && !overCover) ? 0 : 1)).current; // cover layer
-    const coverDim = useRef(new Animated.Value(overCover && lyricsLayerOn && !showingDisc ? 1 : 0)).current;
+    // What the cover gets while lyrics or the visualizer sit on top of it (setting 'Cover Behind Lyrics & Visualizer').
+    // 'auto' keeps the old look: dimmed under lyrics, nothing under the visualizer.
+    const dimForLyrics = coverUnderEffect === 'auto' || coverUnderEffect === 'dim' || coverUnderEffect === 'both';
+    const dimForLyricsRef = useRef(dimForLyrics);
+    dimForLyricsRef.current = dimForLyrics;
+    const coverDim = useRef(new Animated.Value(overCover && lyricsLayerOn && !showingDisc && dimForLyrics ? 1 : 0)).current;
+    const lyricUnder = !!(overCover && lyricsLayerOn && !showingDisc);
+    const vizUnder = !!(playerVizCover && !vizHold && showPlayerCover && !showingDisc && !lyricsLayerOn);
+    const fxDimViz = vizUnder && (coverUnderEffect === 'dim' || coverUnderEffect === 'both');
+    const fxBlur = (lyricUnder || vizUnder) && (coverUnderEffect === 'blur' || coverUnderEffect === 'both');
+    const fxRef = useRef({ dimViz: fxDimViz, blur: fxBlur });
+    fxRef.current = { dimViz: fxDimViz, blur: fxBlur };
+    const coverVizDim = useRef(new Animated.Value(fxDimViz ? 1 : 0)).current;
+    const coverBlur = useRef(new Animated.Value(fxBlur ? 1 : 0)).current;
+    useEffect(() => {
+        Animated.timing(coverVizDim, { toValue: fxDimViz ? 1 : 0, duration: 220, useNativeDriver: true }).start();
+    }, [fxDimViz, coverVizDim]);
+    useEffect(() => {
+        Animated.timing(coverBlur, { toValue: fxBlur ? 1 : 0, duration: 220, useNativeDriver: true }).start();
+    }, [fxBlur, coverBlur]);
+    // Changing the setting while lyrics are already over the cover: move the dim to its new level.
+    useEffect(() => {
+        if (overCoverRef.current && lyricsLayerOn && !showingDisc) {
+            Animated.timing(coverDim, { toValue: dimForLyricsRef.current ? 1 : 0, duration: 200, useNativeDriver: true }).start();
+        }
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [dimForLyrics]);
     // Which view has finished settling. Once lyrics are up (and not meant to be over the cover), the cover layer is also
     // hidden outright, so no stuck or skipped fade can leave it showing behind them.
     const viewKey = `${lyricsLayerOn}|${showingDisc}|${overCover}`;
@@ -1692,7 +1743,31 @@ export default function PlayerScreen() {
     // the opacity effect below then skips the delay fade that belongs to song changes.
     const lyricsDirectRevealRef = useRef(false);
     const lyricsOpacity = useRef(Animated.multiply(lyricsFade, lyricsShown)).current;
-    const viewMounted = useRef(false);
+    // The offset the NATIVE list last reported (scrollLyrics sets lyricsOffsetRef at once, before the native list has moved).
+    // A reveal waits until the list has really reached the offset it was sent to, so the lines can never be seen
+    // before they sit on their line (that was the lyrics visibly scrolling down after the Player opened).
+    const lyricsNativeYRef = useRef(initialLyricsPreplaced ? initialLyricsPlacement.target : 0);
+    const lyricsRevealWaitRef = useRef(null);
+    const cancelLyricsRevealWait = () => {
+        const w = lyricsRevealWaitRef.current;
+        if (w) { lyricsRevealWaitRef.current = null; clearTimeout(w.timer); }
+    };
+    const whenLyricsAtOffset = (run) => {
+        cancelLyricsRevealWait();
+        const sent = lyricsLastScrollRef.current ? lyricsLastScrollRef.current.to : lyricsOffsetRef.current;
+        if (!(sent > 1) || Math.abs(lyricsNativeYRef.current - sent) < 2) { run(); return; }
+        const w = { want: sent, timer: null };
+        const go = (why) => {
+            if (lyricsRevealWaitRef.current !== w) return;
+            lyricsRevealWaitRef.current = null;
+            clearTimeout(w.timer);
+            if (why) console.log(`[LYRICS] reveal ${why}`);
+            run();
+        };
+        w.go = go;
+        w.timer = setTimeout(() => go('went ahead after 400 ms, the list had not reported its offset'), 400);
+        lyricsRevealWaitRef.current = w;
+    };    const viewMounted = useRef(false);
     const viewAnimRef = useRef(null);
     const viewSettleTimer = useRef(null);
     useEffect(() => {
@@ -1702,11 +1777,13 @@ export default function PlayerScreen() {
             viewSettleTimer.current = setTimeout(() => { viewSettleTimer.current = null; setViewSettled(viewKey); }, 900);
             return;
         }
+        // The outgoing view leaves fast (ease-out) and the incoming one starts a moment later, so two views are never
+        // both clearly visible at once. Tune the three numbers at the top of the file.
         const go = (v, on) => on
-            ? Animated.sequence([Animated.delay(60), Animated.timing(v, { toValue: 1, duration: 230, easing: Easing.out(Easing.cubic), useNativeDriver: true })])
-            : Animated.timing(v, { toValue: 0, duration: 190, easing: Easing.in(Easing.quad), useNativeDriver: true });
+            ? Animated.sequence([Animated.delay(VIEW_IN_DELAY_MS), Animated.timing(v, { toValue: 1, duration: VIEW_IN_MS, easing: Easing.out(Easing.cubic), useNativeDriver: true })])
+            : Animated.timing(v, { toValue: 0, duration: VIEW_OUT_MS, easing: Easing.out(Easing.quad), useNativeDriver: true });
         const coverOn = !showingDisc && (!lyricsLayerOn || overCover);
-        const dimOn = overCover && lyricsLayerOn && !showingDisc;
+        const dimOn = overCover && lyricsLayerOn && !showingDisc && dimForLyricsRef.current;
         // A change of mode (a rotation, under its veil) is applied at once: fading it left the cover showing
         // behind the lyrics for a moment in portrait.
         if (prevOverRef.current !== overCover) {
@@ -2054,6 +2131,7 @@ export default function PlayerScreen() {
     const lyricsWaitSince = useRef(Date.now());
     const markLyricsPlaced = (byPosition = true) => {
         if (!lyricsPlacedRef.current) {
+            const openedNow = !!(initialLyricsOpenRevealRef.current && initialLyricsOpenRevealRef.current.id === nowIdRef.current);
             lyricsPlacedRef.current = true;
             setLyricsPlaced(true);
             if (initialLyricsOpenRevealRef.current && initialLyricsOpenRevealRef.current.id === nowIdRef.current) {
@@ -2068,7 +2146,7 @@ export default function PlayerScreen() {
             // The new lines are in place: the picture of the previous song's lines can go as they fade in.
             fadeGhostOut();
             const waited = Date.now() - lyricsWaitSince.current;
-            if (waited > 700) console.log(`[LYRICS] put on its line after ${waited} ms`);
+            if (waited > 300 || openedNow) console.log(`[LYRICS] put on its line after ${waited} ms (open cache=${cachedLyricsLayout ? 'hit' : 'miss'} byPosition=${byPosition})`);
         }
     };
     // Hidden at once while a song's lyrics are being put on their line (the old text must never show on the new
@@ -2078,6 +2156,7 @@ export default function PlayerScreen() {
     const lyricsSkipFirstShownEffectRef = useRef(initialLyricsPreplaced);
     useEffect(() => {
         if (lyricsShownAnimRef.current) { lyricsShownAnimRef.current.stop(); lyricsShownAnimRef.current = null; }
+        cancelLyricsRevealWait();
         if (lyricsSkipFirstShownEffectRef.current) {
             lyricsSkipFirstShownEffectRef.current = false;
             return;
@@ -2105,12 +2184,16 @@ export default function PlayerScreen() {
         }
         if (lyricsDirectRevealRef.current) {
             lyricsDirectRevealRef.current = false;
-            lyricsShown.setValue(1);
+            whenLyricsAtOffset(() => lyricsShown.setValue(1));
             return;
         }
-        const anim = Animated.timing(lyricsShown, { toValue: 1, duration: (Date.now() - trackChangedAtRef.current < 1500) ? LYRICS_SWAP_IN_MS : 220, easing: Easing.out(Easing.cubic), useNativeDriver: true });
-        lyricsShownAnimRef.current = anim;
-        anim.start(() => { if (lyricsShownAnimRef.current === anim) lyricsShownAnimRef.current = null; });
+        // The fade starts only once the list has really reached its offset (see whenLyricsAtOffset).
+        const fadeMs = (Date.now() - trackChangedAtRef.current < 1500) ? LYRICS_SWAP_IN_MS : 220;
+        whenLyricsAtOffset(() => {
+            const anim = Animated.timing(lyricsShown, { toValue: 1, duration: fadeMs, easing: Easing.out(Easing.cubic), useNativeDriver: true });
+            lyricsShownAnimRef.current = anim;
+            anim.start(() => { if (lyricsShownAnimRef.current === anim) lyricsShownAnimRef.current = null; });
+        });
     }, [lyricsPlaced, showingLyrics, lyricsShown]);
     useEffect(() => { lastLitRef.current = { data: lyricsData, line: activeLine }; });
     // Waking the app (screen turned back on). 1) A "no lyrics" answer given while the app was in the background is not
@@ -2129,7 +2212,9 @@ export default function PlayerScreen() {
             lyricsWakeGlideRef.current = Date.now() + 1500;
             if (showingLyricsRef.current) {
                 coverFade.setValue(overCoverRef.current ? 1 : 0);
-                coverDim.setValue(overCoverRef.current ? 1 : 0);
+                coverDim.setValue(overCoverRef.current && dimForLyricsRef.current ? 1 : 0);
+                coverBlur.setValue(fxRef.current.blur ? 1 : 0);
+                coverVizDim.setValue(fxRef.current.dimViz ? 1 : 0);
             }
             const missed = forgetBackgroundMisses();
             if (missed.has(nowIdRef.current)) setLyricsRetryTick(t => t + 1);
@@ -2170,12 +2255,11 @@ export default function PlayerScreen() {
             const elapsed = Date.now() - lyricsWaitSince.current;
             const openRevealPending = !!(initialLyricsOpenRevealRef.current && initialLyricsOpenRevealRef.current.id === nowIdRef.current);
             const hasRows = lyricsRowYRef.current.size > 0;
-            if (openRevealPending) {
-                if (elapsed < 1200) { id = setTimeout(check, 100); return; }
-                if (!hasRows && lyricsData?.length && elapsed < 2000) { id = setTimeout(check, 100); return; }
-            } else {
-                if (!hasRows && lyricsData?.length && elapsed < 700) { id = setTimeout(check, 100); return; }
-            }
+            // Never put the lines on screen before they are measured and placed: that shows the top and then scrolls.
+            // A busy first mount (the Player is still sliding in) can delay the measuring by a second or more, so
+            // wait for it; the long cap only exists so a broken list can never stay hidden for good.
+            if (openRevealPending && elapsed < 1200) { id = setTimeout(check, 100); return; }
+            if (!hasRows && lyricsData?.length && elapsed < 3500) { id = setTimeout(check, 100); return; }
             console.log('[LYRICS] shown without a measured position (timeout)');
             markLyricsPlaced(false);
         };
@@ -2815,8 +2899,12 @@ export default function PlayerScreen() {
                                         ? <StableArt uri={coverArtShown} instant={coverArtInstant} style={s.artImg} resizeMode="cover" />
                                         : null
                                     }
+                                    {coverArtShown && coverUnderEffect !== 'auto' && coverUnderEffect !== 'none' && coverUnderEffect !== 'dim'
+                                        ? <Animated.Image pointerEvents="none" source={{ uri: coverArtShown }} blurRadius={24} resizeMode="cover" style={[StyleSheet.absoluteFill, { opacity: coverBlur }]} />
+                                        : null}
                                     {playerVizCover && !vizHold ? <SongVisualizer color={theme.accent} mode="cover" size={COVER} radius={squircle(COVER, coverShape)} /> : null}
                                     <Animated.View pointerEvents="none" style={[StyleSheet.absoluteFill, { backgroundColor: 'rgba(0,0,0,0.5)', opacity: coverDim }]} />
+                                    <Animated.View pointerEvents="none" style={[StyleSheet.absoluteFill, { backgroundColor: 'rgba(0,0,0,0.5)', opacity: coverVizDim }]} />
                                 </Animated.View>
                             </Animated.View>
                         )}
@@ -2900,7 +2988,13 @@ export default function PlayerScreen() {
                                         [{ nativeEvent: { contentOffset: { y: lyricsScrollY } } }],
                                         {
                                             useNativeDriver: true,
-                                            listener: (e) => { lyricsOffsetRef.current = e.nativeEvent.contentOffset.y; },
+                                            listener: (e) => {
+                                                const y = e.nativeEvent.contentOffset.y;
+                                                lyricsOffsetRef.current = y;
+                                                lyricsNativeYRef.current = y;
+                                                const w = lyricsRevealWaitRef.current;
+                                                if (w && Math.abs(y - w.want) < 2 && w.go) w.go();
+                                            },
                                         }
                                     )}
                                     scrollEventThrottle={16}

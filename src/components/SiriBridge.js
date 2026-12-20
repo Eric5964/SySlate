@@ -8,6 +8,7 @@ import { SIRI_DEFAULTS } from '../utils/storage';
 import { ALL_SONGS_KEY, getSortedOrder } from '../utils/sortedOrder';
 import { playCountKey } from '../utils/storage';
 import { splitArtists } from '../utils/artists';
+import { drainSiriTraceNow } from '../utils/debugLog';
 
 // The JavaScript half of the Siri / Shortcuts commands that name something in the library (the Swift half is
 // SiriIntents.swift). It renders nothing and does two jobs:
@@ -195,6 +196,7 @@ export default function SiriBridge({ ready }) {
         const take = async () => {
             if (busy.current) { retry.current = true; return; }
             busy.current = true;
+            drainSiriTraceNow();
             try {
                 for (let n = 0; n < 50; n++) {
                     const raw = await AudioEngine.takeSiriPending();
@@ -252,6 +254,7 @@ export default function SiriBridge({ ready }) {
                 siriLog('command loop failed: ' + (e?.message || e));
             } finally {
                 busy.current = false;
+                drainSiriTraceNow();
                 if (retry.current) {
                     retry.current = false;
                     setTimeout(take, 0);

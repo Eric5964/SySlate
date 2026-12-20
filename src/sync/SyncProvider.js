@@ -14,7 +14,8 @@ import {
 } from './store';
 import { SyncNative, isAvailable, subscribe, EVENTS } from './native';
 import { hashSong, hashLibrary } from './hash';
-import { getLocalPlayCount, applyTotalsToLocal } from './playcounts';
+import { getLocalPlayCount, applyTotalsToLocal, repairPlayCounts } from './playcounts';
+import { slog, serr } from './syncLog';
 import { setSyncPlaybackHooks } from './playbackHook';
 import { buildDeltaFileText, writeDeltaFile, parseDeltaFileText, pickDeltaFile, shareDeltaFile, summarizeApplied } from './deltaFile';
 import { scanLibrary } from '../utils/files';
@@ -109,8 +110,9 @@ export function SyncProvider({ children }) {
     const snapshotRevRef = useRef(0);
     const lastHostSnapshotRef = useRef(null);
     const queueRef = useRef(Promise.resolve());
-    const baselineRunningRef = useRef(false);
-    const baselineCancelRef = useRef(false);
+    // One fingerprint pass at a time. Cancelling bumps the run id; a pass that sees a different id stops.
+    const baselineRunIdRef = useRef(0);
+    const baselineActiveRef = useRef(0);
     const startedRef = useRef(false);
     const listenersRef = useRef([]);
     const appStateSubRef = useRef(null);
@@ -119,7 +121,7 @@ export function SyncProvider({ children }) {
 
     const enqueue = useCallback((fn) => {
         const p = queueRef.current.then(fn, fn);
-        queueRef.current = p.catch(() => { });
+        queueRef.current = p.catch((e) => serr('enqueue', e));
         return p;
     }, []);
 
@@ -166,6 +168,21 @@ export function SyncProvider({ children }) {
         return ev;
     }, []);
 
+    // A merged total must never come out lower than what is already on this phone. When it would,
+    // this device's own baseline for the track is missing or too low: record it (never lowers anything).
+    const raiseOwnBaselineLocked = useCallback(async (hash, song, info) => {
+        const ownId = ourDeviceIdRef.current;
+        if (!ownId || !hash || !song) return;
+        const local = Number.isFinite(info?.local) ? info.local : await getLocalPlayCount(song);
+        const totals = merge.computePlayTotals(mergeStateRef.current);
+        const own = mergeStateRef.current.baselines?.[ownId]?.[hash];
+        const need = merge.neededOwnBaseline(local, totals[hash]?.plays || 0, own);
+        if (need > 0) {
+            await appendLocalEventLocked('baseline', { trackHash: hash, count: need });
+            slog(`baseline raised song="${String(song.title || song.id).slice(0, 40)}" own=${own === undefined ? 'none' : own} -> ${need} (local=${local})`);
+        }
+    }, [appendLocalEventLocked]);
+
     const syncWithPeers = useCallback(() => {
         const marks = merge.bookmarkMap(mergeStateRef.current);
         for (const c of connectionsRef.current.values()) {
@@ -191,14 +208,19 @@ export function SyncProvider({ children }) {
             }
         }
         const ownId = ourDeviceIdRef.current;
+        const preTotals = merge.computePlayTotals(mergeStateRef.current);
         for (const hash of affected) {
             if (metaRef.current.lastAppliedTotal[hash] !== undefined) continue;
             const song = hashToSongRef.current[hash];
             if (!song) continue;
             const localCount = await getLocalPlayCount(song);
             const existingBaseline = mergeStateRef.current.baselines?.[ownId]?.[hash];
-            if (existingBaseline === undefined) {
-                try { await appendLocalEventLocked('baseline', { trackHash: hash, count: localCount }); } catch { }
+            const need = merge.neededOwnBaseline(localCount, preTotals[hash]?.plays || 0, existingBaseline);
+            if (need > 0) {
+                try {
+                    await appendLocalEventLocked('baseline', { trackHash: hash, count: need });
+                    slog(`baseline recorded (first contact) song="${String(song.title || song.id).slice(0, 40)}" count=${need} local=${localCount}`);
+                } catch (e) { serr('ingest.baseline', e); }
             }
             metaRef.current.lastAppliedTotal[hash] = localCount;
         }
@@ -221,6 +243,7 @@ export function SyncProvider({ children }) {
                 metaRef.current.lastAppliedTotal[hash] = c;
                 return c;
             },
+            onNegative: raiseOwnBaselineLocked,
         });
         await saveMeta(metaRef.current);
 
@@ -234,7 +257,7 @@ export function SyncProvider({ children }) {
             affectedHashes: res.affectedHashes,
             events: res.applied,
         };
-    }, [appendLocalEventLocked, refreshPeers]);
+    }, [appendLocalEventLocked, raiseOwnBaselineLocked, refreshPeers]);
 
     const applyIncomingEvents = useCallback((events) => enqueue(() => ingestIncomingLocked(events)), [enqueue, ingestIncomingLocked]);
 
@@ -255,8 +278,10 @@ export function SyncProvider({ children }) {
             if (metaRef.current.lastAppliedTotal[hash] === undefined) {
                 const count = await getLocalPlayCount(main);
                 const existing = mergeStateRef.current.baselines?.[ourDeviceIdRef.current]?.[hash];
-                if (existing === undefined) {
-                    try { await appendLocalEventLocked('baseline', { trackHash: hash, count }); } catch { }
+                const pre = merge.computePlayTotals(mergeStateRef.current);
+                const need = merge.neededOwnBaseline(count, pre[hash]?.plays || 0, existing);
+                if (need > 0) {
+                    try { await appendLocalEventLocked('baseline', { trackHash: hash, count: need }); } catch (e) { serr('beforeLocalPlay.baseline', e); }
                 }
                 metaRef.current.lastAppliedTotal[hash] = count;
                 await saveMeta(metaRef.current);
@@ -268,12 +293,13 @@ export function SyncProvider({ children }) {
                     hashToSong: hashToSongRef.current,
                     lastAppliedTotal: metaRef.current.lastAppliedTotal,
                     ensureBaseline: async () => getLocalPlayCount(main),
+                    onNegative: raiseOwnBaselineLocked,
                 });
                 await saveMeta(metaRef.current);
             }
             return hash;
         });
-    }, [enqueue, appendLocalEventLocked]);
+    }, [enqueue, appendLocalEventLocked, raiseOwnBaselineLocked]);
 
     const afterLocalPlay = useCallback(async (song, libSong, durationSec) => {
         if (!ENABLED_WHEN(prefsRef.current) || !ourDeviceIdRef.current) return;
@@ -296,42 +322,66 @@ export function SyncProvider({ children }) {
 
     // ------------------------------------------------------------------ hashing / baseline pass
     const runBaselinePass = useCallback(async () => {
-        if (!ENABLED_WHEN(prefsRef.current) || baselineRunningRef.current || !isAvailable) return;
-        baselineRunningRef.current = true;
-        baselineCancelRef.current = false;
+        if (!ENABLED_WHEN(prefsRef.current) || !isAvailable) return;
+        if (baselineActiveRef.current && baselineActiveRef.current === baselineRunIdRef.current) {
+            slog(`fingerprint pass already running run=${baselineActiveRef.current}, not starting another`);
+            return;
+        }
+        const myRun = ++baselineRunIdRef.current;
+        baselineActiveRef.current = myRun;
+        const stale = () => myRun !== baselineRunIdRef.current || !ENABLED_WHEN(prefsRef.current);
+        slog(`fingerprint pass start run=${myRun}`);
         setHashing({ running: true, done: 0, total: 0 });
+        let outcome = 'stopped';
         try {
             const lib = await scanLibrary();
+            if (stale()) { outcome = 'cancelled before hashing'; return; }
             const songs = lib?.allSongs || [];
-            const counts = await getPlayCounts(songs).catch(() => ({}));
             const cache = metaRef.current.hashes;
-            const baselineCounts = {};
             const total = songs.length;
+            const hashedThisPass = new Set();
             setHashing({ running: true, done: 0, total });
             for (let i = 0; i < total; i++) {
-                if (baselineCancelRef.current || !ENABLED_WHEN(prefsRef.current)) break;
+                if (stale()) { outcome = `cancelled at ${i}/${total}`; break; }
                 const song = songs[i];
                 let hash = null;
-                try { hash = await hashSong(song, cache); } catch { hash = null; }
+                try { hash = await hashSong(song, cache); } catch (e) { serr('hashSong', e); hash = null; }
                 if (hash) {
                     hashToSongRef.current[hash] = song;
                     songToHashRef.current[song.id] = hash;
-                    const c = Math.max(0, Math.floor(Number(counts[song.id] || 0)));
-                    if (c > 0) baselineCounts[hash] = Math.max(baselineCounts[hash] || 0, c);
-                    if (metaRef.current.lastAppliedTotal[hash] === undefined) metaRef.current.lastAppliedTotal[hash] = c;
+                    hashedThisPass.add(hash);
                 }
                 if (i % 10 === 9 || i === total - 1) {
+                    if (stale()) { outcome = `cancelled at ${i + 1}/${total}`; break; }
                     setHashing({ running: true, done: i + 1, total });
                     await enqueue(() => saveMeta(metaRef.current));
                     await delay(0);
                 }
             }
-            if (!baselineCancelRef.current && ENABLED_WHEN(prefsRef.current)) {
+            if (!stale() && outcome === 'stopped') {
                 await enqueue(async () => {
-                    if (!metaRef.current.baselineDone && Object.keys(baselineCounts).length) {
+                    if (stale()) return;
+                    const ownId = ourDeviceIdRef.current;
+                    // Counts are read NOW, not at the start of the pass: plays and remote changes may have
+                    // happened during the minutes of hashing.
+                    const hashedSongs = [...hashedThisPass].map((h) => hashToSongRef.current[h]).filter(Boolean);
+                    const fresh = await getPlayCounts(hashedSongs).catch(() => ({}));
+                    const before = merge.computePlayTotals(mergeStateRef.current);
+                    const snapshotCounts = {};
+                    for (const hash of hashedThisPass) {
+                        const song = hashToSongRef.current[hash];
+                        if (!song) continue;
+                        const local = Math.max(0, Math.floor(Number(fresh?.[song.id] || 0)));
+                        const need = merge.neededOwnBaseline(local, before[hash]?.plays || 0, mergeStateRef.current.baselines?.[ownId]?.[hash]);
+                        if (need > 0) snapshotCounts[hash] = need;
+                        if (metaRef.current.lastAppliedTotal[hash] === undefined) metaRef.current.lastAppliedTotal[hash] = local;
+                    }
+                    const n = Object.keys(snapshotCounts).length;
+                    if (n) {
                         try {
-                            await appendLocalEventLocked('baselineSnapshot', { counts: baselineCounts, capturedAtUnixMs: nowMs() });
-                        } catch { }
+                            await appendLocalEventLocked('baselineSnapshot', { counts: snapshotCounts, capturedAtUnixMs: nowMs() });
+                            slog(`baseline snapshot recorded songs=${n} run=${myRun}`);
+                        } catch (e) { serr('baselineSnapshot', e); }
                     }
                     metaRef.current.baselineDone = true;
                     await saveMeta(metaRef.current);
@@ -340,25 +390,28 @@ export function SyncProvider({ children }) {
                         totals,
                         hashToSong: hashToSongRef.current,
                         lastAppliedTotal: metaRef.current.lastAppliedTotal,
-                        ensureBaseline: async () => 0,
+                        ensureBaseline: async (hash, song) => getLocalPlayCount(song),
+                        onNegative: raiseOwnBaselineLocked,
                     });
                     await saveMeta(metaRef.current);
                 });
+                outcome = 'done';
             }
-        } catch { /* hashing is best-effort; sync still works for played tracks */ }
+        } catch (e) { serr('baselinePass', e); /* hashing is best-effort; sync still works for played tracks */ }
         finally {
-            baselineRunningRef.current = false;
-            setHashing((h) => ({ ...h, running: false }));
+            if (baselineActiveRef.current === myRun) baselineActiveRef.current = 0;
+            slog(`fingerprint pass ${outcome} run=${myRun}`);
+            if (myRun === baselineRunIdRef.current) setHashing((h) => ({ ...h, running: false }));
             refreshPeers();
         }
-    }, [appendLocalEventLocked, enqueue, refreshPeers]);
+    }, [appendLocalEventLocked, enqueue, raiseOwnBaselineLocked, refreshPeers]);
 
     // ------------------------------------------------------------------ sending / protocol
     const send = useCallback((peerId, obj) => {
         if (!peerId || !ENABLED_WHEN(prefsRef.current) || !isAvailable) return Promise.resolve();
         try {
-            return SyncNative.sendToPeer(peerId, JSON.stringify(obj)).catch(() => { });
-        } catch { return Promise.resolve(); }
+            return SyncNative.sendToPeer(peerId, JSON.stringify(obj)).catch((e) => { serr('send', e); });
+        } catch (e) { serr('send.sync', e); return Promise.resolve(); }
     }, []);
 
     const peerIdForDevice = useCallback((deviceId) => {
@@ -382,12 +435,12 @@ export function SyncProvider({ children }) {
         if (!deviceId || !peer.secret) return false;
         peer.committed = true;
         const name = peer.name || 'Device';
-        try { await SyncNative.keychainSet(SYNC_PEER_SECRET_PREFIX + deviceId, peer.secret); } catch { }
+        try { await SyncNative.keychainSet(SYNC_PEER_SECRET_PREFIX + deviceId, peer.secret); } catch (e) { serr('finalizePairing', e); }
         const record = { deviceId, name, pairedAtUnixMs: nowMs() };
         const next = [...pairingsRef.current.filter((p) => p.deviceId !== deviceId), record];
         setPairingsBoth(next);
         await savePairings(next);
-        try { await SyncNative.confirmPairing(peerId); } catch { }
+        try { await SyncNative.confirmPairing(peerId); } catch (e) { serr('finalizePairing', e); }
         const c = connectionsRef.current.get(peerId);
         if (c) {
             c.mode = 'paired';
@@ -420,10 +473,26 @@ export function SyncProvider({ children }) {
         };
         await savePeerBookmarks(peerBookingsRef.current);
         const missing = merge.eventsForPeer(mergeStateRef.current, marks);
-        const CHUNK = 200;
-        for (let i = 0; i < missing.length; i += CHUNK) {
-            await send(peerId, { t: 'syncEvents', events: missing.slice(i, i + CHUNK), more: i + CHUNK < missing.length });
+        // Frames are limited to 4 MB and one lyrics event can be large, so batches are cut by size (and 200 events).
+        const MAX_BATCH_BYTES = 512 * 1024;
+        let batch = [];
+        let batchBytes = 0;
+        let sentBatches = 0;
+        const flush = async (more) => {
+            if (!batch.length) return;
+            await send(peerId, { t: 'syncEvents', events: batch, more });
+            sentBatches++;
+            batch = [];
+            batchBytes = 0;
+        };
+        for (let i = 0; i < missing.length; i++) {
+            const size = JSON.stringify(missing[i]).length;
+            if (batch.length && (batchBytes + size > MAX_BATCH_BYTES || batch.length >= 200)) await flush(true);
+            batch.push(missing[i]);
+            batchBytes += size;
         }
+        await flush(false);
+        slog(`sent events to peer=${String(peerId).slice(0, 8)} events=${missing.length} batches=${sentBatches}`);
         await send(peerId, { t: 'syncDone', lastSeen: merge.bookmarkMap(mergeStateRef.current) });
         refreshPeers();
     }, [refreshPeers, send]);
@@ -434,14 +503,14 @@ export function SyncProvider({ children }) {
         const track = pb?.currentTrack || null;
         const hash = track ? (songToHashRef.current[track.id] || null) : null;
         let progress = { position: 0, duration: 0 };
-        try { progress = await AudioEngine.getProgress(); } catch { }
+        try { progress = await AudioEngine.getProgress(); } catch (e) { serr('buildSnapshot', e); }
         let queue = [];
-        try { queue = await AudioEngine.getQueue(); } catch { }
+        try { queue = await AudioEngine.getQueue(); } catch (e) { serr('buildSnapshot', e); }
         let st = null;
-        try { st = await AudioEngine.getState(); } catch { }
+        try { st = await AudioEngine.getState(); } catch (e) { serr('buildSnapshot', e); }
         const isPlaying = st === PlaybackStateEnum.Playing || st === PlaybackStateEnum.Buffering;
         let rate = 1;
-        try { rate = Number(AudioEngine.getLastPlaybackRate?.() ?? 1) || 1; } catch { }
+        try { rate = Number(AudioEngine.getLastPlaybackRate?.() ?? 1) || 1; } catch (e) { serr('buildSnapshot', e); }
         await initUptime();
         const anchor = localUptimeSec();
         const activeQueue = (queue || []).slice(0, 200).map((t, i) => ({
@@ -480,7 +549,7 @@ export function SyncProvider({ children }) {
         if (snapshotDebounceRef.current) clearTimeout(snapshotDebounceRef.current);
         snapshotDebounceRef.current = setTimeout(() => {
             snapshotDebounceRef.current = null;
-            sendSnapshot(peerId).catch(() => { });
+            sendSnapshot(peerId).catch((e) => serr('scheduleSnapshot', e));
         }, 120);
     }, [sendSnapshot]);
 
@@ -515,7 +584,7 @@ export function SyncProvider({ children }) {
                     localUptimeSec(), 0);
                 if (Math.abs((Number(p?.position) || 0) - expected) > 1.5) scheduleSnapshot(peerId);
             }));
-        } catch { }
+        } catch (e) { serr('onChange', e); }
     }, [scheduleSnapshot, stopHostWatchers]);
 
     const endSessionLocal = useCallback((notifyPeer) => {
@@ -601,7 +670,7 @@ export function SyncProvider({ children }) {
                         }
                     }
                     let queue = [];
-                    try { queue = await AudioEngine.getQueue(); } catch { }
+                    try { queue = await AudioEngine.getQueue(); } catch (e) { serr('applyRemoteControl', e); }
                     let idx = (queue || []).findIndex((t) => t.id === song.id);
                     if (idx < 0) {
                         await pb.addToQueue(song, 'Remote');
@@ -818,10 +887,10 @@ export function SyncProvider({ children }) {
                                     if (p && Number(p.duration) > 0) break;
                                     await delay(100);
                                 }
-                                try { await AudioEngine.seekTo(targetPos); } catch { }
-                                if (!shouldPlay) { try { await AudioEngine.pause(); } catch { } }
-                            })().catch(() => { });
-                        } catch { }
+                                try { await AudioEngine.seekTo(targetPos); } catch (e) { serr('handleSessionMessage', e); }
+                                if (!shouldPlay) { try { await AudioEngine.pause(); } catch (e) { serr('handleSessionMessage', e); } }
+                            })().catch((e) => serr('handleSessionMessage', e));
+                        } catch (e) { serr('handleSessionMessage', e); }
                     }
                     return;
                 }
@@ -962,7 +1031,7 @@ export function SyncProvider({ children }) {
                 // secret for (paired). Pairing connections are user-driven.
                 const known = data?.paired || (data?.deviceId && pairingFor(data.deviceId));
                 if (known) {
-                    try { await SyncNative.connectPeer(peerId); } catch { }
+                    try { await SyncNative.connectPeer(peerId); } catch (e) { serr('handleNativeEvent', e); }
                 }
                 return;
             }
@@ -1009,7 +1078,7 @@ export function SyncProvider({ children }) {
                                     deviceId: c.deviceId || '', name: c.name, role: 'remote',
                                     localConfirmed: false,
                                 });
-                            } catch { }
+                            } catch (e) { serr('handleNativeEvent', e); }
                         }
                     } else if (!pairingCandidate) {
                         send(peerId, {
@@ -1064,7 +1133,20 @@ export function SyncProvider({ children }) {
     }, [endSessionLocal, handleProtocolMessage, pairingFor, refreshPeers, send, syncWithPeers]);
 
     const dispatchNativeEvent = useCallback((event, data) => {
-        handleNativeEvent(event, data).catch(() => { });
+        try {
+            const short = (v) => String(v || '').slice(0, 8);
+            if (event === EVENTS.MESSAGE) {
+                const raw = data?.data ?? data?.message ?? data?.payload;
+                slog(`msg in peer=${short(data?.peerId)} bytes=${typeof raw === 'string' ? raw.length : '?'}`);
+            } else if (event === EVENTS.CONNECTION_STATE) {
+                slog(`connection peer=${short(data?.peerId)} state=${data?.state} mode=${data?.mode || '-'} initiated=${data?.initiated === true} error=${data?.error || data?.code || '-'}`);
+            } else if (event === EVENTS.PEER_FOUND || event === EVENTS.PEER_LOST) {
+                slog(`${event} peer=${short(data?.peerId)} paired=${data?.paired === true}`);
+            } else {
+                slog(`native ${event} code=${data?.code || '-'} msg=${String(data?.message || data?.reason || '').slice(0, 120)}`);
+            }
+        } catch (e) { serr('short', e); }
+        handleNativeEvent(event, data).catch((e) => serr(`native.${event}`, e));
     }, [handleNativeEvent]);
 
     const attachNativeListeners = useCallback(() => {
@@ -1088,15 +1170,14 @@ export function SyncProvider({ children }) {
 
     // ------------------------------------------------------------------ start / stop (strict gate)
     const stopEverything = useCallback(async () => {
-        baselineCancelRef.current = true;
-        baselineRunningRef.current = false;
+        baselineRunIdRef.current += 1; // any running fingerprint pass sees a new id and stops
         detachNativeListeners();
         stopHostWatchers();
         stopRemoteTimers();
         if (expiryTimerRef.current) { try { clearTimeout(expiryTimerRef.current); } catch { } expiryTimerRef.current = null; }
         if (startedRef.current) {
             startedRef.current = false;
-            try { if (isAvailable) await SyncNative.stopTransport(); } catch { }
+            try { if (isAvailable) await SyncNative.stopTransport(); } catch (e) { serr('stopEverything', e); }
         }
         connectionsRef.current.clear();
         discoveredRef.current.clear();
@@ -1116,12 +1197,11 @@ export function SyncProvider({ children }) {
             setErrorBanner('Sync networking is not available in this build.');
             return;
         }
-        baselineCancelRef.current = false;
         attachNativeListeners();
         appStateSubRef.current = AppState.addEventListener('change', (next) => {
             if (!ENABLED_WHEN(prefsRef.current)) return;
             if (next === 'active') {
-                try { SyncNative.refreshDiscovery(); } catch { }
+                try { SyncNative.refreshDiscovery(); } catch (e) { serr('startEverything', e); }
                 if (prefsRef.current.autoSync) syncWithPeers();
             }
         });
@@ -1135,7 +1215,7 @@ export function SyncProvider({ children }) {
             // The toggle may have been switched off while startTransport was
             // still running. Never leave hooks/transport active in that case.
             if (!ENABLED_WHEN(prefsRef.current)) {
-                try { await SyncNative.stopTransport(); } catch { }
+                try { await SyncNative.stopTransport(); } catch (e) { serr('startEverything', e); }
                 return;
             }
             startedRef.current = true;
@@ -1160,7 +1240,7 @@ export function SyncProvider({ children }) {
             let deviceName = p.deviceName;
             if (!deviceName) {
                 deviceName = await defaultDeviceName();
-                try { await setPref('deviceName', deviceName); } catch { }
+                try { await setPref('deviceName', deviceName); } catch (e) { serr('startEverything', e); }
             }
             const persisted = await loadPersisted();
             if (cancelled) return;
@@ -1184,7 +1264,7 @@ export function SyncProvider({ children }) {
                         if (!hashToSongRef.current[hit.hash]) hashToSongRef.current[hit.hash] = song;
                     }
                 }
-            } catch { }
+            } catch (e) { serr('startEverything', e); }
             if (cancelled) return;
             const nextPrefs = { ...p, deviceId, deviceName };
             prefsRef.current = nextPrefs;
@@ -1269,7 +1349,7 @@ export function SyncProvider({ children }) {
             try {
                 const dir = FileSystem.cacheDirectory || FileSystem.documentDirectory;
                 qrUri = await SyncNative.makeQRCode(qrPayload, `${dir}sync-pair-${Date.now()}.png`);
-            } catch { }
+            } catch (e) { serr('showPairingCode', e); }
             setPairingModal({
                 kind: 'host-code',
                 code: String(r.code),
@@ -1282,7 +1362,7 @@ export function SyncProvider({ children }) {
             if (expiryTimerRef.current) clearTimeout(expiryTimerRef.current);
             expiryTimerRef.current = setTimeout(() => {
                 if (pairingModalRef.current?.kind === 'host-code') {
-                    try { SyncNative.cancelPairing(''); } catch { }
+                    try { SyncNative.cancelPairing(''); } catch (e) { serr('showPairingCode', e); }
                     setPairingModal(null);
                 }
             }, 120000);
@@ -1363,7 +1443,7 @@ export function SyncProvider({ children }) {
         if (expiryTimerRef.current) { try { clearTimeout(expiryTimerRef.current); } catch { } expiryTimerRef.current = null; }
         const peerId = modal?.peerId || '';
         if (peerId) pairPendingRef.current.delete(peerId);
-        try { await SyncNative.cancelPairing(peerId); } catch { }
+        try { await SyncNative.cancelPairing(peerId); } catch (e) { serr('cancelPairing', e); }
         setPairingModal(null);
     }, []);
 
@@ -1372,8 +1452,8 @@ export function SyncProvider({ children }) {
         const next = pairingsRef.current.filter((p) => p.deviceId !== deviceId);
         setPairingsBoth(next);
         await savePairings(next);
-        try { await SyncNative.keychainDelete(SYNC_PEER_SECRET_PREFIX + deviceId); } catch { }
-        try { await SyncNative.unpairPeer(peerId || '', deviceId); } catch { }
+        try { await SyncNative.keychainDelete(SYNC_PEER_SECRET_PREFIX + deviceId); } catch (e) { serr('unpair', e); }
+        try { await SyncNative.unpairPeer(peerId || '', deviceId); } catch (e) { serr('unpair', e); }
         if (peerId) connectionsRef.current.delete(peerId);
         delete peerBookingsRef.current[deviceId];
         delete lastSyncRef.current[deviceId];
@@ -1394,7 +1474,7 @@ export function SyncProvider({ children }) {
         const events = merge.eventsForPeer(mergeStateRef.current, marks);
         let hmacKeyBase64 = null;
         if (peerDeviceId && pairingFor(peerDeviceId)) {
-            try { hmacKeyBase64 = await SyncNative.keychainGet(SYNC_PEER_SECRET_PREFIX + peerDeviceId); } catch { }
+            try { hmacKeyBase64 = await SyncNative.keychainGet(SYNC_PEER_SECRET_PREFIX + peerDeviceId); } catch (e) { serr('exportDelta', e); }
         }
         const text = await buildDeltaFileText({
             events,
@@ -1425,6 +1505,13 @@ export function SyncProvider({ children }) {
             senderDeviceId: envelope.senderDeviceId,
         };
     }, [applyIncomingEvents, pairingFor]);
+
+    const repairCounts = useCallback(() => enqueue(async () => {
+        const totals = merge.computePlayTotals(mergeStateRef.current);
+        const res = await repairPlayCounts({ totals, hashToSong: hashToSongRef.current });
+        slog(`playcount repair done raised=${res.raised} checked=${res.checked}`);
+        return res;
+    }), [enqueue]);
 
     const resetSyncState = useCallback(async () => {
         await stopEverything();
@@ -1546,12 +1633,13 @@ export function SyncProvider({ children }) {
         confirmPairing,
         cancelPairing,
         dismissError: () => setErrorBanner(''),
-        openAppSettings: () => { try { SyncNative.openAppSettings(); } catch { } },
+        openAppSettings: () => { try { SyncNative.openAppSettings(); } catch (e) { serr('openRemoteLyrics', e); } },
         unpair,
         syncNow,
         exportDelta,
         importDelta,
         resetSyncState,
+        repairCounts,
         requestRemoteControl,
         keepSeparate,
         endSession,
@@ -1571,7 +1659,7 @@ export function SyncProvider({ children }) {
         pairingModal, session, takeover, lyricsByHash,
         setEnabled, setAutoSync, setLiveControl, setP2pWifi, setDeviceName,
         showPairingCode, openEnterPairingCode, updatePairingModal, scanPairingQR, submitPairingCode,
-        confirmPairing, cancelPairing, unpair, syncNow, exportDelta, importDelta, resetSyncState,
+        confirmPairing, cancelPairing, unpair, syncNow, exportDelta, importDelta, resetSyncState, repairCounts,
         requestRemoteControl, keepSeparate, endSession, sendRemoteControl, requestTakeOver,
         openRemoteLyrics,
     ]);

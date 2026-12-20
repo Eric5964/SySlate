@@ -45,10 +45,18 @@ enum SiriTrace {
         return "\(isAppRunning() ? "running" : "cold") age=\(String(format: "%.1f", age))s"
     }
 
+    // Each line carries the time it HAPPENED. The debug log used to stamp it with the time it was read back,
+    // which made "intent received" look later than "JS took command".
+    private static let clock: DateFormatter = {
+        let f = DateFormatter()
+        f.dateFormat = "HH:mm:ss.SSS"
+        return f
+    }()
+
     static func write(_ message: String) {
-        let line = "[SIRI] " + String(message.prefix(400))
         lock.lock()
         defer { lock.unlock() }
+        let line = "[SIRI] (" + clock.string(from: Date()) + ") " + String(message.prefix(400))
         guard let url = fileURL else { return }
         do {
             try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
@@ -880,3 +888,19 @@ struct SySlateShortcuts: AppShortcutsProvider {
         )
     }
 }
+
+// These intents start sound. Marking them as audio-starting (iOS 17 and later) lets the system keep the app alive and
+// allows the audio session to be activated when the intent runs while the app is in the background. Without it the session
+// activation failed, the app was suspended and Siri answered "did not answer in time" (seen in the 12:57 log).
+@available(iOS 17.0, *)
+extension SySlatePlayIntent: AudioStartingIntent {}
+@available(iOS 17.0, *)
+extension SySlatePlayPlaylistIntent: AudioStartingIntent {}
+@available(iOS 17.0, *)
+extension SySlateShufflePlaylistIntent: AudioStartingIntent {}
+@available(iOS 17.0, *)
+extension SySlatePlaySongIntent: AudioStartingIntent {}
+@available(iOS 17.0, *)
+extension SySlateNextIntent: AudioStartingIntent {}
+@available(iOS 17.0, *)
+extension SySlatePreviousIntent: AudioStartingIntent {}

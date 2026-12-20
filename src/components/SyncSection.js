@@ -131,7 +131,7 @@ function PairingModal() {
                 </TouchableOpacity>
                 {!!modal.hostDeviceId && (
                     <Text style={[s.modalSub, { color: base.textFaint, textAlign: 'center' }]}>
-                        QR target: {String(modal.hostDeviceId).slice(0, 8)}…
+                        QR target: {String(modal.hostDeviceId).slice(0, 8)}
                     </Text>
                 )}
                 <View style={s.modalRow}>
@@ -172,7 +172,7 @@ function PairingModal() {
                         : `You are pairing with “${modal.name || 'Device'}”.`}
                     {' '}Check the device name and confirm on both devices. A fresh long-term key is saved only after both confirm.
                 </Text>
-                <Text style={[s.pairIdText, { color: base.textFaint }]}>Device ID: {String(modal.deviceId || '').slice(0, 8) || 'Pending'}…</Text>
+                <Text style={[s.pairIdText, { color: base.textFaint }]}>Device ID: {String(modal.deviceId || '').slice(0, 8) || 'Pending'}</Text>
                 <View style={s.modalRow}>
                     <TouchableOpacity style={[s.modalBtn, { borderColor: base.border, flex: 1, marginRight: 8 }]} onPress={() => sync.cancelPairing()}>
                         <Text style={[s.modalBtnText, { color: base.text }]}>Cancel</Text>
@@ -205,6 +205,7 @@ export default function SyncSection() {
     const s = useMemo(() => makeStyles(base, theme), [base, theme]);
     const [nameDraft, setNameDraft] = useState(sync?.deviceName || '');
     const [busyAction, setBusyAction] = useState('');
+    const [repairing, setRepairing] = useState(false);
 
     useEffect(() => {
         setNameDraft(sync?.deviceName || '');
@@ -265,6 +266,27 @@ export default function SyncSection() {
         } catch (e) {
             Alert.alert('Import failed', String(e?.message || e));
         } finally { setBusyAction(''); }
+    };
+
+    const askRepair = () => {
+        Alert.alert(
+            'Repair play counts?',
+            'Raises any play count that is lower than your sync history or the saved backup. It never lowers a count. It can only restore what the sync history or backup still holds.',
+            [
+                { text: 'Cancel', style: 'cancel' },
+                {
+                    text: 'Repair', onPress: async () => {
+                        setRepairing(true);
+                        try {
+                            const r = await sync.repairCounts();
+                            const n = Number(r?.raised) || 0;
+                            Alert.alert('Repair finished', n ? `Raised ${n} song${n === 1 ? '' : 's'}.` : 'Nothing needed raising.');
+                        } catch (e) { Alert.alert('Repair failed', String(e?.message || e)); }
+                        setRepairing(false);
+                    },
+                },
+            ]
+        );
     };
 
     const askReset = () => {
@@ -345,22 +367,18 @@ export default function SyncSection() {
                     </View>
 
                     <View style={s.row}>
-                        <Text style={s.rowLabel}>Device ID</Text>
-                        <Text style={[s.mono, { color: base.textDim }]}>{sync.deviceIdShort ? `${sync.deviceIdShort}…` : '…'}</Text>
-                        <Text style={s.rowSub}>Read-only identity for this install. Stored under sync_device_id.</Text>
-                    </View>
-
-                    {sync.hashing.running && (
-                        <View style={s.row}>
-                            <View style={{ flexDirection: 'row', alignItems: 'center' }}>
-                                <ActivityIndicator color={theme.accent} size="small" style={{ marginRight: 8 }} />
-                                <Text style={s.rowLabel}>Preparing library fingerprints</Text>
-                            </View>
-                            <Text style={s.rowSub}>
-                                Hashing audio files once to identify the same track across devices ({sync.hashing.done}/{sync.hashing.total || '…'})…
-                            </Text>
+                        <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
+                            <Text style={s.rowLabel}>Device ID</Text>
+                            {sync.hashing.running && (
+                                <View style={{ flexDirection: 'row', alignItems: 'center' }}>
+                                    <ActivityIndicator color={theme.accent} size="small" style={{ marginRight: 6 }} />
+                                    <Text style={[s.mono, { color: base.textDim, marginTop: 0 }]} numberOfLines={1}>{sync.hashing.done}/{sync.hashing.total || '…'}</Text>
+                                </View>
+                            )}
                         </View>
-                    )}
+                        <Text style={[s.mono, { color: base.textDim }]}>{sync.deviceIdShort || '…'}</Text>
+                        <Text style={s.rowSub}>Read-only identity for this install.</Text>
+                    </View>
 
                     <View style={[s.row, { borderBottomWidth: 0 }]}>
                         <Text style={s.rowLabel}>Pair New Device</Text>
@@ -393,7 +411,7 @@ export default function SyncSection() {
                                 <Text style={s.rowSub}>
                                     Last synced {relativeTime(p.lastSynced)} · {p.unsynced} unsynced change{p.unsynced === 1 ? '' : 's'}
                                 </Text>
-                                <Text style={[s.rowSub, { fontSize: 11 }]}>ID {String(p.deviceId).slice(0, 8)}…</Text>
+                                <Text style={[s.rowSub, { fontSize: 11 }]}>ID {String(p.deviceId).slice(0, 8)}</Text>
                             </View>
                             <TouchableOpacity style={[s.smallBtn, { borderColor: base.border }]} onPress={() => confirmUnpair(p)}>
                                 <Text style={[s.smallBtnText, { color: base.textDim }]}>Unpair</Text>
@@ -446,6 +464,16 @@ export default function SyncSection() {
                         </View>
                     </View>
 
+                    <View style={s.sectionDivider} />
+                    <TouchableOpacity
+                        style={s.dangerRow}
+                        onPress={askRepair}
+                        activeOpacity={0.7}
+                        disabled={repairing || sync.hashing.running}
+                    >
+                        <Text style={[s.dangerText, { color: theme.accent, opacity: repairing || sync.hashing.running ? 0.5 : 1 }]}>{repairing ? 'Repairing…' : 'Repair Play Counts'}</Text>
+                        <Text style={s.rowSub}>Raises counts that sync lowered, using the sync history and a backup taken before the first change. Wait for fingerprints to finish first.</Text>
+                    </TouchableOpacity>
                     <View style={s.sectionDivider} />
                     <TouchableOpacity style={s.dangerRow} onPress={askReset} activeOpacity={0.7}>
                         <Text style={[s.dangerText, { color: '#ef4444' }]}>Reset Sync State</Text>

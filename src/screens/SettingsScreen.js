@@ -372,7 +372,7 @@ export default function SettingsScreen() {
             setImportFile({ name: a.name || 'settings file', text });
         } catch (e) { Alert.alert('Could not read the file', String(e?.message ?? e)); }
     };
-    const { showPlayCount, setShowPlayCount, showSongCovers, setShowSongCovers, artistSeparator, setArtistSeparator, lyricsOn, setLyricsOn, djDisc, setDjDisc, autoShow, setAutoShow, playerRotation, setPlayerRotation, vizMode, setVizMode, playerVizCover, setPlayerVizCover, playerVizBehind, setPlayerVizBehind, djDiscTouch, setDjDiscTouch, setMiniPlayerShadow, useVolumeTags, setUseVolumeTags, shadowsRaw, djDiscRpm, setDjDiscRpm, djDiscType, setDjDiscType, djDiscAssist, setDjDiscAssist, playerOutline, setPlayerOutline, detailOutline, setDetailOutline, setSongPillShadow, playerBtns, setPlayerBtnShown, lyricsResyncSec, setLyricsResyncSec, lyricsOffsetSec, setLyricsOffsetSec, lyricsGapSec, setLyricsGapSec, lyricsArrows, setLyricsArrows, lyricsOverCover, setLyricsOverCover, keepScreenAwake, setKeepScreenAwake, siri, setSiri, statusBar, setStatusBar, corners, setCorners, showPlayerCover, setShowPlayerCover, setCoverShadow, backgroundImageEnabled, setBackgroundImageEnabled, backgroundImageUri, setBackgroundImageUri, crossfadeEnabled, setCrossfadeEnabled, crossfadeDuration, setCrossfadeDuration, crossfadeDurationEndOfTrack, setCrossfadeDurationEndOfTrack, withinTrackNorm, setWithinTrackNorm, betweenTrackNorm, setBetweenTrackNorm, silenceTrim, setSilenceTrim, preAmp, spatialWidth, setSpatialWidth, spatialBalance, setSpatialBalance, monoAudio, setMonoAudio, showPlaylistTrackCount, setShowPlaylistTrackCount, showPlaylistTitles, setShowPlaylistTitles, lyricsScrollLocked, setLyricsScrollLocked, artistDisplayJoin, setArtistDisplayJoin, topBarColor, setTopBarColor, bottomBarColor, setBottomBarColor, setPlaylistCoverShadow, playlistCards, setPlaylistCards, playlistArrow, setPlaylistArrow, ui, setUiShown } = usePreferences();
+    const { showPlayCount, setShowPlayCount, showSongCovers, setShowSongCovers, artistSeparator, setArtistSeparator, lyricsOn, setLyricsOn, djDisc, setDjDisc, autoShow, setAutoShow, playerRotation, setPlayerRotation, vizMode, setVizMode, playerVizCover, setPlayerVizCover, playerVizBehind, setPlayerVizBehind, djDiscTouch, setDjDiscTouch, setMiniPlayerShadow, useVolumeTags, setUseVolumeTags, shadowsRaw, djDiscRpm, setDjDiscRpm, djDiscType, setDjDiscType, djDiscAssist, setDjDiscAssist, playerOutline, setPlayerOutline, detailOutline, setDetailOutline, setSongPillShadow, playerBtns, setPlayerBtnShown, lyricsResyncSec, setLyricsResyncSec, lyricsOffsetSec, setLyricsOffsetSec, lyricsGapSec, setLyricsGapSec, lyricsArrows, setLyricsArrows, lyricsOverCover, setLyricsOverCover, coverUnderEffect, setCoverUnderEffect, keepScreenAwake, setKeepScreenAwake, siri, setSiri, statusBar, setStatusBar, corners, setCorners, showPlayerCover, setShowPlayerCover, setCoverShadow, backgroundImageEnabled, setBackgroundImageEnabled, backgroundImageUri, setBackgroundImageUri, crossfadeEnabled, setCrossfadeEnabled, crossfadeDuration, setCrossfadeDuration, crossfadeDurationEndOfTrack, setCrossfadeDurationEndOfTrack, withinTrackNorm, setWithinTrackNorm, betweenTrackNorm, setBetweenTrackNorm, silenceTrim, setSilenceTrim, preAmp, spatialWidth, setSpatialWidth, spatialBalance, setSpatialBalance, monoAudio, setMonoAudio, showPlaylistTrackCount, setShowPlaylistTrackCount, showPlaylistTitles, setShowPlaylistTitles, lyricsScrollLocked, setLyricsScrollLocked, artistDisplayJoin, setArtistDisplayJoin, topBarColor, setTopBarColor, bottomBarColor, setBottomBarColor, setPlaylistCoverShadow, playlistCards, setPlaylistCards, playlistArrow, setPlaylistArrow, ui, setUiShown } = usePreferences();
     const topPad = useTopPad();
     const [hdrH, onHdrLayout] = useMeasuredHeight(topPad + 48 + TOP_FADE);
 
@@ -1010,7 +1010,7 @@ export default function SettingsScreen() {
             setAutoShow('cover'); setLyricsOn(true); setDjDisc(false); setDjDiscTouch(true); setDjDiscRpm('33'); setDjDiscType('vinyl'); setDjDiscAssist(true);
             setLyricsResyncLocal(2); setLyricsResyncSec(2);
             setLyricsOffsetLocal(0); setLyricsOffsetSec(0);
-            setLyricsGapLocal(0); setLyricsGapSec(0); setLyricsArrows(false); setLyricsOverCover(false);
+            setLyricsGapLocal(0); setLyricsGapSec(0); setLyricsArrows(false); setLyricsOverCover(false); setCoverUnderEffect('auto');
             setLyricsScrollLocked(false);
         },
         screen: () => { setTopBarColor(true); setBottomBarColor(true); setKeepScreenAwake(false); setStatusBar('show'); },
@@ -1663,7 +1663,22 @@ export default function SettingsScreen() {
                         minimumTrackTintColor={theme.accent} thumbTintColor={theme.accent} />
                     <View style={s.sliderEnds}><Text style={s.sliderEnd}>Off</Text><Text style={s.sliderEnd}>30s</Text></View>
                     {toggle('Line Arrows', 'Edge arrows marking the lyrics', lyricsArrows, setLyricsArrows)}
-                    {toggle('Lyrics Over Cover', 'Landscape only, cover dimmed', lyricsOverCover, setLyricsOverCover)}
+                    {toggle('Lyrics Over Cover', 'Cover stays behind the lyrics', lyricsOverCover, setLyricsOverCover)}
+                    <View style={s.settingHeader}>
+                        <Text style={s.toggleLabel}>Cover Behind Lyrics & Visualizer</Text>
+                        <Text style={s.toggleSub}>What happens to the cover while lyrics or the visualizer sit on top of it. Default dims it under lyrics only.</Text>
+                    </View>
+                    <View style={s.sortRow}>
+                        {[{ id: 'auto', label: 'Default' }, { id: 'none', label: 'Off' }, { id: 'dim', label: 'Dim' }, { id: 'blur', label: 'Blur' }, { id: 'both', label: 'Both' }].map(opt => (
+                            <TouchableOpacity
+                                key={opt.id}
+                                style={[s.sortChip, coverUnderEffect === opt.id && { backgroundColor: theme.accent }]}
+                                onPress={() => setCoverUnderEffect(opt.id)}
+                            >
+                                <Text style={[s.sortChipText, coverUnderEffect === opt.id && { color: theme.onAccent }]}>{opt.label}</Text>
+                            </TouchableOpacity>
+                        ))}
+                    </View>
                     {toggle('Unscrollable Lyrics', 'No swipe scrolling', lyricsScrollLocked, setLyricsScrollLocked)}
                     {/* Only meaningful while the lyrics can be scrolled by hand: it is how long they stay where you left them. */}
                     {!lyricsScrollLocked && (<>
@@ -1826,7 +1841,7 @@ export default function SettingsScreen() {
 
                 </>)}
 
-                <GroupHeader title="Siri & Shortcuts" onReset={() => askGroupReset('siri', 'Siri & Shortcuts')} hidden={isHidden('siri')} onToggleHidden={() => toggleGroupHidden('siri')} />
+                <GroupHeader title="Siri" onReset={() => askGroupReset('siri', 'Siri')} hidden={isHidden('siri')} onToggleHidden={() => toggleGroupHidden('siri')} />
                 {!isHidden('siri') && (<>
 
                 {/* Settings for the Siri / Shortcuts commands (App Intents). Saved in the app and mirrored to the native
@@ -1842,6 +1857,13 @@ export default function SettingsScreen() {
                     </View>
                 </Section>
 
+                </>)}
+
+                <GroupHeader title="Syncing" hidden={isHidden('sync')} onToggleHidden={() => toggleGroupHidden('sync')} />
+                {!isHidden('sync') && (<>
+                <Section title="Syncing" simple>
+                    <SyncSection />
+                </Section>
                 </>)}
 
                 <GroupHeader title="Library" onReset={() => askGroupReset('library', 'Library')} hidden={isHidden('library')} onToggleHidden={() => toggleGroupHidden('library')} />
@@ -2077,17 +2099,6 @@ export default function SettingsScreen() {
                         <Text style={s.rowLabel}>Export Covers & Background</Text>
                         <Text style={s.rowSub}>Share as a file</Text>
                     </TouchableOpacity>
-                    <TouchableOpacity style={s.row} onPress={async () => {
-                        try {
-                            // The same pictures, as text: the share sheet's Copy puts it on the clipboard to paste into Import.
-                            const r = await exportPicturesFile();
-                            const text = await FileSystem.readAsStringAsync(r.uri);
-                            await Share.share({ message: text, title: 'SySlate Pictures' });
-                        } catch (e) { Alert.alert('Export failed', String(e?.message)); }
-                    }}>
-                        <Text style={s.rowLabel}>Copy Covers & Background</Text>
-                        <Text style={s.rowSub}>Share as text (choose Copy)</Text>
-                    </TouchableOpacity>
                     <TouchableOpacity style={s.row} onPress={() => { picTextRef.current = ''; setPicHasText(false); setShowPicImport(true); }}>
                         <Text style={s.rowLabel}>Import Covers & Background</Text>
                         <Text style={s.rowSub}>From a file or pasted text</Text>
@@ -2112,10 +2123,6 @@ export default function SettingsScreen() {
 
                 </>
                 )}
-
-                <Section title="Syncing" simple>
-                    <SyncSection />
-                </Section>
 
             </SettingsViewCtx.Provider>
             </ScrollView>
@@ -2202,7 +2209,7 @@ export default function SettingsScreen() {
                 )}>
                 <View style={{ flex: 1, paddingHorizontal: 20 }} onTouchEnd={() => Keyboard.dismiss()}>
                     <Text style={s.sheetTitle}>Import Covers & Background</Text>
-                    <Text style={{ color: base.textFaint, fontSize: 13, marginBottom: 14 }}>Choose the exported file, or paste the text from Copy Covers & Background.</Text>
+                    <Text style={{ color: base.textFaint, fontSize: 13, marginBottom: 14 }}>Choose the exported file.</Text>
                     <TouchableOpacity onPress={() => { Keyboard.dismiss(); importPicturesFromFile(); }} style={{ borderWidth: 1, borderColor: theme.accent, borderRadius: corner('button', 14), paddingVertical: 14, alignItems: 'center' }}>
                         <Text style={{ color: theme.accent, fontSize: 15, fontWeight: '700' }}>Choose File</Text>
                     </TouchableOpacity>

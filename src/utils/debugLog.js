@@ -123,7 +123,7 @@ export function startDebugLogCapture() {
     // reason iOS closes an app that is playing in the background).
     try {
         push(`[APP] launched, app state ${AppState.currentState}`);
-        AppState.addEventListener('change', (st) => { push(`[APP] app state -> ${st}`); if (st !== 'active') saveNow(); });
+        AppState.addEventListener('change', (st) => { push(`[APP] app state -> ${st}`); if (st !== 'active') saveNow(); else if (drainSiriTraceFn) drainSiriTraceFn(); });
         AppState.addEventListener('memoryWarning', () => { push('[MEM] iOS memory warning'); saveNow(); });
     } catch { }
     try {
@@ -146,12 +146,21 @@ export function startDebugLogCapture() {
                     }).catch(() => { });
                 } catch { /* logging must never throw */ }
             };
+            drainSiriTraceFn = drainSiriTrace;
             drainSiriTrace();
-            setInterval(drainSiriTrace, 750);
+            // Every 3 s (it used to be every 0.75 s for as long as the app lived), plus when the app becomes active
+            // and around every Siri command (see SiriBridge).
+            setInterval(drainSiriTrace, 3000);
         }
     } catch (e) {
         push(`[debugLog] failed to subscribe to native DebugLog: ${String(e)}`);
     }
+}
+
+let drainSiriTraceFn = null;
+// Pulls the native [SIRI] trail into the log right now (called around each Siri command).
+export function drainSiriTraceNow() {
+    try { if (drainSiriTraceFn) drainSiriTraceFn(); } catch { }
 }
 
 export function getPreviousSession() {

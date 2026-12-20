@@ -249,3 +249,28 @@ test('keys/defaults: namespaced sync_* only, master toggle defaults false, reset
     assert.ok(!RESET_KEYS.includes(STORAGE_KEYS.enabled));
     assert.ok(!RESET_KEYS.includes(STORAGE_KEYS.deviceId));
 });
+
+
+test('neededOwnBaseline: local count that the merged total would undercut gets a baseline, never lowers', () => {
+    // local 50, 2 plays logged, no own baseline -> baseline 48 so total = 50
+    assert.equal(merge.neededOwnBaseline(50, 2, undefined), 48);
+    // own baseline already high enough -> nothing to record
+    assert.equal(merge.neededOwnBaseline(50, 2, 48), 0);
+    assert.equal(merge.neededOwnBaseline(50, 2, 60), 0);
+    // more logged plays than local count -> nothing to record
+    assert.equal(merge.neededOwnBaseline(3, 5, undefined), 0);
+    assert.equal(merge.neededOwnBaseline(0, 0, undefined), 0);
+});
+
+test('totals can undercut a local count when an own baseline is missing, and neededOwnBaseline closes the gap', () => {
+    let state = merge.emptyState();
+    // Device B baseline 5 for the track; device A has no baseline recorded but local count 50.
+    state = merge.ingest(state, [makeEvent('B', 1, K.BASELINE, { trackHash: HASH_X, count: 5 }, 1)]).state;
+    let totals = merge.computePlayTotals(state);
+    assert.equal(totals[HASH_X].total, 5);          // would lower A from 50 to 5 without protection
+    const need = merge.neededOwnBaseline(50, totals[HASH_X].plays, undefined);
+    assert.equal(need, 50);
+    state = merge.ingest(state, [makeEvent('A', 1, K.BASELINE, { trackHash: HASH_X, count: need }, 2)]).state;
+    totals = merge.computePlayTotals(state);
+    assert.equal(totals[HASH_X].total, 50);         // merged total now matches local
+});

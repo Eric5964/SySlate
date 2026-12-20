@@ -2404,12 +2404,14 @@ export function PlaybackProvider({ children, engineReady = true, onRestored }) {
     useEffect(() => {
         if (!engineReady) return;
         (async () => {
+            let hadSong = false;
             try {
                 const last = await getLastSession();
+                hadSong = !!(last?.playlist?.queue?.length);
                 await restoreSession(last);
             } catch { }
             // Done (restored or nothing to restore): lets the start screen know the mini player is ready to be seen.
-            try { onRestoredRef.current && onRestoredRef.current(); } catch { }
+            try { onRestoredRef.current && onRestoredRef.current(hadSong); } catch { }
         })();
     }, [engineReady, restoreSession]);
 

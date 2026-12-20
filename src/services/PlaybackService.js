@@ -519,7 +519,20 @@ export async function fadeOutCurrentIfPlaying(dur) {
 let playBlockedAfterReplace = false;
 export function setPlayBlocked(v) { playBlockedAfterReplace = !!v; }
 
+// ---- Resume after an interruption (Siri speaking, a call ending, another app letting go) ----
+// A command that asks for sound while interrupted (play, skip, play a song) counts as "the user wants it playing";
+// a manual pause cancels that. On the ENDED notice the song then starts with the normal ramp.
+let interruptionPlan = { active: false, resume: false, explicit: false, at: 0 };
+const INTERRUPTION_RESUME_MAX_MS = 30 * 60 * 1000;
+function noteExplicitPlayRequest() {
+    if (interruptionPlan.active) interruptionPlan.explicit = true;
+}
+function noteManualPause() {
+    if (interruptionPlan.active) { interruptionPlan.resume = false; interruptionPlan.explicit = false; }
+}
+
 export async function playWithRamp(preClaimedId, startActionArg) {
+    noteExplicitPlayRequest();
     // Only a plain Play/resume is blocked; loading a chosen song passes its own startAction.
     if (!startActionArg && !preClaimedId && playBlockedAfterReplace) return;
     const startAction = startActionArg || (() => AudioEngine.play());
@@ -692,6 +705,7 @@ async function pauseForInterruption() {
 }
 
 export async function pauseWithRamp() {
+    noteManualPause();
     // Per direct feedback (reversing an earlier round's deliberate change):
     // pause should behave identically whether it lands during a crossfade,
     // a natural end-of-track transition, a fresh ramp-in, or a skip's own
@@ -797,6 +811,7 @@ async function sleepSkipChain(ms) {
 }
 
 export async function skipWithRamp(direction = 'next') {
+    noteExplicitPlayRequest();
     if (skipLock && currentTransitionCrossfading && activeFadeId === null && !rampLock) {
         try {
             // A fade the native side does not treat as a skip fade (a restart fade) ignores skips in its first half:
@@ -1100,7 +1115,33 @@ export async function PlaybackService() {
     // comment on it). A real interruption (call, Siri, another app) should
     // duck out the same way a manual pause tap does, not cut dead — so
     // this reuses the exact same ramp path rather than a hard pause.
-    AudioEngine.addEventListener(Event.AudioInterruptionBegan, () => pauseForInterruption());
+    AudioEngine.addEventListener(Event.AudioInterruptionBegan, async () => {
+        // The native side does not pause on its own; ask first whether it was playing, then stop as before.
+        let playing = false;
+        try {
+            const st = await AudioEngine.getState();
+            playing = st === State.Playing || st === State.Buffering;
+        } catch { }
+        interruptionPlan = { active: true, resume: playing, explicit: false, at: Date.now() };
+        console.log(`[INTERRUPT] began playing=${playing}`);
+        pauseForInterruption();
+    });
+
+    AudioEngine.addEventListener(Event.AudioInterruptionEnded, async (ev) => {
+        const plan = interruptionPlan;
+        interruptionPlan = { active: false, resume: false, explicit: false, at: 0 };
+        const shouldResume = !!(ev && ev.shouldResume);
+        if (!plan.active) { console.log(`[INTERRUPT] ended shouldResume=${shouldResume} (no matching began) -> stay paused`); return; }
+        const tooLong = Date.now() - plan.at > INTERRUPTION_RESUME_MAX_MS;
+        const want = (plan.resume && shouldResume) || plan.explicit;
+        console.log(`[INTERRUPT] ended shouldResume=${shouldResume} wasPlaying=${plan.resume} command=${plan.explicit} -> ${want && !tooLong ? 'resume' : 'stay paused'}${tooLong ? ' (away too long)' : ''}`);
+        if (!want || tooLong) return;
+        try {
+            const st = await AudioEngine.getState();
+            if (st === State.Playing || st === State.Buffering) return;
+        } catch { }
+        playWithRamp();
+    });
 
     AudioEngine.addEventListener(Event.PlaybackState, ({ state }) => {
         if (state === State.Playing) startWatcher();

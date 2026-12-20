@@ -1,6 +1,8 @@
 import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { View, Text, TouchableOpacity, Pressable, StyleSheet, Animated, Easing, AppState } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { markMiniPlayerPainted } from '../utils/launchSignals';
+import { getLyrics, peekLyrics } from '../utils/lyrics';
 import { listArtUri } from '../utils/embeddedArt';
 import StableArt from './StableArt';
 import AudioEngine, { usePlaybackState, State, useProgress, matchProgress, peekLastProgress, peekDisplayFlip, noteSongShown } from '../native/AudioEngine';
@@ -50,6 +52,22 @@ export default function MiniPlayer({ withTabBar = true }) {
         [rawProgress, currentTrack?._qid, currentTrack?.duration, currentTrack?.id]
     );
     const insets = useSafeAreaInsets();
+
+    // Loads the playing song's lyrics once it has played 8 seconds (songs that are skipped through cost nothing), so the
+    // Player can open on them already in memory. One lookup per song, only with Auto Show Lyrics on and the app active.
+    const { autoShowLyrics: prefetchAutoLyrics, lyricsMode: prefetchLyricsMode } = usePreferences();
+    const playedEnough = (progress?.position || 0) >= 8;
+    const lyricsPrefetchedForRef = useRef(null);
+    useEffect(() => {
+        if (!currentTrack?.id || !playedEnough || !prefetchAutoLyrics || prefetchLyricsMode === 'off') return;
+        if (lyricsPrefetchedForRef.current === currentTrack.id || AppState.currentState !== 'active') return;
+        lyricsPrefetchedForRef.current = currentTrack.id;
+        if (peekLyrics(currentTrack.id) !== undefined) return;
+        const t0 = Date.now();
+        const label = String(currentTrack.title || currentTrack.id).slice(0, 40);
+        getLyrics(currentTrack).then(() => console.log(`[LYRICS] prefetched in ${Date.now() - t0} ms song="${label}"`)).catch(() => { });
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [currentTrack?.id, playedEnough, prefetchAutoLyrics, prefetchLyricsMode]);
 
     // Replaces the old Animated.timing-based smoothing, which only
     // restarted its animation when the freshly-polled pct had "drifted"
@@ -215,6 +233,13 @@ export default function MiniPlayer({ withTabBar = true }) {
 
     const firstPaintRef = useRef(false);
     const lastShownRef = useRef({ key: null, position: 0, duration: 0 });
+    // Tells the start screen the mini player has been drawn (one frame after its first render with a song).
+    const hasTrackForSignal = !!currentTrack;
+    useEffect(() => {
+        if (!hasTrackForSignal) return undefined;
+        const id = requestAnimationFrame(() => markMiniPlayerPainted());
+        return () => cancelAnimationFrame(id);
+    }, [hasTrackForSignal]);
 
     if (!currentTrack) return null;
 
