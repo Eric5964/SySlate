@@ -102,7 +102,7 @@ const Ctx = createContext({
     lyricsGapSec: 0, setLyricsGapSec: () => { },
     lyricsArrows: false, setLyricsArrows: () => { },
     lyricsOverCover: false, setLyricsOverCover: () => { },
-    coverUnderEffect: 'auto', setCoverUnderEffect: () => { },
+    coverUnderEffect: 'dim', setCoverUnderEffect: () => { },
     keepScreenAwake: false, setKeepScreenAwake: () => { },
     siri: SIRI_DEFAULTS, setSiri: () => { },
     statusBar: 'show', setStatusBar: () => { },
@@ -184,7 +184,7 @@ export function PreferencesProvider({ children }) {
     const [lyricsGapSec, setLyricsGapSecState] = useState(0);
     const [lyricsArrows, setLyricsArrowsState] = useState(false);
     const [lyricsOverCover, setLyricsOverCoverState] = useState(false);
-    const [coverUnderEffect, setCoverUnderEffectState] = useState('auto');
+    const [coverUnderEffect, setCoverUnderEffectState] = useState('dim');
     const [keepScreenAwake, setKeepScreenAwakeState] = useState(false);
     const [siri, setSiriState] = useState(SIRI_DEFAULTS);
     const siriRef = useRef(SIRI_DEFAULTS);
@@ -400,7 +400,7 @@ export function PreferencesProvider({ children }) {
     const setLyricsGapSec = useCallback((v) => { setLyricsGapSecState(v); persistLyricsGapSec(v); }, []);
     const setLyricsArrows = useCallback((v) => { setLyricsArrowsState(v); persistLyricsArrows(v); }, []);
     const setLyricsOverCover = useCallback((v) => { setLyricsOverCoverState(v); persistLyricsOverCover(v); }, []);
-    const setCoverUnderEffect = useCallback((v) => { setCoverUnderEffectState(v); persistCoverUnderEffect(v); }, []);
+    const setCoverUnderEffect = useCallback((v) => { const next = v === 'auto' ? 'dim' : v; setCoverUnderEffectState(next); persistCoverUnderEffect(next); }, []);
     const setLyricsOffsetSec = useCallback((v) => {
         setLyricsOffsetSecState(v);
         persistLyricsOffsetSec(v);

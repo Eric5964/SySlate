@@ -832,11 +832,22 @@ export const getLyricsArrows = () => safe(() => AsyncStorage.getItem('lyrics_arr
 export const setLyricsArrows = (v) => safe(() => AsyncStorage.setItem('lyrics_arrows', v ? '1' : '0'), null);
 export const getLyricsOverCover = () => safe(() => AsyncStorage.getItem('lyrics_over_cover').then(v => v === '1'), false);
 export const setLyricsOverCover = (v) => safe(() => AsyncStorage.setItem('lyrics_over_cover', v ? '1' : '0'), null);
-// What happens to the cover while lyrics or the visualizer sit on top of it: 'auto' (the old look: dimmed under lyrics only),
-// 'none', 'dim', 'blur' or 'both'.
-const COVER_UNDER_EFFECTS = ['auto', 'none', 'dim', 'blur', 'both'];
-export const getCoverUnderEffect = () => safe(() => AsyncStorage.getItem('cover_under_effect').then(v => (COVER_UNDER_EFFECTS.includes(v) ? v : 'auto')), 'auto');
-export const setCoverUnderEffect = (v) => safe(() => AsyncStorage.setItem('cover_under_effect', COVER_UNDER_EFFECTS.includes(v) ? v : 'auto'), null);
+// What happens to the cover while lyrics or the visualizer sit on top of it:
+// 'none', 'dim', 'blur' or 'both'. 'auto' was the old default; it (and any
+// unrecognised value) now reads and writes as 'dim'.
+const COVER_UNDER_EFFECTS = ['none', 'dim', 'blur', 'both'];
+export const getCoverUnderEffect = () => safe(async () => {
+    const v = await AsyncStorage.getItem('cover_under_effect');
+    if (v === 'auto') {
+        AsyncStorage.setItem('cover_under_effect', 'dim').catch(() => { });
+        return 'dim';
+    }
+    return COVER_UNDER_EFFECTS.includes(v) ? v : 'dim';
+}, 'dim');
+export const setCoverUnderEffect = (v) => safe(() => {
+    const next = COVER_UNDER_EFFECTS.includes(v) ? v : 'dim';
+    return AsyncStorage.setItem('cover_under_effect', next);
+}, null);
 
 // Remembers each playlist's chosen sort (A-Z / Z-A / Most Played / etc.)
 // separately, persisted across app restarts.
@@ -1892,7 +1903,7 @@ export const importAllSettings = async (jsonString) => {
     const STRING_KEYS = new Set([
         'theme_id', 'base_color_id', 'base_color_id_pre_light', 'shuffle_mode',
         'playlist_view_format', 'lyrics_mode',
-        'prev_button_mode', 'restart_threshold_unit', 'cover_under_effect', 'cover_shape', 'corners', 'playlist_cover_shape',
+        'prev_button_mode', 'restart_threshold_unit', 'cover_shape', 'corners', 'playlist_cover_shape',
         'artist_display_join', 'dj_disc_rpm', 'dj_disc_type', 'auto_show', 'viz_mode', 'settings_mode', 'eq:global',
     ]);
     // EQ band range — imported from eq.js (EQ_MIN/EQ_MAX) so this can
@@ -2074,6 +2085,11 @@ export const importAllSettings = async (jsonString) => {
             if (STATS_RANGES.some(r => r.id === value)) toWrite.push([key, value]);
         } else if (key === 'status_bar') {
             if (value === 'show' || value === 'player' || value === 'all') toWrite.push([key, value]);
+        } else if (key === 'cover_under_effect') {
+            // Stored backups from before the four-option setting used 'auto';
+            // that becomes the new default 'dim'. Anything else unrecognised is dropped.
+            const v = value === 'auto' ? 'dim' : value;
+            if (COVER_UNDER_EFFECTS.includes(v)) toWrite.push([key, v]);
         } else if (STRING_KEYS.has(key)) {
             if (value.length <= 500) toWrite.push([key, value]);
         }

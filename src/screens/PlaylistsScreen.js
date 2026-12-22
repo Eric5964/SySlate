@@ -10,6 +10,7 @@ import { useTheme } from '../context/ThemeContext';
 import { usePreferences } from '../context/PreferencesContext';
 import { squircle, cardRadius } from '../utils/squircle';
 import { useCorners } from '../utils/corners';
+import { DRAG_HOLD_MS } from '../utils/holdTiming';
 import DimPressable, { DIM_COLOR } from '../components/DimPressable';
 import { pillPad, PILL_COVER, TOP_PAD, TOP_FADE, OVERLAY_HEADER, useMeasuredHeight, useTopPad } from '../utils/layout';
 import TopBarBack from '../components/TopBarFade';
@@ -217,9 +218,7 @@ const PlaylistRow = memo(function PlaylistRow({ item, index, format, numCols, co
     );
 });
 
-const COVER_MS = 350;       // hold this long and let go: the cover picker opens
-const LIFT_MS = 300;        // hold this long: the playlist can be moved (iOS touch-and-hold)
-const EDIT_LIFT_MS = 150;   // in edit mode a playlist can be grabbed almost at once
+const COVER_MS = 350;       // no visible effect while DRAG_HOLD_MS is shorter: the lift comes first
 const EMPTY_HOLD_MS = 600;  // hold empty space to enter edit mode
 const DRAG_SLOP = 6;        // points the finger must move after the lift to start a drag
 const EDGE = 90;            // auto-scroll zone at the top and bottom of the list
@@ -433,9 +432,8 @@ export default function PlaylistsScreen() {
         setActiveIndex(index);
         Animated.spring(lift, { toValue: 1.05, friction: 8, tension: 170, useNativeDriver: true }).start();
     };
-    // Second stage (half a second, like iOS): the playlist can be moved. From
-    // here a finger movement starts a drag; letting go in place still opens
-    // the cover picker.
+    // The playlist can be moved (after DRAG_HOLD_MS). From here a finger
+    // movement starts a drag; letting go in place still opens the cover picker.
     const liftUp = (index) => {
         if (scrolledSincePress()) return;
         if (!flags.current.lifted) coverReady(index);
@@ -521,7 +519,7 @@ export default function PlaylistsScreen() {
         // The cover picker is ready a little sooner than moving is. In edit
         // mode both happen after a tenth of a second.
         if (!editRef.current) timers.current.cover = setTimeout(() => latest.current.coverReady(index), COVER_MS);
-        timers.current.lift = setTimeout(() => latest.current.liftUp(index), editRef.current ? EDIT_LIFT_MS : LIFT_MS);
+        timers.current.lift = setTimeout(() => latest.current.liftUp(index), DRAG_HOLD_MS);
     }, []);
 
     const pressOut = useCallback(() => {

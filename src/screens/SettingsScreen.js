@@ -1000,17 +1000,18 @@ export default function SettingsScreen() {
         queue: () => { setKeepPriority(true); setKeepPriorityOnPlaylistSwitch(true); },
         eqLayering: () => { setEqLayerOn(false); setEQLayering(false); },
         prev: () => { setPrevButtonModeState('previous_track'); setPrevButtonMode('previous_track'); setRestartThresholdState(3); setRestartThresholdSec(3); setRestartUnitState('sec'); setRestartThresholdUnit('sec'); setRestartPctState(5); setRestartThresholdPct(5); },
-        lists: () => { setVizMode('off'); setPlayerVizCover(false); setShowSongCovers(true); setShowPlayCount(true); setShowPlaylistTrackCount(true); setShowPlaylistTitles(true); setPlaylistCards(true); setPlaylistArrow(true); setSongPillShadow(false); setMiniPlayerShadow(true); },
+        lists: () => { setVizMode('off'); setShowSongCovers(true); setShowPlayCount(true); setShowPlaylistTrackCount(true); setShowPlaylistTitles(true); setPlaylistCards(true); setPlaylistArrow(true); setSongPillShadow(false); setMiniPlayerShadow(true); },
         playlistsScreen: () => ['pl_layout', 'pl_reload'].forEach(n => setUiShown(n, true)),
         allSongsScreen: () => ['as_eq', 'as_queue'].forEach(n => setUiShown(n, true)),
         playlistScreen: () => { ['pd_back', 'pd_search', 'pd_eq', 'pd_queue', 'pd_cover', 'pd_play', 'pd_shuffle', 'pd_hours'].forEach(n => setUiShown(n, true)); setDetailOutline(false); },
         playerButtons: () => ['sleep', 'speed', 'eq', 'queue', 'back', 'label'].forEach(n => setPlayerBtnShown(n, true)),
         playerCover: () => {
             setShowPlayerCover(true); setCoverShadow(true); setPlayerOutline(false);
+            setPlayerVizCover(false); setPlayerVizBehind(false);
             setAutoShow('cover'); setLyricsOn(true); setDjDisc(false); setDjDiscTouch(true); setDjDiscRpm('33'); setDjDiscType('vinyl'); setDjDiscAssist(true);
             setLyricsResyncLocal(2); setLyricsResyncSec(2);
             setLyricsOffsetLocal(0); setLyricsOffsetSec(0);
-            setLyricsGapLocal(0); setLyricsGapSec(0); setLyricsArrows(false); setLyricsOverCover(false); setCoverUnderEffect('auto');
+            setLyricsGapLocal(0); setLyricsGapSec(0); setLyricsArrows(false); setLyricsOverCover(false); setCoverUnderEffect('dim');
             setLyricsScrollLocked(false);
         },
         screen: () => { setTopBarColor(true); setBottomBarColor(true); setKeepScreenAwake(false); setStatusBar('show'); },
@@ -1578,16 +1579,12 @@ export default function SettingsScreen() {
                         { id: 'playcount', label: 'Play count', on: !!showPlayCount, set: () => setShowPlayCount(!showPlayCount) },
                     ])}
                     <Text style={s.chipNote}>Covers and play count show in every song list.</Text>
-                    <View style={s.settingHeader}>
+                    <View style={[s.settingHeader, { borderTopWidth: 1, borderTopColor: base.border }]}>
                         <Text style={s.toggleLabel}>Visualizer</Text>
                         <Text style={s.toggleSub}>Animation on the playing song</Text>
                     </View>
                     {chipRow([{ id: 'off', label: 'Off' }, { id: 'cover', label: 'Cover' }, { id: 'pill', label: 'Whole row' }], (id) => vizMode === id, setVizMode)}
                     <Text style={s.chipNote}>Shows in song lists and the mini player.</Text>
-                    {chipRow([{ id: 'off', label: 'Off' }, { id: 'cover', label: 'On the cover' }, { id: 'behind', label: 'Behind the controls' }],
-                        (id) => (playerVizCover ? 'cover' : playerVizBehind ? 'behind' : 'off') === id,
-                        (id) => { setPlayerVizCover(id === 'cover'); setPlayerVizBehind(id === 'behind'); })}
-                    <Text style={s.chipNote}>Visualizer in the Player.</Text>
                 </Section>
 
                 <Section title="All Songs Screen">
@@ -1662,23 +1659,6 @@ export default function SettingsScreen() {
                         onSlidingComplete={v => { setLyricsGapLocal(v); setLyricsGapSec(v); }}
                         minimumTrackTintColor={theme.accent} thumbTintColor={theme.accent} />
                     <View style={s.sliderEnds}><Text style={s.sliderEnd}>Off</Text><Text style={s.sliderEnd}>30s</Text></View>
-                    {toggle('Line Arrows', 'Edge arrows marking the lyrics', lyricsArrows, setLyricsArrows)}
-                    {toggle('Lyrics Over Cover', 'Cover stays behind the lyrics', lyricsOverCover, setLyricsOverCover)}
-                    <View style={s.settingHeader}>
-                        <Text style={s.toggleLabel}>Cover Behind Lyrics & Visualizer</Text>
-                        <Text style={s.toggleSub}>What happens to the cover while lyrics or the visualizer sit on top of it. Default dims it under lyrics only.</Text>
-                    </View>
-                    <View style={s.sortRow}>
-                        {[{ id: 'auto', label: 'Default' }, { id: 'none', label: 'Off' }, { id: 'dim', label: 'Dim' }, { id: 'blur', label: 'Blur' }, { id: 'both', label: 'Both' }].map(opt => (
-                            <TouchableOpacity
-                                key={opt.id}
-                                style={[s.sortChip, coverUnderEffect === opt.id && { backgroundColor: theme.accent }]}
-                                onPress={() => setCoverUnderEffect(opt.id)}
-                            >
-                                <Text style={[s.sortChipText, coverUnderEffect === opt.id && { color: theme.onAccent }]}>{opt.label}</Text>
-                            </TouchableOpacity>
-                        ))}
-                    </View>
                     {toggle('Unscrollable Lyrics', 'No swipe scrolling', lyricsScrollLocked, setLyricsScrollLocked)}
                     {/* Only meaningful while the lyrics can be scrolled by hand: it is how long they stay where you left them. */}
                     {!lyricsScrollLocked && (<>
@@ -1693,6 +1673,33 @@ export default function SettingsScreen() {
                         minimumTrackTintColor={theme.accent} thumbTintColor={theme.accent} />
                     <View style={s.sliderEnds}><Text style={s.sliderEnd}>0s</Text><Text style={s.sliderEnd}>6s</Text></View>
                     </>)}
+                    {toggle('Line Arrows', 'Edge arrows marking the lyrics', lyricsArrows, setLyricsArrows)}
+                    {toggle('Lyrics Over Cover', 'Cover stays behind the lyrics', lyricsOverCover, setLyricsOverCover)}
+                    </>)}
+                    <View style={[s.settingHeader, { borderTopWidth: 1, borderTopColor: base.border }]}>
+                        <Text style={s.toggleLabel}>Visualizer</Text>
+                        <Text style={s.toggleSub}>Animation on the playing song</Text>
+                    </View>
+                    {chipRow([{ id: 'off', label: 'Off' }, { id: 'cover', label: 'On the cover' }, { id: 'behind', label: 'Behind the controls' }],
+                        (id) => (playerVizCover ? 'cover' : playerVizBehind ? 'behind' : 'off') === id,
+                        (id) => { setPlayerVizCover(id === 'cover'); setPlayerVizBehind(id === 'behind'); })}
+                    <Text style={s.chipNote}>Visualizer in the Player.</Text>
+                    {showPlayerCover && ((lyricsOn && lyricsOverCover) || playerVizCover) && (<>
+                    <View style={s.settingHeader}>
+                        <Text style={s.toggleLabel}>Cover Behind Lyrics & Visualizer</Text>
+                        <Text style={s.toggleSub}>What happens to the cover under lyrics or the visualizer.</Text>
+                    </View>
+                    <View style={s.sortRow}>
+                        {[{ id: 'none', label: 'Off' }, { id: 'dim', label: 'Dim' }, { id: 'blur', label: 'Blur' }, { id: 'both', label: 'Both' }].map(opt => (
+                            <TouchableOpacity
+                                key={opt.id}
+                                style={[s.sortChip, coverUnderEffect === opt.id && { backgroundColor: theme.accent }]}
+                                onPress={() => setCoverUnderEffect(opt.id)}
+                            >
+                                <Text style={[s.sortChipText, coverUnderEffect === opt.id && { color: theme.onAccent }]}>{opt.label}</Text>
+                            </TouchableOpacity>
+                        ))}
+                    </View>
                     </>)}
                     {toggle('DJ Disc', 'Spinning, scratchable record', djDisc, setDjDisc)}
                     {djDisc && (<>

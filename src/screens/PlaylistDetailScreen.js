@@ -16,6 +16,7 @@ import useLivePlayCounts from '../hooks/useLivePlayCounts';
 import { getCustomPresets, getEQOverrides, toStablePath, getSongsTotalLength, subscribePlayCount, getPlaylistCovers, setPlaylistCover, persistCoverImage, getPlaylistSort, setPlaylistSort } from '../utils/storage';
 import { squircle, cardRadius } from '../utils/squircle';
 import { useCorners } from '../utils/corners';
+import { DRAG_HOLD_MS } from '../utils/holdTiming';
 import { PlayIcon, ShuffleIcon, MenuBarsIcon } from '../components/Icons';
 import SwipeableRow from '../components/SwipeableRow';
 import DimPressable from '../components/DimPressable';
@@ -368,7 +369,7 @@ export default function PlaylistDetailScreen() {
                             <TouchableOpacity
                                 style={[s.cover, { backgroundColor: bg, overflow: 'hidden', borderRadius: corner('tile', squircle(180, coverShape)) }]}
                                 onLongPress={changeCover}
-                                delayLongPress={200}
+                                delayLongPress={DRAG_HOLD_MS}
                                 activeOpacity={0.85}
                             >
                                 {cover

@@ -508,7 +508,7 @@ const makeStyles = (base, theme) => StyleSheet.create({
     actionBtnText: { fontSize: 14, fontWeight: '600' },
     smallBtn: { borderWidth: 1, borderRadius: 8, paddingVertical: 7, paddingHorizontal: 11 },
     smallBtnText: { fontSize: 12, fontWeight: '600' },
-    sectionDivider: { height: 8, backgroundColor: base.bg, opacity: 0.45 },
+    sectionDivider: { height: 1, backgroundColor: base.border },
     subHeader: { paddingHorizontal: 24, paddingTop: 14, paddingBottom: 6 },
     subHeaderText: { color: base.textDim, fontSize: 11, fontWeight: '700', letterSpacing: 1, textTransform: 'uppercase' },
     statusBadge: { borderWidth: 1, borderRadius: 7, paddingHorizontal: 6, paddingVertical: 1, marginLeft: 8 },

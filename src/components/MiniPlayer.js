@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef, useMemo } from 'react';
-import { View, Text, TouchableOpacity, Pressable, StyleSheet, Animated, Easing, AppState } from 'react-native';
+import { View, Text, TouchableOpacity, Pressable, StyleSheet, Animated, AppState } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { markMiniPlayerPainted } from '../utils/launchSignals';
 import { getLyrics, peekLyrics } from '../utils/lyrics';
@@ -19,7 +19,7 @@ import { squircle } from '../utils/squircle';
 import ArtistText from './ArtistText';
 import { PILL_H, PILL_COVER, PILL_COVER_PAD } from '../utils/layout';
 import { getProgressSeed } from '../utils/progressSeed';
-import { logWake } from '../utils/wakeWindow';
+import useBarTiming from '../hooks/useBarTiming';
 import { getDeviceOrientation, isLandscapeOrientation } from '../native/deviceOrientation';
 import { useCorners } from '../utils/corners';
 
@@ -101,10 +101,10 @@ export default function MiniPlayer({ withTabBar = true }) {
         const seed = getProgressSeed();
         if (seed && seed.id === currentTrack?.id && seed.duration > 0 && (!seed.qid || !currentTrack?._qid || seed.qid === currentTrack._qid)) {
             basisSourceRef.current = 'seed';
-            return { position: seed.position, duration: seed.duration, at: Date.now() };
+            return { position: seed.position, duration: seed.duration, at: Date.now(), key: slotKey };
         }
         basisSourceRef.current = progress.duration > 0 ? 'engine' : 'none';
-        return { position: progress.position, duration: progress.duration, at: Date.now() };
+        return { position: progress.position, duration: progress.duration, at: progress.at ?? Date.now(), key: slotKey };
     })());
     const [, forceTick] = useState(0);
     const lastTrackIdRef = useRef(slotKey);
@@ -114,7 +114,7 @@ export default function MiniPlayer({ withTabBar = true }) {
         const seed = getProgressSeed();
         if (seed && seed.id === currentTrack?.id && seed.duration > 0 && (!seed.qid || !currentTrack?._qid || seed.qid === currentTrack._qid)) {
             basisSourceRef.current = 'seed';
-            basisRef.current = { position: seed.position, duration: seed.duration, at: Date.now() };
+            basisRef.current = { position: seed.position, duration: seed.duration, at: Date.now(), key: slotKey };
         }
     }
 
@@ -132,7 +132,7 @@ export default function MiniPlayer({ withTabBar = true }) {
             const seed = getProgressSeed();
             if (seed && seed.id === idAtChange && seed.duration > 0 && (!seed.qid || !currentTrack?._qid || seed.qid === currentTrack._qid)) {
                 basisSourceRef.current = 'seed';
-                basisRef.current = { position: seed.position, duration: seed.duration, at: Date.now() };
+                basisRef.current = { position: seed.position, duration: seed.duration, at: Date.now(), key: slotKey };
                 forceTick(t => t + 1);
                 return;
             }
@@ -140,7 +140,7 @@ export default function MiniPlayer({ withTabBar = true }) {
             if (lp && lp.duration > 0 && idAtChange && lp.id === idAtChange && Date.now() - lp.at < 1200 && lp.position <= 40) {
                 const adv = isPlaying ? ((Date.now() - lp.at) / 1000) * (playbackRate || 1) : 0;
                 basisSourceRef.current = 'engine';
-                basisRef.current = { position: Math.min(lp.duration, lp.position + adv), duration: lp.duration, at: Date.now() };
+                basisRef.current = { position: Math.min(lp.duration, lp.position + adv), duration: lp.duration, at: Date.now(), key: slotKey };
                 forceTick(t => t + 1);
                 return;
             }
@@ -152,13 +152,13 @@ export default function MiniPlayer({ withTabBar = true }) {
             // halfway guess is only used if the engine has not answered within 90 ms (a wrong guess flashed 0:01).
             const estSec = flip ? (isPlaying ? Math.min(3, Math.max(0, (Date.now() - flip.at) / 1000 - 0.08)) : 0) : 0;
             basisSourceRef.current = 'none';
-            basisRef.current = { position: estDur > 0 ? Math.min(estSec, estDur) : 0, duration: estDur, at: Date.now() };
+            basisRef.current = { position: estDur > 0 ? Math.min(estSec, estDur) : 0, duration: estDur, at: Date.now(), key: slotKey };
             if (!flip && crossfadeEnabled && isPlaying && estDur > 0) {
                 const guessSec = Math.min(estDur, ((wasNearEnd ? crossfadeDurationEndOfTrack : crossfadeDuration) || 0) / 2);
                 setTimeout(() => {
                     if (settledRef.current || lastTrackIdRef.current !== trackAtChange) return;
                     basisSourceRef.current = 'none';
-                    basisRef.current = { position: guessSec, duration: estDur, at: Date.now() };
+                    basisRef.current = { position: guessSec, duration: estDur, at: Date.now(), key: slotKey };
                     forceTick(t => t + 1);
                 }, 90);
             }
@@ -172,14 +172,16 @@ export default function MiniPlayer({ withTabBar = true }) {
                     if (!usable) { retry(); return; }
                     settledRef.current = true;
                     basisSourceRef.current = 'engine';
-                    basisRef.current = { position: p.position, duration: p.duration, at: Date.now() };
+                    basisRef.current = { position: p.position, duration: p.duration, at: Date.now(), key: slotKey };
                     forceTick(t => t + 1);
                 }).catch(retry);
             };
             trySeed();
         } else {
             basisSourceRef.current = progress.duration > 0 ? 'engine' : 'none';
-            basisRef.current = { position: progress.position, duration: progress.duration, at: Date.now() };
+            // Keep the reading's own sample time: stamping it with Date.now() treated a half-second-old
+            // position as current, which made the age-corrected comparison drift on every poll.
+            basisRef.current = { position: progress.position, duration: progress.duration, at: progress.at ?? Date.now(), key: slotKey };
         }
         forceTick(t => t + 1);
         // Depends on the whole `progress` object (a new one arrives on every
@@ -191,32 +193,10 @@ export default function MiniPlayer({ withTabBar = true }) {
         // on every play/pause toggle.
     }, [progress, isPlaying, slotKey, playbackRate]);
 
-    // On wake the bar restarts from the engine's own answer (asked a few times while native settles), not from the last
-    // poll, which can be a second old: that age was the lag the bar showed after opening the app.
-    const curIdRef = useRef(null);
-    curIdRef.current = currentTrack?.id;
-    useEffect(() => {
-        let timers = [];
-        const fix = () => AudioEngine.getProgress().then(p => {
-            if (!(p?.duration > 0) || p.position > p.duration) return;
-            if (curIdRef.current && p.id && p.id !== curIdRef.current) return;
-            basisSourceRef.current = 'engine';
-            basisRef.current = { position: p.position, duration: p.duration, at: Date.now() };
-            forceTick(t => t + 1);
-        }).catch(() => { });
-        const sub = AppState.addEventListener('change', (st) => {
-            if (st !== 'active') return;
-            const wakeStartedAt = Date.now();
-            timers.forEach(clearTimeout);
-            Promise.resolve(fix()).then(() => logWake('mini bar wake', wakeStartedAt));
-            timers = [150, 450, 1200].map(ms => setTimeout(fix, ms));
-        });
-        return () => { sub.remove(); timers.forEach(clearTimeout); };
-    }, []);
-
-    // On every play/pause change, read the true position right now instead
-    // of trusting a poll that can be up to 500ms old (a pause from the lock
-    // screen or Control Center otherwise left the bar a beat behind/ahead).
+    // Wake and drift for the bar now live in useBarTiming (shared with the Player's bar). The effects below only
+    // supply a fresh basis reading: on every play/pause change, read the true position right now instead of trusting
+    // a poll that can be up to 500ms old (a pause from the lock screen or Control Center otherwise left the bar a
+    // beat behind/ahead). The hook decides where the bar goes; this just hands it an exact reading.
     useEffect(() => {
         let cancelled = false;
         const trackAtStart = lastTrackIdRef.current;
@@ -225,7 +205,7 @@ export default function MiniPlayer({ withTabBar = true }) {
             if (cancelled || lastTrackIdRef.current !== trackAtStart || !(p?.duration > 0)) return;
             if (idAtStart && p.id && p.id !== idAtStart) return;
             basisSourceRef.current = 'engine';
-            basisRef.current = { position: p.position, duration: p.duration, at: Date.now() };
+            basisRef.current = { position: p.position, duration: p.duration, at: Date.now(), key: slotKey };
             forceTick(t => t + 1);
         }).catch(() => { });
         return () => { cancelled = true; };
@@ -307,7 +287,7 @@ export default function MiniPlayer({ withTabBar = true }) {
             <GradientCap color={theme.accent} height={PILL_H} style={{ opacity: 0.5 }} />
             {showViz && vizMode === 'pill' ? <SongVisualizer color={theme.accent} mode="pill" radius={corner('mini', 16)} /> : null}
             <View pointerEvents="none" style={styles.miniProgressTrack}>
-                <MiniProgressFill basis={basisRef.current} isPlaying={isPlaying} playbackRate={playbackRate} trackKey={currentTrack?._qid ?? currentTrack?.id} color={theme.accent} />
+                <MiniProgressFill basis={shownBasis} isPlaying={isPlaying} playbackRate={playbackRate} trackKey={slotKey} trackId={currentTrack?.id} color={theme.accent} />
             </View>
             {/* "Show Song Covers In Lists" previously only applied to All
                 Songs/Playlist rows and the Queue sheet — the mini player
@@ -344,76 +324,45 @@ export default function MiniPlayer({ withTabBar = true }) {
     );
 }
 
-// The moving progress fill. Like the main progress bar it runs ONE continuous
-// animation at the song's real-time rate (on the native side, so it is
-// perfectly smooth and costs the JS thread nothing) and only restarts it when
-// the real position has drifted, the song or speed changed, or play/pause
-// flipped. It used to redraw the whole mini player four times a second.
-function MiniProgressFill({ basis, isPlaying, playbackRate, trackKey, color }) {
+// The moving progress fill. It uses the same shared timing hook as the Player's
+// bar (useBarTiming: one native linear animation, age-corrected drift check,
+// wake handling), so both bars move the same way. Keeps the 6 pt square fill.
+function MiniProgressFill({ basis, isPlaying, playbackRate, trackKey, trackId, color }) {
     const [w, setW] = useState(0);
-    const pctVal = useRef(new Animated.Value(0)).current;
-    const run = useRef(null);   // { anim, from, at, rate, duration, trackKey }
-    // While the screen is off the native animation stops moving, but the clock the check below uses keeps
-    // going, so on waking it found the bar "on track" and left a stale fill on screen for a long time. On
-    // every wake the running animation is dropped and started again from the real position (once at once,
-    // once more a moment later when the fresh reading has arrived).
-    const [wake, setWake] = useState(0);
-    const wakeRef = useRef(false);
-    const wakeAtRef = useRef(0);
+    const basisRef = useRef(basis);
+    basisRef.current = basis;
+    const initialPct = basis && basis.key === trackKey && basis.duration > 0
+        ? Math.max(0, Math.min(1, basis.position / basis.duration)) : 0;
+    const bar = useBarTiming({
+        label: 'mini',
+        initial: initialPct,
+        isPlaying,
+        playbackRate,
+        trackKey,
+        trackId,
+        getKnownPct: () => {
+            const b = basisRef.current;
+            if (!b || b.key !== trackKey || !(b.duration > 0)) return null;
+            return Math.max(0, Math.min(1, b.position / b.duration));
+        },
+    });
+    const pctVal = bar.value;
     useEffect(() => {
-        // Same as the main bar: an animation started while the app is in the background only begins at the first frame
-        // after waking, so the fill is parked at the clock's spot once a second while in the background.
-        let bgTimer = null;
-        const stopBg = () => { if (bgTimer) { clearInterval(bgTimer); bgTimer = null; } };
-        const park = () => {
-            const r = run.current;
-            if (r && r.playing && r.duration > 0) pctVal.setValue(Math.min(1, r.from + ((Date.now() - r.at) / 1000) * r.rate / r.duration));
-        };
-        const sub = AppState.addEventListener('change', (st) => {
-            if (st === 'background') { park(); stopBg(); bgTimer = setInterval(park, 1000); return; }
-            stopBg();
-            if (st !== 'active') return;
-            // Restart from the newest basis (the main component below fetches a fresh engine reading on wake), without
-            // the "just started" grace: that grace tolerated a bar up to 1.5 s behind for 2.5 s after every wake.
-            run.current?.anim?.stop();
-            run.current = null;
-            wakeRef.current = true;
-            wakeAtRef.current = Date.now();
-            setWake(x => x + 1);
+        if (!(w > 0)) return;
+        if (!basis || basis.key !== trackKey || !(basis.duration > 0)) return;
+        bar.check({
+            reading: { position: basis.position, duration: basis.duration, at: basis.at ?? Date.now() },
+            playing: isPlaying,
+            speed: playbackRate || 1,
+            trackKey,
+            now: Date.now(),
         });
-        return () => { sub.remove(); stopBg(); };
-    }, []);
-    useEffect(() => {
-        if (w <= 0) return;
-        const duration = basis.duration;
-        const pct = duration > 0 ? Math.min(1, Math.max(0, basis.position / duration)) : 0;
-        const rate = playbackRate || 1;
-        const r = run.current;
-        if (r && isPlaying && r.playing && r.trackKey === trackKey && r.rate === rate && r.duration === duration) {
-            const expected = r.from + ((Date.now() - r.at) / 1000) * rate / duration;
-            // + = the bar is ahead of the sound. Right after a start the audio
-            // position is still settling, and a bar that is a little ahead is
-            // left alone (a backward jump is the visible glitch).
-            const aheadSec = (expected - pct) * duration;
-            const settling = Date.now() - (r.startedAt || 0) < 2500;
-            const nearWake = Date.now() - wakeAtRef.current < 2500;   // just after waking, any real gap is corrected
-            const tol = nearWake ? 0.15 : (settling ? 1.5 : (aheadSec > 0 ? 1.2 : 0.4));   // otherwise the main player's limits
-            if (Math.abs(aheadSec) < tol) return;   // still on track, leave it running
-        }
-        const fresh = !(r && r.playing && r.trackKey === trackKey);
-        const afterWake = wakeRef.current; wakeRef.current = false;
-        if (r?.anim) r.anim.stop();
-        pctVal.setValue(pct);
-        if (!isPlaying || duration <= 0 || pct >= 1) { run.current = { anim: null, playing: false, trackKey, rate, duration }; return; }
-        const anim = Animated.timing(pctVal, { toValue: 1, duration: ((1 - pct) * duration * 1000) / rate, easing: Easing.linear, useNativeDriver: true });
-        run.current = { anim, playing: true, from: pct, at: Date.now(), rate, duration, trackKey, startedAt: afterWake ? 0 : (fresh ? Date.now() : (r.startedAt || Date.now())) };
-        anim.start();
-    }, [basis.at, basis.position, basis.duration, isPlaying, playbackRate, trackKey, w, pctVal, wake]);
-    useEffect(() => () => { run.current?.anim?.stop(); }, []);
+    }, [w, basis, basis?.key, basis?.at, basis?.position, basis?.duration, isPlaying, playbackRate, trackKey]);
+    const translateX = useMemo(() => pctVal.interpolate({ inputRange: [0, 1], outputRange: [-w, 0] }), [pctVal, w]);
     return (
         <View style={{ height: 6, overflow: 'hidden' }} onLayout={(e) => setW(e.nativeEvent.layout.width)}>
             {w > 0 && (
-                <Animated.View style={{ height: 6, width: w, backgroundColor: color, transform: [{ translateX: pctVal.interpolate({ inputRange: [0, 1], outputRange: [-w, 0] }) }] }} />
+                <Animated.View style={{ height: 6, width: w, backgroundColor: color, transform: [{ translateX }] }} />
             )}
         </View>
     );

@@ -1,10 +1,11 @@
 import React, { useRef } from 'react';
 import { Animated } from 'react-native';
 import { LongPressGestureHandler, PanGestureHandler, State as GHState } from 'react-native-gesture-handler';
+import { DRAG_HOLD_MS } from '../utils/holdTiming';
 
 // Long-press-then-drag reordering, composed the same way the progress bar's
 // tap+pan combo is (see PlayerScreen) — a LongPressGestureHandler gates
-// activation (500ms, matching a standard "reorder mode" hold), a
+// activation (DRAG_HOLD_MS), a
 // PanGestureHandler tracks the actual movement once it's active, and the two
 // are marked simultaneousHandlers of each other so RNGH doesn't force one to
 // fail before the other can even try. Whatever's inside (a TouchableOpacity
@@ -15,8 +16,6 @@ import { LongPressGestureHandler, PanGestureHandler, State as GHState } from 're
 // PlaylistDetailScreen (playlist song reordering) so both use identical,
 // already-exercised gesture logic instead of two separate copies drifting
 // apart over time.
-const DRAG_HOLD_MS = 300;
-
 export default function DraggableRow({ dragKey, disabled, onDragStart, onDragMove, onDragEnd, children }) {
     const longPressRef = useRef(null);
     const panRef = useRef(null);

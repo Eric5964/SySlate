@@ -15,6 +15,7 @@ import { useListArt } from '../hooks/useListArt';
 import { listArtUri } from '../utils/embeddedArt';
 import { usePreferences } from '../context/PreferencesContext';
 import { useCorners } from '../utils/corners';
+import { DRAG_HOLD_MS } from '../utils/holdTiming';
 import ArtistText from './ArtistText';
 import { getPlayCounts, playCountKey, playCountKeyN, subscribePlayCount } from '../utils/storage';
 
@@ -29,10 +30,7 @@ const ROW_HEIGHT = 68;   // pill height (64) + 2 + 2 margin
 // Rows built when the sheet opens (about a screenful and a half), then more
 // shortly after the open animation, then more as the list is scrolled.
 const INITIAL_ROWS = 16;
-// Same timing as moving playlists: hold half a second to pick a row up (a
-// tenth of a second once the queue is already being edited).
-const LIFT_MS = 500;
-const EDIT_LIFT_MS = 120;
+// Holding a row for DRAG_HOLD_MS picks it up (same value as playlists).
 // Which list cell is being dragged, so its cell can be drawn above the rest,
 // and where every cell sits (measured), so a drag can find the slot under the
 // finger even after the list has scrolled.
@@ -896,7 +894,7 @@ export default function QueueModal({ visible, onClose }) {
         // that is actually on the row. Any other finger is ignored.
         if (touchId !== undefined && touchId !== null) pressTouchId.current = touchId;
         // Same timing as moving playlists.
-        holdTimer.current = setTimeout(() => arm(key), editRef.current ? EDIT_LIFT_MS : LIFT_MS);
+        holdTimer.current = setTimeout(() => arm(key), DRAG_HOLD_MS);
     }, [arm]);
     const pressOut = useCallback(() => {
         clearTimeout(holdTimer.current);

@@ -143,7 +143,7 @@ const crossfadePhase = async () => {
     try { return (await AudioEngine.getCrossfadePhase()) || 0; } catch { return 0; }
 };
 
-export function PlaybackProvider({ children, engineReady = true, onRestored }) {
+export function PlaybackProvider({ children, engineReady = true, onRestored, onRestoreStart }) {
     const onRestoredRef = useRef(onRestored);
     onRestoredRef.current = onRestored;
     const [currentPlaylist, setCurrentPlaylist] = useState(null);
@@ -2405,6 +2405,7 @@ export function PlaybackProvider({ children, engineReady = true, onRestored }) {
         if (!engineReady) return;
         (async () => {
             let hadSong = false;
+            try { onRestoreStart && onRestoreStart(); } catch { }   // launch timing log only
             try {
                 const last = await getLastSession();
                 hadSong = !!(last?.playlist?.queue?.length);

@@ -38,6 +38,7 @@ import { isLandscapeOrientation } from '../native/deviceOrientation';
 import { useCardAnimation } from '@react-navigation/stack';
 import { PlayerFrameContext } from '../context/PlayerFrameContext';
 import { logWake, msSinceActive } from '../utils/wakeWindow';
+import useBarTiming from '../hooks/useBarTiming';
 
 // Player view fades (disc, cover, lyrics). Outgoing leaves fast, incoming starts a moment later.
 const VIEW_OUT_MS = 120;
@@ -503,49 +504,36 @@ export default function PlayerScreen() {
     P_HRef.current = P_H;
 
     // One continuous animation running at the song's actual real-time rate,
-    // instead of a new mini-animation restarted on every progress hook tick.
-    // Restarting on every tick was the real source of both the choppiness
-    // and the post-release jump: a fixed-duration animation racing a
-    // variable real-time gap between ticks necessarily drifts, and canceling
-    // an in-flight animation to start another one is visually a stutter.
-    const animPct = useRef(new Animated.Value(
-        progress.duration > 0 ? progress.position / progress.duration : 0
-    )).current;
-    const animRunRef = useRef(null);
-    const animPctValueRef = useRef(progress.duration > 0 ? progress.position / progress.duration : 0); // the bar's value when it is not running
-    // The bar runs as a native animation (it keeps moving smoothly even when
-    // the JS thread is busy, e.g. right after Play or a skip), so its current
-    // value is worked out from when it started instead of read back.
-    const barRun = useRef(null);          // { from, at, rate } while it runs
-    const barGraceUntil = useRef(0);      // right after a start the audio position is still settling
-    const barPctNow = () => {
-        const r = barRun.current;
-        if (!r) return animPctValueRef.current;
-        return Math.min(1, r.from + ((Date.now() - r.at) / 1000) * r.rate);
-    };
-
-    const stopAnim = () => {
-        if (barRun.current) { animPctValueRef.current = barPctNow(); barRun.current = null; }
-        animRunRef.current?.stop();
-        animRunRef.current = null;
-    };
+    // shared with the mini player's bar through useBarTiming (start, drift, wake).
+    const barProgressRef = useRef(progress);
+    barProgressRef.current = progress;
+    const bar = useBarTiming({
+        label: 'main',
+        initial: progress.duration > 0 ? progress.position / progress.duration : 0,
+        isPlaying,
+        playbackRate,
+        trackKey: slotKey,
+        trackId: currentTrack?.id,
+        getKnownPct: () => {
+            const p = barProgressRef.current;
+            return p && p.duration > 0 ? Math.max(0, Math.min(1, p.position / p.duration)) : null;
+        },
+    });
+    const animPct = bar.value;
+    const animPctValueRef = bar.valueRef;
+    const animRunRef = bar.animRef;
+    const barPctNow = bar.pctNow;
+    const stopAnim = bar.stop;
 
     // `durOverride`: the song's real length when the caller knows it better than `progress` (right after a song
     // change `progress` can still hold the old song's length, which made the bar run too fast until the next poll).
-    const startRealTimeAnim = (fromPct, grace = false, durOverride = 0, force = false) => {
+    const startRealTimeAnim = (fromPct, grace = false, durOverride = 0, force = false, reason = null) => {
         if (scrubHoldRef.current && !force) return;   // the finger owns the bar until its release is committed
-        stopAnim();
-        animPct.setValue(fromPct);
-        animPctValueRef.current = fromPct;
-        if (grace) barGraceUntil.current = Date.now() + 2500;
         const dur = durOverride > 0 ? durOverride : progress.duration;
-        if (!isPlaying || dur <= 0 || fromPct >= 1) return;
-        // Real time to the end = remaining song time / playback speed.
-        const remainingMs = Math.max(0, ((1 - fromPct) * dur * 1000) / (playbackRate || 1));
-        barRun.current = { from: fromPct, at: Date.now(), rate: (playbackRate || 1) / dur };
-        const anim = Animated.timing(animPct, { toValue: 1, duration: remainingMs, easing: Easing.linear, useNativeDriver: true });
-        animRunRef.current = anim;
-        anim.start();
+        return bar.start(fromPct, {
+            grace, duration: dur, playing: isPlaying, speed: playbackRate || 1,
+            trackKey: slotKey, reason,
+        });
     };
 
     // A layout swap (portrait <-> rotated frame) or a width change gives the
@@ -559,11 +547,11 @@ export default function PlayerScreen() {
             AudioEngine.getProgress().then(p => {
                 if (!(p?.duration > 0) || p.position > p.duration) return;
                 if (currentTrack?.id && p.id && p.id !== currentTrack.id) return;
-                startRealTimeAnim(Math.min(1, Math.max(0, p.position / p.duration)), false, p.duration, true);
+                startRealTimeAnim(Math.min(1, Math.max(0, p.position / p.duration)), false, p.duration, true, 'reanchor-engine');
             }).catch(() => { });
             return;
         }
-        startRealTimeAnim(barPctNow(), false, 0, true);
+        startRealTimeAnim(barPctNow(), false, 0, true, 'reanchor');
     };
 
     // After a frame swap the bar has just been laid out in its new place.
@@ -593,8 +581,7 @@ export default function PlayerScreen() {
         const dur = progress.duration > 0 ? progress.duration : knownDur;
         if (!(dur > 0) || !Number.isFinite(seconds)) return;
         const pct = Math.max(0, Math.min(1, seconds / dur));
-        animPctValueRef.current = pct;
-        animPct.setValue(pct);
+        bar.place(pct);
     };
     const handleScratchRelease = () => {
         // The bar stays exactly where the disc left it (held), including
@@ -611,9 +598,7 @@ export default function PlayerScreen() {
         const target = Math.max(0, Math.min(1, finalSec / dur));
         const diffSec = Math.abs(target - animPctValueRef.current) * dur;
         if (diffSec < 0.25) {
-            animPctValueRef.current = target;
-            animPct.setValue(target);
-            startRealTimeAnim(target, false, dur, true);
+            startRealTimeAnim(target, false, dur, true, 'scratch');
             return;
         }
         stopAnim();
@@ -622,8 +607,7 @@ export default function PlayerScreen() {
         anim.start(({ finished }) => {
             if (!finished) return;
             animRunRef.current = null;
-            animPctValueRef.current = target;
-            startRealTimeAnim(target, false, dur, true);
+            startRealTimeAnim(target, false, dur, true, 'scratch');
         });
     };
 
@@ -682,9 +666,7 @@ export default function PlayerScreen() {
         const ratio = touchToRatio(absoluteX, absoluteY);
         scrubHoldRef.current = !commit;
         setDragRatio(ratio);
-        stopAnim();
-        animPct.setValue(ratio);
-        animPctValueRef.current = ratio;
+        bar.place(ratio);
 
         if (!commit) {
             // Visual feedback only — nothing is seeked until release, so
@@ -719,7 +701,7 @@ export default function PlayerScreen() {
         const nowTrackId = currentTrack?._qid ?? currentTrack?.id ?? null;
         if (nowTrackId !== gestureTrackIdRef.current) { console.log('[SEEK-DEBUG] commit dropped: track id mismatch', { nowTrackId, gesture: gestureTrackIdRef.current }); setDragRatio(null); return; }
         // Only a seek that is really going to be made moves the bar (a dropped one used to leave it at the dragged spot).
-        startRealTimeAnim(ratio);
+        startRealTimeAnim(ratio, false, 0, false, 'scrub');
 
         if (progress.duration > 0) {
             const targetRatio = ratio;
@@ -821,9 +803,7 @@ export default function PlayerScreen() {
                     if (!waited) {
                         waited = true;
                         console.log('[SEEK-DEBUG] seek waits: first half of a crossfade', { targetRatio });
-                        stopAnim();
-                        animPct.setValue(targetRatio);
-                        animPctValueRef.current = targetRatio;
+                        bar.place(targetRatio);
                     }
                     await new Promise(r => setTimeout(r, 100));
                     if (latestSeekRatioRef.current !== targetRatio || nowTrackIdRef.current !== nowTrackId) {
@@ -837,7 +817,7 @@ export default function PlayerScreen() {
                     clearDragTimer.current = setTimeout(() => { pendingSeekRatioRef.current = null; setDragRatio(null); }, 2500);
                     const ls2 = { id: nowTrackId, pos: targetRatio * duration, at: Date.now() };
                     setLyricSeek(ls2); setTimeout(() => { if (lyricSeekRef.current === ls2) setLyricSeek(null); }, 1000);
-                    startRealTimeAnim(targetRatio, true, duration);
+                    startRealTimeAnim(targetRatio, true, duration, false, 'scrub-wait');
                 }
                 try {
                     await AudioEngine.seekTo(targetRatio * duration);
@@ -1674,8 +1654,6 @@ export default function PlayerScreen() {
     // change does not show its cover first.
     // "Lyrics Over Cover" (sideways only): the cover stays behind the lyrics, dimmed like under the visualizer.
     const overCover = !!(lyricsOverCover && showPlayerCover);
-    const overCoverRef = useRef(overCover);
-    overCoverRef.current = overCover;
     const [coverArt, setCoverArt] = useState(artwork);
     const lyricsUnknown = autoShowLyrics && lyricsMode !== 'off' && !!nowId && peekLyrics(nowId) === undefined;
     const holdCoverArt = !overCover && (lyricsLayerOn || lyricsUnknown);
@@ -1696,34 +1674,26 @@ export default function PlayerScreen() {
     // For comparing a LiveContainer run with a plain install: the size the cover is drawn at.
     useEffect(() => { console.log(`[ENV] player cover ${COVER}px, shape ${coverShape}, rotated ${frameRotated}`); }, [COVER, coverShape, frameRotated]);
     const lyricsFade = useRef(new Animated.Value(lyricsLayerOn ? 1 : 0)).current; // lyrics layer
-    const coverFade = useRef(new Animated.Value(showingDisc || (lyricsLayerOn && !overCover) ? 0 : 1)).current; // cover layer
-    // What the cover gets while lyrics or the visualizer sit on top of it (setting 'Cover Behind Lyrics & Visualizer').
-    // 'auto' keeps the old look: dimmed under lyrics, nothing under the visualizer.
-    const dimForLyrics = coverUnderEffect === 'auto' || coverUnderEffect === 'dim' || coverUnderEffect === 'both';
-    const dimForLyricsRef = useRef(dimForLyrics);
-    dimForLyricsRef.current = dimForLyrics;
-    const coverDim = useRef(new Animated.Value(overCover && lyricsLayerOn && !showingDisc && dimForLyrics ? 1 : 0)).current;
-    const lyricUnder = !!(overCover && lyricsLayerOn && !showingDisc);
-    const vizUnder = !!(playerVizCover && !vizHold && showPlayerCover && !showingDisc && !lyricsLayerOn);
-    const fxDimViz = vizUnder && (coverUnderEffect === 'dim' || coverUnderEffect === 'both');
-    const fxBlur = (lyricUnder || vizUnder) && (coverUnderEffect === 'blur' || coverUnderEffect === 'both');
-    const fxRef = useRef({ dimViz: fxDimViz, blur: fxBlur });
-    fxRef.current = { dimViz: fxDimViz, blur: fxBlur };
-    const coverVizDim = useRef(new Animated.Value(fxDimViz ? 1 : 0)).current;
-    const coverBlur = useRef(new Animated.Value(fxBlur ? 1 : 0)).current;
-    useEffect(() => {
-        Animated.timing(coverVizDim, { toValue: fxDimViz ? 1 : 0, duration: 220, useNativeDriver: true }).start();
-    }, [fxDimViz, coverVizDim]);
-    useEffect(() => {
-        Animated.timing(coverBlur, { toValue: fxBlur ? 1 : 0, duration: 220, useNativeDriver: true }).start();
-    }, [fxBlur, coverBlur]);
-    // Changing the setting while lyrics are already over the cover: move the dim to its new level.
-    useEffect(() => {
-        if (overCoverRef.current && lyricsLayerOn && !showingDisc) {
-            Animated.timing(coverDim, { toValue: dimForLyricsRef.current ? 1 : 0, duration: 200, useNativeDriver: true }).start();
-        }
-        // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [dimForLyrics]);
+    // One resting state for the cover: opacity, dim and blur are worked out from the current view and the Cover
+    // Behind setting, and the same values are used for the first render, the view animation, the 900 ms safety net
+    // and wake. `under` is the same for lyrics over the cover and for the visualizer on the cover, so switching
+    // between those two does not move the dim or blur at all.
+    const coverViewOn = !showingDisc && (!lyricsLayerOn || overCover);
+    const coverUnder = showPlayerCover && !showingDisc && (
+        (overCover && lyricsLayerOn) || (playerVizCover && !vizHold && !lyricsLayerOn)
+    );
+    const coverDimOn = coverUnder && (coverUnderEffect === 'dim' || coverUnderEffect === 'both');
+    const coverBlurOn = coverUnder && (coverUnderEffect === 'blur' || coverUnderEffect === 'both');
+    const coverRestRef = useRef({ fade: coverViewOn ? 1 : 0, dim: coverDimOn ? 1 : 0, blur: coverBlurOn ? 1 : 0 });
+    coverRestRef.current = { fade: coverViewOn ? 1 : 0, dim: coverDimOn ? 1 : 0, blur: coverBlurOn ? 1 : 0 };
+    const coverFade = useRef(new Animated.Value(coverViewOn ? 1 : 0)).current; // cover layer
+    const coverDim = useRef(new Animated.Value(coverDimOn ? 1 : 0)).current;   // the single 50% dim layer
+    const coverBlur = useRef(new Animated.Value(coverBlurOn ? 1 : 0)).current; // blurred copy of the artwork
+    const coverViewName = showingDisc ? 'disc' : lyricsLayerOn ? 'lyrics' : 'cover';
+    const logCover = (settled) => {
+        const r = coverRestRef.current;
+        console.log(`[COVER] view=${coverViewName} fade=${r.fade} dim=${r.dim} blur=${r.blur}${settled ? ' settled' : ''}`);
+    };
     // Which view has finished settling. Once lyrics are up (and not meant to be over the cover), the cover layer is also
     // hidden outright, so no stuck or skipped fade can leave it showing behind them.
     const viewKey = `${lyricsLayerOn}|${showingDisc}|${overCover}`;
@@ -1771,25 +1741,36 @@ export default function PlayerScreen() {
     const viewAnimRef = useRef(null);
     const viewSettleTimer = useRef(null);
     useEffect(() => {
+        logCover(false);
         setViewSettled(null);
         if (!viewMounted.current) {
             viewMounted.current = true;
-            viewSettleTimer.current = setTimeout(() => { viewSettleTimer.current = null; setViewSettled(viewKey); }, 900);
-            return;
+            viewSettleTimer.current = setTimeout(() => {
+                viewSettleTimer.current = null;
+                const r = coverRestRef.current;
+                coverFade.setValue(r.fade);
+                coverDim.setValue(r.dim);
+                coverBlur.setValue(r.blur);
+                logCover(true);
+                setViewSettled(viewKey);
+            }, 900);
+            return undefined;
         }
         // The outgoing view leaves fast (ease-out) and the incoming one starts a moment later, so two views are never
         // both clearly visible at once. Tune the three numbers at the top of the file.
         const go = (v, on) => on
             ? Animated.sequence([Animated.delay(VIEW_IN_DELAY_MS), Animated.timing(v, { toValue: 1, duration: VIEW_IN_MS, easing: Easing.out(Easing.cubic), useNativeDriver: true })])
             : Animated.timing(v, { toValue: 0, duration: VIEW_OUT_MS, easing: Easing.out(Easing.quad), useNativeDriver: true });
-        const coverOn = !showingDisc && (!lyricsLayerOn || overCover);
-        const dimOn = overCover && lyricsLayerOn && !showingDisc && dimForLyricsRef.current;
+        const coverOn = coverViewOn;
+        const dimOn = coverDimOn;
+        const blurOn = coverBlurOn;
         // A change of mode (a rotation, under its veil) is applied at once: fading it left the cover showing
         // behind the lyrics for a moment in portrait.
         if (prevOverRef.current !== overCover) {
             prevOverRef.current = overCover;
             coverFade.setValue(coverOn ? 1 : 0);
             coverDim.setValue(dimOn ? 1 : 0);
+            coverBlur.setValue(blurOn ? 1 : 0);
         }
         // A view change from a track change uses the song-change transition; a toggle pressed by hand right
         // after a skip must not borrow it just because it happened inside the time window.
@@ -1822,7 +1803,8 @@ export default function PlayerScreen() {
         const coverAnim = together ? quick(coverFade, coverOn ? 1 : 0) : go(coverFade, coverOn);
         const discAnim = together ? quick(discFade, showingDisc ? 1 : 0) : go(discFade, showingDisc);
         const dimAnim = together ? quick(coverDim, dimOn ? 1 : 0) : go(coverDim, dimOn);
-        const anim = Animated.parallel([coverAnim, lyricsIn, discAnim, dimAnim], { stopTogether: false });
+        const blurAnim = together ? quick(coverBlur, blurOn ? 1 : 0) : go(coverBlur, blurOn);
+        const anim = Animated.parallel([coverAnim, lyricsIn, discAnim, dimAnim, blurAnim], { stopTogether: false });
         viewAnimRef.current = anim;
         anim.start(({ finished }) => {
             if (viewAnimRef.current === anim) viewAnimRef.current = null;
@@ -1838,13 +1820,15 @@ export default function PlayerScreen() {
             if (!coverOn && coverFade.__getValue() > 0.01) console.log(`[VIEW] cover was still ${coverFade.__getValue().toFixed(2)} visible under the lyrics (JS-side value, may be stale with native driver), rotated=${frameRotatedRef.current}`);
             coverFade.setValue(coverOn ? 1 : 0);
             coverDim.setValue(dimOn ? 1 : 0);
+            coverBlur.setValue(blurOn ? 1 : 0);
+            logCover(true);
             setViewSettled(viewKey);
             lyricsFade.setValue(lyricsLayerOn ? 1 : 0);
             discFade.setValue(showingDisc ? 1 : 0);
             if (!showingDisc) setDiscActive(false);
         }, 900);
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [lyricsLayerOn, showingDisc, overCover]);
+    }, [lyricsLayerOn, showingDisc, overCover, coverViewOn, coverDimOn, coverBlurOn]);
     useEffect(() => () => { if (viewSettleTimer.current) clearTimeout(viewSettleTimer.current); }, []);
 
     const lyricsScrollRef = useRef(null);
@@ -2210,12 +2194,12 @@ export default function PlayerScreen() {
             if (st === 'inactive' && Date.now() - lyricsBgAtRef.current < 600000) lyricsWakeGlideRef.current = Date.now() + 1500;
             if (st !== 'active') return;
             lyricsWakeGlideRef.current = Date.now() + 1500;
-            if (showingLyricsRef.current) {
-                coverFade.setValue(overCoverRef.current ? 1 : 0);
-                coverDim.setValue(overCoverRef.current && dimForLyricsRef.current ? 1 : 0);
-                coverBlur.setValue(fxRef.current.blur ? 1 : 0);
-                coverVizDim.setValue(fxRef.current.dimViz ? 1 : 0);
-            }
+            // One resting state for all three cover layers: the view animations did not run while the app was
+            // asleep, so on waking the cover is put straight on the look its current view and setting call for.
+            const coverRest = coverRestRef.current;
+            coverFade.setValue(coverRest.fade);
+            coverDim.setValue(coverRest.dim);
+            coverBlur.setValue(coverRest.blur);
             const missed = forgetBackgroundMisses();
             if (missed.has(nowIdRef.current)) setLyricsRetryTick(t => t + 1);
             // The live line and the polls were not running while away: wait for the first fresh reading, and treat the
@@ -2431,8 +2415,7 @@ export default function PlayerScreen() {
             if (cancelled || !(p?.duration > 0)) return;
             if (songId && p.id && p.id !== songId) return;   // a reading for the other song
             const r = Math.max(0, Math.min(1, p.position / p.duration));
-            animPctValueRef.current = r;
-            animPct.setValue(r);
+            bar.setStatic(r);
         }).catch(() => { });
         follow();
         const id = setInterval(follow, 90);
@@ -2482,8 +2465,7 @@ export default function PlayerScreen() {
             // a Bluetooth connection): then it goes there.
             const farOff = Math.abs(pct - animPctValueRef.current) * (progress.duration || 0) > 1;
             const startPct = trackChanged ? 0 : (farOff ? pct : animPctValueRef.current);
-            animPct.setValue(startPct);
-            animPctValueRef.current = startPct;
+            bar.setStatic(startPct);
             // `pct` can be up to 500ms old at the instant of a pause (lock
             // screen, Control Center, headphones). Read the exact position
             // so the frozen bar sits where playback really stopped.
@@ -2500,14 +2482,15 @@ export default function PlayerScreen() {
                     if (lastSyncedTrackIdRef.current !== trackAtPause || !(p?.duration > 0)) { again(); return; }
                     if (idAtPause && p.id && p.id !== idAtPause) { again(); return; }
                     const exact = Math.max(0, Math.min(1, p.position / p.duration));
-                    animPct.setValue(exact);
-                    animPctValueRef.current = exact;
+                    bar.setStatic(exact);
                 }).catch(again);
             };
             askExact();
+            bar.markState({ playing: false, speed: playbackRate || 1, trackKey: slotKey });
             return;
         }
         if (trackChanged) {
+            bar.markState({ playing: true, speed: playbackRate || 1, trackKey: slotKey });
             // Real bug found via screen recording during crossfade: a track
             // change can land in a render where `pct` is a stale/mismatched
             // value from a different song — `progress` (position/duration)
@@ -2546,7 +2529,7 @@ export default function PlayerScreen() {
                 console.log(`[BAR] seeded from the restored session: ${seed.position.toFixed(2)}s`);
                 setSwitchProg({ position: seed.position, duration: seed.duration });
                 setSwitchEstimated(false);
-                startRealTimeAnim(Math.max(0, Math.min(1, seed.position / seed.duration)), true, seed.duration);
+                startRealTimeAnim(Math.max(0, Math.min(1, seed.position / seed.duration)), true, seed.duration, false, 'track-seed');
                 return;
             }
             // The engine pushes a position about every quarter second, so the newest one already describes the new
@@ -2560,7 +2543,7 @@ export default function PlayerScreen() {
                 console.log(`[BAR] seeded from the engine's last reading: ${pos.toFixed(2)}s (reading ${Date.now() - lp.at}ms old)`);
                 setSwitchProg({ position: pos, duration: lp.duration });
                 setSwitchEstimated(false);
-                startRealTimeAnim(Math.max(0, Math.min(1, pos / lp.duration)), true, lp.duration);
+                startRealTimeAnim(Math.max(0, Math.min(1, pos / lp.duration)), true, lp.duration, false, 'track-engine');
                 return;
             }
             // No reading for the new song yet. A crossfade announces the new song halfway through, so it is already about
@@ -2575,14 +2558,12 @@ export default function PlayerScreen() {
             const estSec = flip ? (isPlaying ? Math.min(3, Math.max(0, (Date.now() - flip.at) / 1000 - 0.08)) : 0) : 0;
             const estPct = estDur > 0 ? Math.max(0, Math.min(1, estSec / estDur)) : 0;
             console.log(`[BAR] no matching reading yet (last: ${lp ? `${lp.id === idAtChange ? 'same song' : 'other song'}, ${Date.now() - lp.at}ms old` : 'none'}); starting at ${estSec.toFixed(2)}s${flip ? ' (time since it was shown)' : ''}`);
-            stopAnim();
-            animPct.setValue(estPct);
-            animPctValueRef.current = estPct;
+            bar.place(estPct);
             setSwitchProg({ position: estSec, duration: estDur });
             setSwitchEstimated(estDur > 0);
             // The bar runs from the very first frame (it used to wait a quarter second at 0 before moving, which read as
             // sticking at 0:00 after every skip). The real spot is asked for at once and replaces this.
-            if (isPlaying && estDur > 0) { zeroed = true; startRealTimeAnim(estPct, true, estDur); }
+            if (isPlaying && estDur > 0) { zeroed = true; startRealTimeAnim(estPct, true, estDur, false, 'track-estimate'); }
             // A song a crossfade announces by itself (halfway) is already about half a crossfade in. That is only a guess, and a
             // wrong one flashed 0:01 before the real 0:00, so it is used only if the engine has not answered within 90 ms
             // (it normally answers in about 30).
@@ -2591,10 +2572,10 @@ export default function PlayerScreen() {
                 setTimeout(() => {
                     if (settled || barFedRef.current || lastSyncedTrackIdRef.current !== trackAtChange) return;
                     setSwitchProg({ position: guessSec, duration: estDur });
-                    startRealTimeAnim(Math.max(0, Math.min(1, guessSec / estDur)), true, estDur);
+                    startRealTimeAnim(Math.max(0, Math.min(1, guessSec / estDur)), true, estDur, false, 'track-guess');
                 }, 90);
             }
-            const toZero = () => { if (settled || zeroed || barFedRef.current || lastSyncedTrackIdRef.current !== trackAtChange) return; zeroed = true; startRealTimeAnim(estPct, true, estDur); };
+            const toZero = () => { if (settled || zeroed || barFedRef.current || lastSyncedTrackIdRef.current !== trackAtChange) return; zeroed = true; startRealTimeAnim(estPct, true, estDur, false, 'track-estimate'); };
             setTimeout(toZero, 250);
             let attempts = 0;
             const trySeed = () => {
@@ -2607,33 +2588,24 @@ export default function PlayerScreen() {
                     settled = true;
                     setSwitchProg({ position: p.position, duration: p.duration });
                     setSwitchEstimated(false);
-                    startRealTimeAnim(Math.max(0, Math.min(1, p.position / p.duration)), true, p.duration);
+                    startRealTimeAnim(Math.max(0, Math.min(1, p.position / p.duration)), true, p.duration, false, 'track-poll');
                 }).catch(retry);
             };
             trySeed();
             return;
         }
-        // Drift is judged in SECONDS now. 2% of the song was 3-4 seconds on
-        // a normal track, which is what let the bar sit visibly wrong
-        // after a skip, resume or outside pause before it corrected.
-        // + = the bar is ahead of the sound. Right after a start (play, song
-        // change) the audio position is still settling, so a bigger gap is
-        // tolerated; later a bar that is ahead is left alone until it is
-        // clearly off (a backward jump is the visible kind of glitch).
+        // Drift is judged in SECONDS against an age-corrected reading (see useBarTiming). A single large gap, seek,
+        // rate change, play/pause or song change corrects at once; an ordinary out-of-tolerance reading needs two in a
+        // row, so one late poll cannot restart the native animation and show as a brief pause.
         barFedRef.current = true;
-        const aheadSec = (barPctNow() - pct) * (progress.duration || 0);
-        const inGrace = Date.now() < barGraceUntil.current;
-        // Tighter than before (1.2 s ahead / 0.4 s behind): the bar follows the sound more closely. A fresh restart
-        // is invisible at these sizes (a quarter second is well under a pixel of the bar).
-        const tooFarAhead = aheadSec > (inGrace ? 1.5 : 0.6);
-        const tooFarBehind = -aheadSec > (inGrace ? 1.5 : 0.3);
-        // (the bar's running speed already follows playbackRate: see startRealTimeAnim)
-        if (!animRunRef.current || tooFarAhead || tooFarBehind) {
-            if (animRunRef.current) console.log(`[BAR] resync: bar was ${aheadSec.toFixed(1)}s ahead, poll says ${(progress.position || 0).toFixed(1)}s of ${(progress.duration || 0).toFixed(1)}s`);
-            startRealTimeAnim(pct, !animRunRef.current);
-        }
+        bar.check({
+            reading: { position: progress.position, duration: progress.duration, at: progress.at },
+            playing: true,
+            speed: playbackRate || 1,
+            trackKey: slotKey,
+        });
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [progress.position, isPlaying, slotKey, playbackRate, discHeld]);
+    }, [progress.position, progress.duration, isPlaying, slotKey, playbackRate, discHeld]);
 
     // Safety net: a seek preview that nothing has cleared for 4 s is dropped,
     // so the time text and the bar can never stay frozen at a spot.
@@ -2673,63 +2645,6 @@ export default function PlayerScreen() {
 
     useEffect(() => {
         return () => { stopAnim(); clearTimeout(stuckSafetyTimer.current); clearTimeout(clearDragTimer.current); clearTimeout(discResyncTimer.current); };
-    }, []);
-
-    // While the screen is off the native bar animation stops, but the clock the drift check uses keeps going, so
-    // on waking the bar looked "on track" and stayed far behind the time text until the next song. On every wake
-    // the running animation is dropped; the next position reading starts it again from the real spot.
-    // The bar is restarted at once from the engine's answer (and again once the 450 ms stop below has passed), instead
-    // of sitting still until the next position poll arrives, which took one to two seconds after waking.
-    const startAnimRef = useRef(null);
-    startAnimRef.current = startRealTimeAnim;
-    useEffect(() => {
-        let timers = [];
-        // While the screen is off the bar's NATIVE animation stops moving, but the clock the bar is worked out from keeps
-        // going. So on waking (1) the bar is restarted at once from where the clock says it is, (not from the last poll,
-        // which can be a second old, and without stopping it first), then (2) corrected from the engine's own answer a few
-        // times while native settles, restarting only when the bar is more than 0.25 s off. No "grace": a fresh engine reading
-        // is exact, and the wide grace tolerance (1.5 s) used to keep a bar that was behind where it was.
-        const check = (log) => {
-            const askedAt = Date.now();
-            return AudioEngine.getProgress().then(p => {
-                if (!p || !(p.duration > 0) || p.position > p.duration) return;
-                if (p.id && nowIdRef.current && p.id !== nowIdRef.current) return;
-                // The reading was taken somewhere between asking and the answer arriving. Counting it as taken at the
-                // arrival made a healthy bar look about 0.13 s ahead (the bridge round trip) after every wake.
-                const run = barRun.current;
-                const lagSec = run ? Math.min(0.5, (Date.now() - askedAt) / 2000) * run.rate * p.duration : 0;
-                const nativePct = Math.max(0, Math.min(1, (p.position + lagSec) / p.duration));
-                const offSec = (barPctNow() - nativePct) * p.duration;
-                if (log) console.log(`[BAR] wake: engine says ${p.position.toFixed(2)}s, bar was ${offSec >= 0 ? '+' : ''}${offSec.toFixed(2)}s off`);
-                if (Math.abs(offSec) < 0.1 && animRunRef.current) return;
-                barGraceUntil.current = 0;
-                startAnimRef.current?.(nativePct, false, p.duration);
-            }).catch(() => { });
-        };
-        // The native bar animation does not run while the app is in the background (no frames are drawn), and one started
-        // there (a song change while the screen is off) only begins at the first frame after waking. So the bar was drawn
-        // at the spot where it was started (0:00 after a crossfade) until the wake restart arrived. While in the
-        // background the bar is parked at the clock's spot once a second, so the first frame after waking is nearly right.
-        let bgTimer = null;
-        const stopBg = () => { if (bgTimer) { clearInterval(bgTimer); bgTimer = null; } };
-        const park = () => { if (barRun.current) animPct.setValue(barPctNow()); };
-        let prevSt = AppState.currentState;
-        const sub = AppState.addEventListener('change', (st) => {
-            const wakeStartedAt = Date.now();
-            const was = prevSt; prevSt = st;
-            if (st === 'background') { park(); stopBg(); bgTimer = setInterval(park, 1000); return; }
-            stopBg();
-            if (st === 'inactive' && was !== 'background') return;   // only waking up counts, not going away
-            timers.forEach(clearTimeout);
-            barGraceUntil.current = 0;
-            const clockPct = barPctNow();
-            if (barRun.current) startAnimRef.current?.(clockPct, false);
-            const first = check(st === 'active');
-            timers = [150, 450, 1200].map(ms => setTimeout(() => check(false), ms));
-            if (st === 'active') Promise.resolve(first).then(() => logWake('BAR wake', wakeStartedAt));
-        });
-        return () => { sub.remove(); stopBg(); timers.forEach(clearTimeout); };
-        // eslint-disable-next-line react-hooks/exhaustive-deps
     }, []);
 
     // Both move with transforms so they can run on the native side.
@@ -2899,12 +2814,11 @@ export default function PlayerScreen() {
                                         ? <StableArt uri={coverArtShown} instant={coverArtInstant} style={s.artImg} resizeMode="cover" />
                                         : null
                                     }
-                                    {coverArtShown && coverUnderEffect !== 'auto' && coverUnderEffect !== 'none' && coverUnderEffect !== 'dim'
+                                    {coverArtShown && (coverUnderEffect === 'blur' || coverUnderEffect === 'both')
                                         ? <Animated.Image pointerEvents="none" source={{ uri: coverArtShown }} blurRadius={24} resizeMode="cover" style={[StyleSheet.absoluteFill, { opacity: coverBlur }]} />
                                         : null}
                                     {playerVizCover && !vizHold ? <SongVisualizer color={theme.accent} mode="cover" size={COVER} radius={squircle(COVER, coverShape)} /> : null}
                                     <Animated.View pointerEvents="none" style={[StyleSheet.absoluteFill, { backgroundColor: 'rgba(0,0,0,0.5)', opacity: coverDim }]} />
-                                    <Animated.View pointerEvents="none" style={[StyleSheet.absoluteFill, { backgroundColor: 'rgba(0,0,0,0.5)', opacity: coverVizDim }]} />
                                 </Animated.View>
                             </Animated.View>
                         )}

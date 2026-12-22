@@ -392,7 +392,7 @@ function AppInner() {
             } catch { }
         })();
     }, [playerReady]);
-    const { ready: themeReady, base } = useTheme();
+    const { ready: themeReady } = useTheme();
     useEffect(() => { if (themeReady) bootLogOnce('themeReady', 'themeReady'); }, [themeReady]);
     const { showSongCovers, keepScreenAwake, backgroundImageEnabled, backgroundImageUri, statusBar } = usePreferences();
     // Plainer screen transitions while iOS Low Power Mode is on (see utils/liteMotion.js). The native
@@ -604,14 +604,12 @@ function AppInner() {
                 }).catch(() => { });
             } catch { }
             await libraryLoad;
-            // Deliberately gate rendering on this instead of restoring inside
-            // PlaybackProvider's own mount effect — child effects fire BEFORE
-            // parent effects on initial mount, so a restore effect living
-            // inside PlaybackProvider (a child of AppInner) would have run
-            // before AudioEngine.setupPlayer() above ever finished. That same
-            // flag is now handed down to PlaybackProvider as engineReady, which
-            // gates its restore effect on it rather than relying on render
-            // order alone.
+            // Rendering is not gated on this. Only the session restore is: this flag
+            // is handed to PlaybackProvider as engineReady. A restore effect there
+            // would otherwise run before AudioEngine.setupPlayer() had finished
+            // (child effects fire before parent effects). Note that it also waits for
+            // libraryLoad above, so the mini player cannot show its song until the
+            // library scan is done.
             setPlayerReady(true);
             bootLogOnce('playerReady', 'playerReady');
         })();
@@ -643,36 +641,11 @@ function AppInner() {
     }, [library.allSongs]);
     const libraryContextValue = useMemo(() => ({ ...library, reload, reorderPlaylists, withBusy }), [library, reload, reorderPlaylists, withBusy]);
 
-    // Loading screen — icon + its own background color, hides launch-time
-    // rough edges (the pop, lyrics not positioned yet, etc.) while
-    // everything preloads.
-    //
-    // This used to be a plain early-return gate: nothing below it (the
-    // whole NavigationContainer, all three tabs) even started mounting
-    // until playerReady/themeReady flipped true, then everything mounted
-    // for the first time AFTER the loading screen was already gone — so it
-    // was never actually hiding any real mounting cost, just showing a
-    // color for a bit beforehand. Restructured so the real app mounts
-    // UNDERNEATH this overlay instead (see the return below): everything
-    // (all three tabs now, too — see Tabs' lazy:false) mounts while this is
-    // still fully covering it, then fades out once actually ready, so what
-    // gets revealed is already warm rather than mounting live in front of
-    // the user.
-    const overlayOpacity = useRef(new Animated.Value(1)).current;
-    const [showOverlay, setShowOverlay] = useState(true);
-    // The mini player and its progress bar come from the restored session, which
-    // finishes a little after the player is ready. The start screen now waits for
-    // that too (with a cap, so a failed restore can never hold it), then gives the
-    // screens a short moment to paint and decode their covers before it fades.
-    const [sessionRestored, setSessionRestored] = useState(false);
-    const [restoreDone, setRestoreDone] = useState(false);   // the real signal, without the loading screen's time cap
-    const [expectMini, setExpectMini] = useState(false);   // a song was restored, so a mini player will appear
-    const [miniPainted, setMiniPainted] = useState(false);
-    const handleRestored = useCallback((hadSong) => { bootLogOnce('session', 'session restored'); setExpectMini(!!hadSong); setSessionRestored(true); setRestoreDone(true); }, []);
-    useEffect(() => {
-        if (!expectMini) return undefined;
-        return onMiniPlayerPainted(() => { bootLogOnce('mini', 'mini player painted'); setMiniPainted(true); });
-    }, [expectMini]);
+    const [restoreDone, setRestoreDone] = useState(false);   // lets SiriBridge start; no loading screen gating it any more
+    const handleRestored = useCallback((hadSong) => { bootLogOnce('session', 'restore finished'); setRestoreDone(true); }, []);
+    const handleRestoreStart = useCallback(() => { bootLogOnce('restoreStart', 'restore started'); }, []);
+    useEffect(() => onMiniPlayerPainted(() => { bootLogOnce('mini', 'mini player painted'); }), []);
+    useEffect(() => { bootLogOnce('firstRender', `first app render (engine: ${global.HermesInternal ? 'hermes' : 'jsc'})`); }, []);
     // Freeze detector for the debug log: says when the app's JavaScript was blocked while on screen.
     useEffect(() => {
         let last = Date.now();
@@ -699,26 +672,6 @@ function AppInner() {
         });
         return () => { clearInterval(id); sub.remove(); };
     }, []);
-    useEffect(() => { const t = setTimeout(() => { bootLogOnce('sessionCap', 'session restored (2.5s cap)'); setSessionRestored(true); }, 2500); return () => clearTimeout(t); }, []);
-    const gatesMet = playerReady && themeReady && sessionRestored && !warm;
-    // Never hold the start screen for the mini player more than 600 ms once everything else is ready.
-    useEffect(() => {
-        if (!gatesMet || !expectMini || miniPainted) return undefined;
-        const t = setTimeout(() => { bootLogOnce('miniCap', 'mini player wait capped (600 ms)'); setMiniPainted(true); }, 600);
-        return () => clearTimeout(t);
-    }, [gatesMet, expectMini, miniPainted]);
-    useEffect(() => {
-        if (!playerReady || !themeReady || !sessionRestored || warm) return;
-        if (expectMini && !miniPainted) return;
-        const settle = setTimeout(() => {
-            bootLogOnce('fadeStart', 'overlay fade start');
-            Animated.timing(overlayOpacity, { toValue: 0, duration: 160, useNativeDriver: true }).start(() => {
-                setShowOverlay(false);
-                bootLogOnce('overlayGone', 'overlay gone');
-            });
-        }, 100);
-        return () => clearTimeout(settle);
-    }, [playerReady, themeReady, sessionRestored, warm, expectMini, miniPainted]);
 
     return (
         <View style={{ flex: 1 }}>
@@ -735,7 +688,7 @@ function AppInner() {
                 so this shows through exactly where it used to). */}
             <PersistentBackgroundImage />
             <LibraryContext.Provider value={libraryContextValue}>
-                <PlaybackProvider engineReady={playerReady} onRestored={handleRestored}>
+                <PlaybackProvider engineReady={playerReady} onRestored={handleRestored} onRestoreStart={handleRestoreStart}>
                     <SyncProvider>
                     <SiriBridge ready={restoreDone} />
                     <NavigationContainer theme={NAV_THEME}>
@@ -812,22 +765,6 @@ function AppInner() {
                     </SyncProvider>
                 </PlaybackProvider>
             </LibraryContext.Provider>
-            {showOverlay && (
-                // Per request: just the base color, same as what's already
-                // showing underneath the instant it's ready — no icon, no
-                // separate "designed" moment, just a fast bridge over the
-                // real black frame before anything mounts. Fades out over
-                // ~0.25s (see the effect above) instead of sitting on
-                // screen first.
-                <Animated.View
-                    pointerEvents="none"
-                    style={{
-                        position: 'absolute', top: 0, left: 0, right: 0, bottom: 0,
-                        backgroundColor: base.bg,
-                        opacity: overlayOpacity,
-                    }}
-                />
-            )}
             <BusyOverlay info={warm || busy} onSkip={warm?.skippable ? () => { skipWarmRef.current = true; } : null} />
         </View>
     );

@@ -394,6 +394,7 @@ const heldReading = (prev, p, fallbackDuration, nowMs) => {
         position: Math.max(0, position), duration, buffered: duration,
         id: p?.id ?? prev.id, qid: p?.qid ?? prev.qid,
         stale: true, estimated: lastPlaybackState === State.Playing, held: true,
+        at: nowMs,
     };
 };
 
@@ -408,7 +409,7 @@ export function matchProgress(p, expectQid, fallbackDuration = 0, expectId) {
     const good = key ? lastGoodByKey.get(key) : null;
     if (!p) {
         if (good) return heldReading(good, null, fallbackDuration, nowMs);
-        return { position: 0, duration: fallbackDuration || 0, buffered: 0, stale: true };
+        return { position: 0, duration: fallbackDuration || 0, buffered: 0, stale: true, at: nowMs };
     }
     let stale = false;
     if (p.id && expectId) stale = p.id !== expectId;
@@ -447,12 +448,12 @@ export function matchProgress(p, expectQid, fallbackDuration = 0, expectId) {
         const el = disp ? nowMs - disp.at : 0;
         if (expectId && fallbackDuration > 0 && lastPlaybackState === State.Playing && el >= 0 && el < CROSSFADE_ESTIMATE_MAX_MS) {
             const startAt = disp.startAt != null ? disp.startAt : (xfEstimate.on ? xfEstimate.sec / 2 : 0);
-            return { position: Math.min(fallbackDuration, el / 1000 + startAt), duration: fallbackDuration, buffered: fallbackDuration, stale: true, estimated: true };
+            return { position: Math.min(fallbackDuration, el / 1000 + startAt), duration: fallbackDuration, buffered: fallbackDuration, stale: true, estimated: true, at: nowMs };
         }
-        return { position: 0, duration: fallbackDuration || 0, buffered: 0, stale: true };
+        return { position: 0, duration: fallbackDuration || 0, buffered: 0, stale: true, at: nowMs };
     }
     const duration = p.duration > 0 ? p.duration : (fallbackDuration || 0);
-    if (foreignAccepted) return { ...p, duration, buffered: duration, stale: false, foreign: true };
+    if (foreignAccepted) return { ...p, duration, buffered: duration, stale: false, foreign: true, at: p.at ?? nowMs };
 
     // A single implausible 0:00 from native (crossfade handoff, engine still settling after unlock) is not a seek.
     const holdKey = key || `${p.id || ''}|${p.qid || ''}`;
@@ -467,7 +468,8 @@ export function matchProgress(p, expectQid, fallbackDuration = 0, expectId) {
         markZeroAccepted(p, nowMs);
     } else if (p.position > 0.05) zeroHolds.delete(holdKey);
 
-    const result = duration !== p.duration ? { ...p, duration, buffered: duration } : p;
+    const result = { ...p, at: p.at ?? nowMs };
+    if (duration !== p.duration) { result.duration = duration; result.buffered = duration; }
     if (key && duration > 0) {
         lastGoodByKey.set(key, { position: result.position, duration, at: nowMs, id: result.id || expectId, qid: result.qid || expectQid });
     }
@@ -481,6 +483,7 @@ export function matchProgress(p, expectQid, fallbackDuration = 0, expectId) {
 // mount/track-change" — that's this polling, not push-based).
 export function useProgress(updateInterval = 1000) {
     const [progress, setProgress] = useState(() => {
+        const nowMs = Date.now();
         // Start from the last reading rather than from 0:00. A paused song's
         // position does not move, so an old reading is still exactly right
         // (the consumers' own current-song check filters a reading that
@@ -489,44 +492,52 @@ export function useProgress(updateInterval = 1000) {
         // restored session seed.
         const lp = lastProgress;
         if (lp && lp.duration > 0) {
-            const ageMs = Math.max(0, Date.now() - lp.at);
+            const ageMs = Math.max(0, nowMs - lp.at);
             const playing = lastPlaybackState === State.Playing;
             if (!playing || ageMs <= 60000) {
                 const adv = playing ? ageMs / 1000 : 0;
-                return { position: Math.min(lp.duration, lp.position + adv), duration: lp.duration, buffered: lp.duration, id: lp.id, qid: lp.qid };
+                return { position: Math.min(lp.duration, lp.position + adv), duration: lp.duration, buffered: lp.duration, id: lp.id, qid: lp.qid, at: nowMs };
             }
         }
         // A restored paused session already knows where it was, long before
         // the engine has loaded the song and can report anything.
         const seed = getProgressSeed();
         if (seed && seed.duration > 0) {
-            return { position: Math.min(seed.duration, Math.max(0, seed.position || 0)), duration: seed.duration, buffered: seed.duration, id: seed.id, qid: seed.qid };
+            return { position: Math.min(seed.duration, Math.max(0, seed.position || 0)), duration: seed.duration, buffered: seed.duration, id: seed.id, qid: seed.qid, at: nowMs };
         }
-        return { position: 0, duration: 0, buffered: 0 };
+        return { position: 0, duration: 0, buffered: 0, at: nowMs };
     });
     useEffect(() => {
         let cancelled = false;
-        const tick = () => NativeAudioEngine.getProgress().then(p => {
+        const tick = () => {
+            const askedAt = Date.now();
+            return NativeAudioEngine.getProgress().then(p => {
                 if (cancelled || !p) return;
                 const now = Date.now();
                 // A real poll is as good as a pushed event: remember it so a
                 // screen that mounts later starts from it, not from 0:00. Never cache an unconfirmed 0:00.
                 const s = smoothReading(p, now);
-                if (s && s.duration > 0) lastProgress = { ...s, at: now };
+                // The reading was sampled somewhere between asking and the answer arriving; a value that
+                // smoothReading extrapolated is already brought to `now`. The bars use this time to age-correct
+                // the position instead of comparing against a reading that can be half a second old.
+                const at = s && s.held ? now : Math.round((askedAt + now) / 2);
+                const stamped = s ? { ...s, at } : s;
+                if (stamped && stamped.duration > 0) lastProgress = { ...stamped };
                 // While the restored song is still loading the engine can
                 // answer 0/0. Do not replace a known position and duration
                 // for the same song with that; the quick follow-up ticks pick
                 // up the real reading as soon as it is ready.
                 setProgress(prev => {
-                    if (!s) return prev;
-                    if (!(s.duration > 0) && prev.duration > 0 && (!s.id || !prev.id || s.id === prev.id)) return prev;
-                    return s;
+                    if (!stamped) return prev;
+                    if (!(stamped.duration > 0) && prev.duration > 0 && (!stamped.id || !prev.id || stamped.id === prev.id)) return prev;
+                    return stamped;
                 });
                 // A real reading for the restored song is what the seed was standing in for: retire it now.
                 // Do not retire it on a held 0:00 — that is the restored position being carried across a loading gap.
                 const seed = getProgressSeed();
                 if (seed && s && s.duration > 0 && s.id && !s.stale && !s.held) setProgressSeed(null, 'real engine reading');
             }).catch(() => { });
+        };
         tick();
         // Only the Player and the mini player read this, and neither can be seen while the app is in the background
         // (screen off): no point asking native and re-rendering them twice a second for hours. Waking re-asks at once (below).

@@ -61,8 +61,8 @@ jobs:
             ios/Pods
             ios/Podfile.lock
             ~/Library/Caches/CocoaPods
-          key: pods-${{ runner.os }}-${{ hashFiles('package.json', 'package-lock.json', 'ios/Podfile', 'ios/Podfile.properties.json') }}
-          restore-keys: pods-${{ runner.os }}-
+          key: pods-hermes-${{ runner.os }}-${{ hashFiles('package.json', 'package-lock.json', 'ios/Podfile', 'ios/Podfile.properties.json') }}
+          restore-keys: pods-hermes-${{ runner.os }}-
 
       - name: Install dependencies (ccache installs alongside npm)
         id: install
@@ -110,6 +110,18 @@ jobs:
           sed -i '' -E "s/'usesNewAndroidHeaderHeightImplementation'in ([a-zA-Z_\$]+)\.compatibilityFlags/'usesNewAndroidHeaderHeightImplementation'in (\1.compatibilityFlags||{})/g" ios/SySlate/main.jsbundle
           echo "Patch result:"
           grep -n "compatibilityFlags" ios/SySlate/main.jsbundle | head -5
+
+      # Hermes runs precompiled bytecode. Xcode's bundling phase is skipped (SKIP_BUNDLING), so compile it here,
+      # after the text patch above (which cannot edit bytecode). Warnings are only shown if it fails.
+      - name: Compile bundle to Hermes bytecode
+        run: |
+          HERMESC=ios/Pods/hermes-engine/destroot/bin/hermesc
+          [ -x "$HERMESC" ] || HERMESC=node_modules/react-native/sdks/hermesc/osx-bin/hermesc
+          if ! "$HERMESC" -emit-binary -O -max-diagnostic-width=80 -out ios/SySlate/main.hbc ios/SySlate/main.jsbundle 2> $RUNNER_TEMP/hermesc.log; then
+            head -c 4000 $RUNNER_TEMP/hermesc.log
+            exit 1
+          fi
+          mv ios/SySlate/main.hbc ios/SySlate/main.jsbundle
 
       - name: Prepare Info.plist, icons and signing settings
         run: |
@@ -166,6 +178,10 @@ jobs:
           APP=$RUNNER_TEMP/SySlate.xcarchive/Products/Applications/SySlate.app
           cp $GITHUB_WORKSPACE/ios/SySlate/main.jsbundle $APP/main.jsbundle
           ls -la $APP/main.jsbundle
+
+          # Stop here, before any release, if the app could not start: engine missing, or bundle not compiled.
+          [ -f "$APP/Frameworks/hermes.framework/hermes" ] || { echo "Hermes engine is missing from the app"; exit 1; }
+          [ "$(xxd -p -l 4 $APP/main.jsbundle)" = "c61fbc03" ] || { echo "main.jsbundle is not Hermes bytecode"; exit 1; }
 
           cd $RUNNER_TEMP/SySlate.xcarchive/Products
           mv Applications Payload
@@ -259,7 +275,7 @@ jobs:
             ios/Pods
             ios/Podfile.lock
             ~/Library/Caches/CocoaPods
-          key: pods-${{ runner.os }}-${{ hashFiles('package.json', 'package-lock.json', 'ios/Podfile', 'ios/Podfile.properties.json') }}
+          key: pods-hermes-${{ runner.os }}-${{ hashFiles('package.json', 'package-lock.json', 'ios/Podfile', 'ios/Podfile.properties.json') }}
 
       - name: Save npm cache
         if: ${{ !cancelled() && steps.install.outcome == 'success' && steps.npm.outputs.cache-hit != 'true' }}
