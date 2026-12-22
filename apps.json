@@ -25,6 +25,15 @@
       "versions": [
         {
           "version": "1.0",
+          "buildVersion": "257",
+          "date": "2026-12-22T02:58:09Z",
+          "localizedDescription": "Build 257",
+          "downloadURL": "https://github.com/Eric5964/SySlate/releases/download/v257/SySlate.ipa",
+          "size": 5973036,
+          "minOSVersion": "15.1"
+        },
+        {
+          "version": "1.0",
           "buildVersion": "256",
           "date": "2026-12-20T19:39:45Z",
           "localizedDescription": "Build 256",
