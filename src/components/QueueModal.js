@@ -61,6 +61,81 @@ function Cell({ children, style, index, item, onLayout, ...props }) {
         </View>
     );
 }
+// Every cell's position if a drag ended at `to`, with `endPri`/`topUN`
+// deciding the section of the held row. The list's real order (and which
+// section each row belongs to) is fixed by `moveInQueue`, so this mirrors it:
+// remove the held row, insert it at `to`, then lay out the cells with the
+// section headers that remain. Compared against the current cell positions
+// this gives the exact offset for every row and header, including a section
+// whose header disappears (the last Priority row leaving, or the last Up Next
+// row becoming Priority).
+function computeDragPositions(list, fromIndex, toIndex, endPri, topUN, hasNowPlaying, heldKey) {
+    const held = list[fromIndex];
+    if (!held) return null;
+    const to = Math.max(0, Math.min(list.length - 1, toIndex));
+    const target = list[to];
+    if (!target) return null;
+    const pc = list.filter(r => r.isPriority).length;
+    let pcFinal = pc;
+    if (held.isPriority) {
+        if (topUN || !target.isPriority) pcFinal = pc - 1;
+    } else if (endPri || target.isPriority) {
+        pcFinal = pc + 1;
+    }
+    const finalRows = list.slice();
+    finalRows.splice(fromIndex, 1);
+    finalRows.splice(to, 0, held);
+    const measured = (key, fallback) => {
+        const l = cellLayoutsByKey[key];
+        return l && typeof l.height === 'number' && l.height > 0 ? l.height : fallback;
+    };
+    const npH = measured('now-playing', 80);
+    const pillPriH = measured('pill-priority', 41);
+    const pillUnH = measured('pill-upnext', 41);
+    const divH = measured('divider', 9);
+    const layout = (rowList, priorityCount) => {
+        const out = {};
+        let y = 0;
+        if (hasNowPlaying) {
+            out['now-playing'] = { y, height: npH };
+            y += npH;
+        }
+        if (priorityCount > 0) {
+            out['pill-priority'] = { y, height: pillPriH };
+            y += pillPriH;
+            for (let i = 0; i < priorityCount; i++) {
+                const r = rowList[i];
+                if (!r) continue;
+                const h = measured(r.stableKey, ROW_HEIGHT);
+                out[r.stableKey] = { y, height: h };
+                y += h;
+            }
+        }
+        if (priorityCount > 0 && rowList.length > priorityCount) {
+            out['divider'] = { y, height: divH };
+            y += divH;
+        }
+        if (rowList.length > priorityCount) {
+            out['pill-upnext'] = { y, height: pillUnH };
+            y += pillUnH;
+            for (let i = priorityCount; i < rowList.length; i++) {
+                const r = rowList[i];
+                if (!r) continue;
+                const h = measured(r.stableKey, ROW_HEIGHT);
+                out[r.stableKey] = { y, height: h };
+                y += h;
+            }
+        }
+        return out;
+    };
+    // Both layouts use the same height per key, so the difference between a
+    // cell's final and current y cancels every row the held one did not cross
+    // (and stays exact even for cells that scrolled out of the mounted window).
+    const pos = layout(finalRows, pcFinal);
+    const curPos = layout(list, pc);
+    return { pos, curPos, pcFinal, finalRows, heldY: pos[heldKey] ? pos[heldKey].y : null };
+}
+
 const EDGE = 64;          // auto-scroll zone at the top and bottom of the list
 const MAX_SCROLL_PX_S = 330;   // px per second at the very edge (eases in from 0 at the zone's inner border)
 const DRAG_SLOP = 6;
@@ -181,13 +256,13 @@ const ZERO_SHIFT = new Animated.Value(0);
 // Slides the Priority / Up Next labels and the line between them out of the
 // way while a row is being moved, exactly like the rows do, so a held row never
 // passes over (or under) them.
-function ShiftBox({ shift, live, children }) {
+function ShiftBox({ shift, live, hidden, children }) {
     const a = useRef(new Animated.Value(0)).current;
     useEffect(() => {
         if (live) Animated.timing(a, { toValue: shift, duration: 150, easing: Easing.out(Easing.quad), useNativeDriver: true }).start();
         else a.setValue(0);
     }, [shift, live, a]);
-    return <Animated.View style={{ transform: [{ translateY: live ? a : ZERO_SHIFT }] }}>{children}</Animated.View>;
+    return <Animated.View style={{ opacity: hidden ? 0 : 1, transform: [{ translateY: live ? a : ZERO_SHIFT }] }}>{children}</Animated.View>;
 }
 
 // One queue row. Memoized: a refresh builds brand new row objects even when
@@ -636,16 +711,16 @@ export default function QueueModal({ visible, onClose }) {
     const [editMode, setEditMode] = useState(false);
     const [dragKey, setDragKey] = useState(null);     // the row being held
     const [dragTo, setDragTo] = useState(null);       // the slot it is over (index in `rows`)
-    // A song held from Up Next that is over the END of Priority (the lower half of the last Priority
-    // row, or the gap with the Up Next label): its slot is index `dragTo` (the first Up Next row) like
-    // a drop at the top of Up Next, but it is going into Priority, below the last Priority row. The
+    // A song held from Up Next that is over the gap between the last Priority row and the first Up Next
+    // row (the divider and Up Next label sit there): its slot is index `dragTo` (the first Up Next row)
+    // like a drop at the top of Up Next, but it is going into Priority, below the last Priority row. The
     // list alone cannot say which of the two a drop on that slot means, so this says it.
     const endPriRef = useRef(false);
     const [dragEndPri, setDragEndPri] = useState(false);
-    // A song held from Priority over the top of Up Next (the gap with the label, or the upper part of the first
-    // Up Next row): dropped there it becomes the FIRST Up Next song. The slot below the last Priority row is the
-    // same index as the top of Up Next, so, like endPri, the list alone cannot tell "stay last in Priority" from
-    // "leave Priority at the top of Up Next".
+    // A song held from Priority over that same gap, or over the first Up Next row: dropped there it becomes
+    // the FIRST Up Next song. The slot below the last Priority row is the same index as the top of Up Next,
+    // so, like endPri, the list alone cannot tell "stay last in Priority" from "leave Priority at the top of
+    // Up Next".
     const [dragTopUN, setDragTopUN] = useState(false);
     const topUNRef = useRef(false);
     useEffect(() => {
@@ -819,31 +894,46 @@ export default function QueueModal({ visible, onClose }) {
                 if (l && pos >= l.y && pos < l.y + l.height) { best = j; break; }
             }
         }
-        // A song held from Up Next over the end of Priority: see endPriRef.
+        // The space between the last Priority row and the first Up Next row is the
+        // only gap inside the list (the divider and the Up Next label sit in it).
+        // For a Priority row held there it is the top of Up Next; for an Up Next row
+        // it is the end of Priority. Rows themselves map to their own index (the
+        // held row takes that row's place), so the hit test never has to guess
+        // inside a row which section a drop means.
         let endPri = false;
+        let topUN = false;
+        let gapLog = '';
         const heldRow = list[si];
         const pc = list.filter(r => r.isPriority).length;
-        if (heldRow && !heldRow.isPriority && pc > 0 && pc < list.length) {
+        if (heldRow && pc > 0 && pc < list.length) {
             const lastP = layoutOfRow(pc - 1), firstU = layoutOfRow(pc);
             if (lastP && firstU) {
-                const gapMid = (lastP.y + lastP.height + firstU.y) / 2;
-                if (pos >= lastP.y + lastP.height / 2 && pos < gapMid) { endPri = true; best = pc; }
-                else if (pos >= gapMid && pos < firstU.y + firstU.height / 2) best = pc;
-            }
-        }
-        let topUN = false;
-        if (heldRow && heldRow.isPriority && pc > 0 && pc < list.length) {
-            const lastP = layoutOfRow(pc - 1), firstU = layoutOfRow(pc);
-            if (lastP && firstU) {
-                const gapMid = (lastP.y + lastP.height + firstU.y) / 2;
-                // from the middle of the gap to the upper third of the first Up Next row: the top of Up Next.
-                // Its slot is the last Priority row's (index pc - 1); topUN says it is not "stay in Priority".
-                if (pos >= gapMid && pos < firstU.y + firstU.height * 0.35) { topUN = true; best = pc - 1; }
+                const gapTop = lastP.y + lastP.height;
+                const gapBottom = firstU.y;
+                gapLog = Math.round(gapTop) + '..' + Math.round(gapBottom);
+                if (pos >= gapTop && pos < gapBottom) {
+                    if (heldRow.isPriority) { topUN = true; best = pc - 1; }
+                    else { endPri = true; best = pc; }
+                }
             }
         }
         if (best !== toIdx.current || endPri !== endPriRef.current || topUN !== topUNRef.current) {
             toIdx.current = best; endPriRef.current = endPri; topUNRef.current = topUN;
             setDragTo(best); setDragEndPri(endPri); setDragTopUN(topUN);
+            const model = computeDragPositions(list, si, best, endPri, topUN, !!currentTrackRef.current, heldRow ? heldRow.stableKey : null);
+            const targetRow = list[best];
+            const section = heldRow ? (heldRow.isPriority ? 'Priority' : 'UpNext') : '?';
+            const targetSection = endPri ? 'Priority-end' : topUN ? 'UpNext-top' : (targetRow ? (targetRow.isPriority ? 'Priority' : 'UpNext') : '?');
+            const off = (key) => {
+                if (!model || !key || !model.pos[key] || !model.curPos[key]) return '?';
+                return Math.round(model.pos[key].y - model.curPos[key].y);
+            };
+            console.log('[QDRAG] from=' + si + ' to=' + best + ' ' + section + '->' + targetSection
+                + ' dragY=' + Math.round(ty) + ' gapY=' + (model && model.heldY != null ? Math.round(model.heldY) : '?')
+                + ' pos=' + Math.round(pos)
+                + ' rowOff=src:' + off(heldRow && heldRow.stableKey) + ',tgt:' + off(targetRow && targetRow.stableKey)
+                + ' pillOff=' + off('pill-priority') + ',' + off('pill-upnext') + ',' + off('divider')
+                + (gapLog ? ' headerGap=' + gapLog : ''));
         }
     };
     refreshDragRef.current = refreshDrag;
@@ -911,12 +1001,30 @@ export default function QueueModal({ visible, onClose }) {
         if (!dragging.current) return;
         dragging.current = false;
         const list = rowsRef.current;
-        const heldIdx = list.findIndex(r => r.stableKey === armedKey.current);
+        const heldKey = armedKey.current;
+        const heldIdx = list.findIndex(r => r.stableKey === heldKey);
         const from = heldIdx >= 0 ? heldIdx : startIdx.current, to = Math.min(toIdx.current, list.length - 1);
         const endPri = endPriRef.current;
         const topUN = topUNRef.current;
         armedKey.current = null;
         const fromL = layoutOfRow(from), toL = layoutOfRow(to);
+        const dropModel = computeDragPositions(list, from, to, endPri, topUN, !!currentTrackRef.current, heldKey);
+        // The model works from estimated heights for rows outside the mounted
+        // window; line it up with the real layout using the target row (right
+        // next to the held row's final slot) so the settle position is exact.
+        let settleY = toL ? toL.y : fromL ? fromL.y : 0;
+        if (dropModel && dropModel.heldY != null) {
+            const anchorKey = list[to] ? list[to].stableKey : null;
+            const anchorL = anchorKey ? cellLayoutsByKey[anchorKey] : null;
+            const anchorC = anchorKey ? dropModel.curPos[anchorKey] : null;
+            const off = anchorL && anchorC ? anchorL.y - anchorC.y : 0;
+            settleY = dropModel.heldY + off;
+            dropModel.heldY = settleY;
+        }
+        console.log('[QDRAG] drop from=' + from + ' to=' + to
+            + ' ' + (list[from] && list[from].isPriority ? 'Priority' : 'UpNext')
+            + '->' + (endPri ? 'Priority-end' : topUN ? 'UpNext-top' : (list[to] && list[to].isPriority ? 'Priority' : 'UpNext'))
+            + ' settleY=' + Math.round(settleY));
         // Moving a row is not a mode: once it is dropped everything is back to
         // normal (swiping and tapping work again, no Done button). Run in the
         // same commit as the reordered rows (see refresh).
@@ -929,24 +1037,8 @@ export default function QueueModal({ visible, onClose }) {
         let glided = false;
         try {
             if ((from !== to || endPri || topUN) && list[from] && list[to] && fromL && toL) {
-                // Settle the held row into its slot, then do the real move. A drop at the end of
-                // Priority settles just below the last Priority row, which is where the row will
-                // be (not at the first Up Next row's place, which is below the label and the line:
-                // settling there and then jumping up was the jump at the end of Priority).
-                let settleY = toL.y;
-                if (endPri) {
-                    const pcNow = list.filter(r => r.isPriority).length;
-                    const lp = layoutOfRow(pcNow - 1);
-                    if (lp) settleY = lp.y + lp.height;
-                }
-                if (topUN) {
-                    const pcNow = list.filter(r => r.isPriority).length;
-                    const lu = layoutOfRow(pcNow);
-                    // The slot that opened while hovering is the held row's height directly ABOVE the first Up Next
-                    // row (the label and the line moved up to make it). Settling AT that row, as this used to,
-                    // put the dropped row on top of it, so it looked second for a moment and then jumped to first.
-                    if (lu) settleY = lu.y - (fromL.height || 0);
-                }
+                // Settle the held row into its exact final slot (same layout the make-room
+                // shifts above use), then do the real move so nothing jumps on release.
                 // The last Priority song dropped into Up Next: the whole Priority block (label, slot, line) goes away.
                 // The real move takes a moment (the native queue is rewritten first), and the block used to sit there
                 // empty until it was done and then vanish in one frame. Now the new order is shown AT ONCE: the rows
@@ -963,6 +1055,8 @@ export default function QueueModal({ visible, onClose }) {
                     optimistic.splice(topUN ? from : to, 0, { ...held, isPriority: false });
                     let releasedDy = 0;
                     try { releasedDy = dragY.__getValue(); } catch { }
+                    // Offset from the held row's new cell at the moment of release.
+                    const keptDy = (fromL.y + releasedDy) - settleY;
                     LayoutAnimation.configureNext({
                         duration: 300,
                         update: { type: LayoutAnimation.Types.easeOut },
@@ -971,7 +1065,7 @@ export default function QueueModal({ visible, onClose }) {
                     unstable_batchedUpdates(() => {
                         setRows(optimistic);
                         setDragKey(null); setDragTo(null); setDragEndPri(false); setDragTopUN(false); setEditMode(false);
-                        dragY.setValue(releasedDy);
+                        dragY.setValue(keptDy);
                     });
                     draggedListIndex = -1; editRef.current = false; endPriRef.current = false; topUNRef.current = false;
                     Animated.timing(dragY, { toValue: 0, duration: 300, easing: Easing.out(Easing.cubic), useNativeDriver: true }).start();
@@ -1207,16 +1301,24 @@ export default function QueueModal({ visible, onClose }) {
         added: (k) => actionsRef.current.added(k),
     }).current;
 
-    // How far a row slides to make room for the held one (0 for rows that stay).
+    // Where every cell sits if the row is dropped at the current target. Each
+    // row/header slides by the difference from its measured position, so the
+    // open gap is exactly the held row's final slot (even across sections and
+    // when a section's label and line go away).
+    const dragModel = (dragKey != null && toEff != null)
+        ? computeDragPositions(rows, startIdx.current, toEff, dragEndPri, dragTopUN, !!currentTrack, dragKey)
+        : null;
     const rowShift = (key) => {
-        if (dragKey == null || toEff == null) return 0;
-        const i = rows.findIndex(r => r.stableKey === key);
-        const f = startIdx.current;
-        if (i < 0 || i === f) return 0;
-        const h = layoutOfRow(f)?.height ?? ROW_HEIGHT;
-        if (f < toEff && i > f && i <= toEff) return -h;
-        if (f > toEff && i >= toEff && i < f) return h;
-        return 0;
+        if (!dragModel || key === dragKey) return 0;
+        const p = dragModel.pos[key], c = dragModel.curPos[key];
+        return p && c ? p.y - c.y : 0;
+    };
+    const dragItemState = (key) => {
+        if (!dragModel) return { shift: 0, hidden: false };
+        const p = dragModel.pos[key];
+        if (!p) return { shift: 0, hidden: true };
+        const c = dragModel.curPos[key];
+        return { shift: c ? p.y - c.y : 0, hidden: false };
     };
 
     const renderRow = (row) => (
@@ -1248,31 +1350,6 @@ export default function QueueModal({ visible, onClose }) {
     // branch is exactly what used to sit inline in the ScrollView below —
     // moved here only because FlatList needs one renderItem, not four
     // separate JSX blocks.
-    // The same make-room shift for the labels and the divider: everything in the
-    // list between where the held row came from and where it is now moves by
-    // the held row's height.
-    const itemShift = (index) => {
-        if (dragKey == null || toEff == null) return 0;
-        const src = rowListIdx.current[startIdx.current];
-        let tgt = rowListIdx.current[toEff];
-        if (dragEndPri) {
-            // Over the end of Priority: the label and the line below the last Priority row move
-            // down to make room, so the slot opens above them.
-            const lp = rowListIdx.current[rows.filter(r => r.isPriority).length - 1];
-            if (lp != null) tgt = lp + 1;
-        }
-        if (dragTopUN) {
-            // Over the top of Up Next: the rest of Priority, the label and the line move up; the slot opens
-            // just above the first Up Next row.
-            const fu = rowListIdx.current[rows.filter(r => r.isPriority).length];
-            if (fu != null) tgt = fu - 1;
-        }
-        if (src == null || tgt == null || src === tgt) return 0;
-        const h = layoutOfRow(startIdx.current)?.height ?? ROW_HEIGHT;
-        if (src < tgt && index > src && index <= tgt) return -h;
-        if (src > tgt && index >= tgt && index < src) return h;
-        return 0;
-    };
     const dragLive = toEff != null;
     const renderItem = ({ item, index }) => {
         if (item.type === 'nowplaying') {
@@ -1318,10 +1395,12 @@ export default function QueueModal({ visible, onClose }) {
         }
         if (item.type === 'tail') return <View style={{ height: 1 }} />;
         if (item.type === 'pill') {
-            return <ShiftBox shift={itemShift(index)} live={dragLive}><CollapseBlock collapsing={!!item.collapsing} growing={!!item.isNew} estH={41}><View style={[s.groupPill, { backgroundColor: base.surface, borderRadius: corner('chip', 8) }]}><Text style={[s.groupLabel, { color: base.textDim }]}>{item.label}</Text></View></CollapseBlock></ShiftBox>;
+            const st = dragItemState(item.key);
+            return <ShiftBox shift={st.shift} hidden={st.hidden} live={dragLive}><CollapseBlock collapsing={!!item.collapsing} growing={!!item.isNew} estH={41}><View style={[s.groupPill, { backgroundColor: base.surface, borderRadius: corner('chip', 8) }]}><Text style={[s.groupLabel, { color: base.textDim }]}>{item.label}</Text></View></CollapseBlock></ShiftBox>;
         }
         if (item.type === 'divider') {
-            return <ShiftBox shift={itemShift(index)} live={dragLive}><CollapseBlock collapsing={!!item.collapsing} growing={!!item.isNew} estH={9}><View style={[s.divider, { backgroundColor: base.border }]} /></CollapseBlock></ShiftBox>;
+            const st = dragItemState(item.key);
+            return <ShiftBox shift={st.shift} hidden={st.hidden} live={dragLive}><CollapseBlock collapsing={!!item.collapsing} growing={!!item.isNew} estH={9}><View style={[s.divider, { backgroundColor: base.border }]} /></CollapseBlock></ShiftBox>;
         }
         return renderRow(item.row);
     };

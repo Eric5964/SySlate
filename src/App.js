@@ -61,8 +61,10 @@ import { pruneListArt } from './hooks/useListArt';
 import DebugLogScreen from './screens/DebugLogScreen';
 import StatsScreen from './screens/StatsScreen';
 import MiniPlayer from './components/MiniPlayer';
+import LaunchSplash from './components/LaunchSplash';
 import { PersistentBackgroundImage } from './components/ScreenBackground';
 import { preloadArtCache } from './utils/embeddedArt';
+import { loadLibraryCache, saveLibraryCache, serializeLibrary } from './utils/libraryCache';
 import { holdBackground, backgroundHeld } from './utils/memoryPressure';
 import { scanLibrary } from './utils/files';
 import { warmTags, listUnreadSongs } from './utils/warmLibrary';
@@ -515,6 +517,21 @@ function AppInner() {
         return () => sub.remove();
     }, [backgroundImageEnabled, backgroundImageUri, prefetchPlaylistCovers]);
 
+    // Library head start (see utils/libraryCache): what is on screen now, and whether a real scan has replaced it.
+    const cachedBodyRef = useRef(null);
+    const scannedRef = useRef(false);
+    useEffect(() => {
+        if (!scannedRef.current || library.scanError || !library.allSongs.length) return undefined;
+        // Also catches a new playlist order or cover, so the next launch starts from what is on screen now.
+        const t = setTimeout(() => {
+            const body = serializeLibrary(library);
+            if (body === cachedBodyRef.current) return;
+            cachedBodyRef.current = body;
+            saveLibraryCache(body);
+        }, 1500);
+        return () => clearTimeout(t);
+    }, [library]);
+
     const reloadSeq = useRef(0);
     const reloadRef = useRef(null);
     // A song removed by Sync Folder while it was playing is deleted later, from the Playback context: the lists refresh then.
@@ -559,7 +576,11 @@ function AppInner() {
                     if (seq !== reloadSeq.current) return;
                 }
             }
-            setLibrary({ playlists: lib.playlists, allSongs: lib.allSongs, scanPath: lib.scanPath ?? '', scanError: lib.scanError ?? null, covers: covers ?? {} });
+            const next = { playlists: lib.playlists, allSongs: lib.allSongs, scanPath: lib.scanPath ?? '', scanError: lib.scanError ?? null, covers: covers ?? {} };
+            const unchanged = !next.scanError && serializeLibrary(next) === cachedBodyRef.current;
+            scannedRef.current = true;
+            // Nothing new since the saved copy: leave the screen alone rather than redraw every list.
+            if (!unchanged) setLibrary(next);
         } catch (e) { console.error('reload:', e); }
         finally { releaseHold(); if (seq === reloadSeq.current) { bootLogOnce('warmFalse', 'warm false'); setWarm(null); } }
     }, [prefetchPlaylistCovers]);
@@ -581,6 +602,14 @@ function AppInner() {
             // Library scan runs alongside player setup instead of after it.
             preloadArtCache().catch(() => { });
             const libraryLoad = reload();
+            // The saved library stands in until the scan is done, so restoring the last song need not wait for it.
+            const libraryReady = loadLibraryCache().then((cached) => {
+                if (!cached || scannedRef.current) return libraryLoad;
+                cachedBodyRef.current = serializeLibrary(cached);
+                setLibrary(cached);
+                bootLogOnce('cache', 'library cache shown');
+                return undefined;
+            });
             try {
                 await AudioEngine.setupPlayer({ minBuffer: 5, maxBuffer: 50 });
                 await AudioEngine.setVolume(1);
@@ -603,13 +632,13 @@ function AppInner() {
                     progressUpdateEventInterval: 1,
                 }).catch(() => { });
             } catch { }
-            await libraryLoad;
+            await libraryReady;
             // Rendering is not gated on this. Only the session restore is: this flag
             // is handed to PlaybackProvider as engineReady. A restore effect there
             // would otherwise run before AudioEngine.setupPlayer() had finished
             // (child effects fire before parent effects). Note that it also waits for
-            // libraryLoad above, so the mini player cannot show its song until the
-            // library scan is done.
+            // libraryReady above (the saved library, or the first scan), so the mini player
+            // cannot show its song before there is a library.
             setPlayerReady(true);
             bootLogOnce('playerReady', 'playerReady');
         })();
@@ -642,8 +671,24 @@ function AppInner() {
     const libraryContextValue = useMemo(() => ({ ...library, reload, reorderPlaylists, withBusy }), [library, reload, reorderPlaylists, withBusy]);
 
     const [restoreDone, setRestoreDone] = useState(false);   // lets SiriBridge start; no loading screen gating it any more
+    const [splashTimedOut, setSplashTimedOut] = useState(false);
     const handleRestored = useCallback((hadSong) => { bootLogOnce('session', 'restore finished'); setRestoreDone(true); }, []);
     const handleRestoreStart = useCallback(() => { bootLogOnce('restoreStart', 'restore started'); }, []);
+    // Safety cap: the launch splash can never stick if a restore stalls.
+    useEffect(() => {
+        if (restoreDone) return undefined;
+        const t = setTimeout(() => {
+            bootLogOnce('splashCap', 'splash safety cap');
+            setSplashTimedOut(true);
+        }, 12000);
+        return () => clearTimeout(t);
+    }, [restoreDone]);
+    const splashOpen = !restoreDone && !splashTimedOut;
+    useEffect(() => {
+        if (splashOpen) return undefined;
+        const t = setTimeout(() => { bootLogOnce('splashHidden', 'splash hidden'); }, 360);
+        return () => clearTimeout(t);
+    }, [splashOpen]);
     useEffect(() => onMiniPlayerPainted(() => { bootLogOnce('mini', 'mini player painted'); }), []);
     useEffect(() => { bootLogOnce('firstRender', `first app render (engine: ${global.HermesInternal ? 'hermes' : 'jsc'})`); }, []);
     // Freeze detector for the debug log: says when the app's JavaScript was blocked while on screen.
@@ -765,6 +810,7 @@ function AppInner() {
                     </SyncProvider>
                 </PlaybackProvider>
             </LibraryContext.Provider>
+            <LaunchSplash visible={splashOpen} />
             <BusyOverlay info={warm || busy} onSkip={warm?.skippable ? () => { skipWarmRef.current = true; } : null} />
         </View>
     );

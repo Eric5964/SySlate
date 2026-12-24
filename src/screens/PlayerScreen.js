@@ -40,10 +40,8 @@ import { PlayerFrameContext } from '../context/PlayerFrameContext';
 import { logWake, msSinceActive } from '../utils/wakeWindow';
 import useBarTiming from '../hooks/useBarTiming';
 
-// Player view fades (disc, cover, lyrics). Outgoing leaves fast, incoming starts a moment later.
-const VIEW_OUT_MS = 120;
-const VIEW_IN_DELAY_MS = 80;
-const VIEW_IN_MS = 180;
+// Player view fades (disc, cover, lyrics, visualizer): one soft cross-fade, both directions together.
+const VIEW_FADE_MS = 350;
 
 const CONTENT_MAX = 640;
 // Lyric text follows the phone's Text Size setting like any other text (it was switched to a fixed 24 pt in the last round,
@@ -1286,6 +1284,7 @@ export default function PlayerScreen() {
     // After waking, the live line waits (up to 400 ms) for the first fresh reading instead of working the line out from
     // a reading that is minutes old; the polls and the live line below do not run while the app is in the background.
     const lyricWakeWaitRef = useRef(0);
+    const lyricTickRef = useRef(null);   // the live line's own step, so a fresh reading can be used at once
     const lyricTrackRef = useRef({ id: null, qid: null });
     lyricTrackRef.current = { id: currentTrack?.id ?? null, qid: currentTrack?._qid ?? null };
     useEffect(() => {
@@ -1301,12 +1300,18 @@ export default function PlayerScreen() {
                 if (!me.id || !p.id || p.id !== me.id) return;
                 if (me.qid && p.qid && p.qid !== me.qid) return;
                 nativeLyricSample.current = { pos: p.position, at: (t0 + t1) / 2, id: me.id };
+                const waited = lyricWakeWaitRef.current;
                 lyricWakeWaitRef.current = 0;
+                if (waited) lyricTickRef.current?.();
             }).catch(() => { });
         };
         poll();
         const id = setInterval(() => { if (AppState.currentState !== 'background') poll(); }, 250);
-        const wakeSub = AppState.addEventListener('change', (st) => { if (st === 'active') poll(); });
+        const wakeSub = AppState.addEventListener('change', (st) => {
+            if (st === 'background') return;
+            lyricWakeWaitRef.current = Date.now() + 400;
+            poll();
+        });
         return () => { cancelled = true; clearInterval(id); wakeSub.remove(); };
     }, [showingLyrics, isPlaying, currentTrack?.id, currentTrack?._qid]);
     const [liveLine, setLiveLine] = useState(null);
@@ -1334,9 +1339,10 @@ export default function PlayerScreen() {
             const idx = activeLyricIndex(lyricsData, pos + lyricsOffsetSec);
             setLiveLine(prev => ((prev && prev.d === lyricsData && prev.i === idx) ? prev : { d: lyricsData, i: idx }));
         };
+        lyricTickRef.current = tick;
         tick();
         const id = setInterval(() => { if (AppState.currentState !== 'background') tick(); }, 60);
-        return () => clearInterval(id);
+        return () => { lyricTickRef.current = null; clearInterval(id); };
     }, [lyricsLive, lyricsData, lyricsOffsetSec, playbackRate]);
     // The live line only counts for the lyrics it was worked out on: right after a song change it
     // still held the old song's line number for a moment, which was then used on the new lyrics.
@@ -1680,7 +1686,7 @@ export default function PlayerScreen() {
     // between those two does not move the dim or blur at all.
     const coverViewOn = !showingDisc && (!lyricsLayerOn || overCover);
     const coverUnder = showPlayerCover && !showingDisc && (
-        (overCover && lyricsLayerOn) || (playerVizCover && !vizHold && !lyricsLayerOn)
+        (overCover && lyricsLayerOn) || (playerVizCover && !lyricsLayerOn)
     );
     const coverDimOn = coverUnder && (coverUnderEffect === 'dim' || coverUnderEffect === 'both');
     const coverBlurOn = coverUnder && (coverUnderEffect === 'blur' || coverUnderEffect === 'both');
@@ -1689,6 +1695,11 @@ export default function PlayerScreen() {
     const coverFade = useRef(new Animated.Value(coverViewOn ? 1 : 0)).current; // cover layer
     const coverDim = useRef(new Animated.Value(coverDimOn ? 1 : 0)).current;   // the single 50% dim layer
     const coverBlur = useRef(new Animated.Value(coverBlurOn ? 1 : 0)).current; // blurred copy of the artwork
+    // The visualizer's bars fade with the view instead of being cut off when the lyrics have come up.
+    const vizFade = useRef(new Animated.Value(lyricsLayerOn ? 0 : 1)).current;
+    // While the cover is leaving or gone, its dim and blur are left exactly as they were (changing them then showed
+    // the bare cover for a moment). This is when it left; they are set to the new values just before it returns.
+    const coverHiddenAtRef = useRef(coverViewOn ? 0 : 1);
     const coverViewName = showingDisc ? 'disc' : lyricsLayerOn ? 'lyrics' : 'cover';
     const logCover = (settled) => {
         const r = coverRestRef.current;
@@ -1749,18 +1760,14 @@ export default function PlayerScreen() {
                 viewSettleTimer.current = null;
                 const r = coverRestRef.current;
                 coverFade.setValue(r.fade);
-                coverDim.setValue(r.dim);
-                coverBlur.setValue(r.blur);
+                if (r.fade) { coverDim.setValue(r.dim); coverBlur.setValue(r.blur); }
                 logCover(true);
                 setViewSettled(viewKey);
             }, 900);
             return undefined;
         }
-        // The outgoing view leaves fast (ease-out) and the incoming one starts a moment later, so two views are never
-        // both clearly visible at once. Tune the three numbers at the top of the file.
-        const go = (v, on) => on
-            ? Animated.sequence([Animated.delay(VIEW_IN_DELAY_MS), Animated.timing(v, { toValue: 1, duration: VIEW_IN_MS, easing: Easing.out(Easing.cubic), useNativeDriver: true })])
-            : Animated.timing(v, { toValue: 0, duration: VIEW_OUT_MS, easing: Easing.out(Easing.quad), useNativeDriver: true });
+        // One cross-fade for every layer that changes. Tune VIEW_FADE_MS at the top of the file.
+        const go = (v, on) => Animated.timing(v, { toValue: on ? 1 : 0, duration: VIEW_FADE_MS, easing: Easing.inOut(Easing.quad), useNativeDriver: true });
         const coverOn = coverViewOn;
         const dimOn = coverDimOn;
         const blurOn = coverBlurOn;
@@ -1802,14 +1809,35 @@ export default function PlayerScreen() {
         const lyricsIn = together ? quick(lyricsFade, lyricsLayerOn ? 1 : 0) : go(lyricsFade, lyricsLayerOn);
         const coverAnim = together ? quick(coverFade, coverOn ? 1 : 0) : go(coverFade, coverOn);
         const discAnim = together ? quick(discFade, showingDisc ? 1 : 0) : go(discFade, showingDisc);
-        const dimAnim = together ? quick(coverDim, dimOn ? 1 : 0) : go(coverDim, dimOn);
-        const blurAnim = together ? quick(coverBlur, blurOn ? 1 : 0) : go(coverBlur, blurOn);
-        const anim = Animated.parallel([coverAnim, lyricsIn, discAnim, dimAnim, blurAnim], { stopTogether: false });
-        viewAnimRef.current = anim;
-        anim.start(({ finished }) => {
-            if (viewAnimRef.current === anim) viewAnimRef.current = null;
-            if (finished && !showingDisc) setDiscActive(false);
-        });
+        const vizAnim = together ? quick(vizFade, lyricsLayerOn ? 0 : 1) : go(vizFade, !lyricsLayerOn);
+        const moves = [coverAnim, lyricsIn, discAnim, vizAnim];
+        if (coverOn) {
+            // A cover that had fully gone is given its new dim and blur while still invisible, so it comes in already
+            // looking right. One that is on screen (or still fading) changes them smoothly.
+            const gone = coverHiddenAtRef.current && Date.now() - coverHiddenAtRef.current >= VIEW_FADE_MS;
+            coverHiddenAtRef.current = 0;
+            if (gone) { coverDim.setValue(dimOn ? 1 : 0); coverBlur.setValue(blurOn ? 1 : 0); }
+            else moves.push(go(coverDim, dimOn), go(coverBlur, blurOn));
+        } else if (!coverHiddenAtRef.current) coverHiddenAtRef.current = Date.now();
+        // Off screen, or just back on it, there is nothing to animate: everything goes straight to where it belongs.
+        // A button pressed by hand right after returning still gets its fade.
+        const instantly = AppState.currentState !== 'active' ||
+            (Date.now() < lyricsWakeSnapRef.current && manualViewChangeAtRef.current < lyricsWakeSnapRef.current - 1500);
+        if (instantly) {
+            coverFade.setValue(coverOn ? 1 : 0);
+            if (coverOn) { coverDim.setValue(dimOn ? 1 : 0); coverBlur.setValue(blurOn ? 1 : 0); }
+            lyricsFade.setValue(lyricsLayerOn ? 1 : 0);
+            discFade.setValue(showingDisc ? 1 : 0);
+            vizFade.setValue(lyricsLayerOn ? 0 : 1);
+            if (!showingDisc) setDiscActive(false);
+        } else {
+            const anim = Animated.parallel(moves, { stopTogether: false });
+            viewAnimRef.current = anim;
+            anim.start(({ finished }) => {
+                if (viewAnimRef.current === anim) viewAnimRef.current = null;
+                if (finished && !showingDisc) setDiscActive(false);
+            });
+        }
         // Safety net: whatever happened to the animations above (stopped by a detach, replaced by
         // a quick second press, dropped while the app was busy), once they should have finished
         // every layer is put at exactly the value its view calls for. A layer that already
@@ -1819,8 +1847,8 @@ export default function PlayerScreen() {
             viewSettleTimer.current = null;
             if (!coverOn && coverFade.__getValue() > 0.01) console.log(`[VIEW] cover was still ${coverFade.__getValue().toFixed(2)} visible under the lyrics (JS-side value, may be stale with native driver), rotated=${frameRotatedRef.current}`);
             coverFade.setValue(coverOn ? 1 : 0);
-            coverDim.setValue(dimOn ? 1 : 0);
-            coverBlur.setValue(blurOn ? 1 : 0);
+            if (coverOn) { coverDim.setValue(dimOn ? 1 : 0); coverBlur.setValue(blurOn ? 1 : 0); }
+            vizFade.setValue(lyricsLayerOn ? 0 : 1);
             logCover(true);
             setViewSettled(viewKey);
             lyricsFade.setValue(lyricsLayerOn ? 1 : 0);
@@ -1860,15 +1888,18 @@ export default function PlayerScreen() {
         lyricsScrollRef.current?.scrollTo({ y: target, animated: !!animated });
     };
     const lyricsBgAtRef = useRef(0);         // when the app last went to the background
-    const lyricsWakeGlideRef = useRef(0);    // until then, a move of lines already on screen glides, however far
+    const lyricsWakeSnapRef = useRef(0);     // until then (just back in the app) everything is put in place at once
+    const lyricsActiveAtRef = useRef(0);     // when the app last became active
+    const instantNow = () => AppState.currentState !== 'active' || Date.now() < lyricsWakeSnapRef.current;
     const lyricsSwapSnapRef = useRef(false); // set by a portrait/landscape swap: the next placing must not glide
     // One rule for how a line is moved to. "jump" = opening, a seek, a new song, a wake.
     const lyricsGlide = (target, skipAnimation) => {
         if (lyricsSwapSnapRef.current) return false;
+        if (Date.now() < lyricsWakeSnapRef.current) return false;   // coming back: be on the line, do not travel to it
         if (!skipAnimation) return true;
         const move = Math.abs(target - lyricsOffsetRef.current);
         const onScreen = lyricsPlacedRef.current;
-        if (onScreen && (move <= LYR_LH * 3 || Date.now() < lyricsWakeGlideRef.current)) return true;
+        if (onScreen && move <= LYR_LH * 3) return true;
         if (onScreen && move > 1) {
             const now = Date.now();
             const lastSeek = AudioEngine.getLastSeekAt ? AudioEngine.getLastSeekAt() : 0;
@@ -1932,6 +1963,7 @@ export default function PlayerScreen() {
     const lastLitRef = useRef({ data: undefined, line: -1 });   // the lit line of the last committed render
     const fadeGhostOut = () => {
         if (!lyricsGhostRef.current) return;
+        if (instantNow()) { clearGhost(); return; }
         const anim = Animated.timing(lyricsGhostOp, { toValue: 0, duration: LYRICS_SWAP_OUT_MS, easing: Easing.inOut(Easing.quad), useNativeDriver: true });
         anim.start(({ finished }) => {
             if (!finished) return;
@@ -2156,7 +2188,7 @@ export default function PlayerScreen() {
             if (Date.now() - trackChangedAtRef.current < 4000 && lyricsData && lyricsData.length) {
                 lyricsJustJumpedRef.current = true;
                 // With the old lines still held as a picture the new ones fade in over them; without one the layer's own fade does it.
-                if (lyricsGhostRef.current) {
+                if (lyricsGhostRef.current && !instantNow()) {
                     lyricsShown.setValue(0);
                     const anim = Animated.timing(lyricsShown, { toValue: 1, duration: LYRICS_SWAP_IN_MS, easing: Easing.inOut(Easing.quad), useNativeDriver: true });
                     lyricsShownAnimRef.current = anim;
@@ -2174,6 +2206,7 @@ export default function PlayerScreen() {
         // The fade starts only once the list has really reached its offset (see whenLyricsAtOffset).
         const fadeMs = (Date.now() - trackChangedAtRef.current < 1500) ? LYRICS_SWAP_IN_MS : 220;
         whenLyricsAtOffset(() => {
+            if (instantNow()) { lyricsShown.setValue(1); return; }
             const anim = Animated.timing(lyricsShown, { toValue: 1, duration: fadeMs, easing: Easing.out(Easing.cubic), useNativeDriver: true });
             lyricsShownAnimRef.current = anim;
             anim.start(() => { if (lyricsShownAnimRef.current === anim) lyricsShownAnimRef.current = null; });
@@ -2187,19 +2220,28 @@ export default function PlayerScreen() {
     showingLyricsRef.current = showingLyrics;
     const lyricsPendingRef = useRef(lyricsPending);
     lyricsPendingRef.current = lyricsPending;
+    const viewRestRef = useRef(null);
+    viewRestRef.current = { lyrics: lyricsLayerOn ? 1 : 0, disc: showingDisc ? 1 : 0, viz: lyricsLayerOn ? 0 : 1 };
     useEffect(() => {
         const sub = AppState.addEventListener('change', (st) => {
             const wakeStartedAt = Date.now();
             if (st === 'background') { lyricsBgAtRef.current = Date.now(); return; }
-            if (st === 'inactive' && Date.now() - lyricsBgAtRef.current < 600000) lyricsWakeGlideRef.current = Date.now() + 1500;
-            if (st !== 'active') return;
-            lyricsWakeGlideRef.current = Date.now() + 1500;
-            // One resting state for all three cover layers: the view animations did not run while the app was
-            // asleep, so on waking the cover is put straight on the look its current view and setting call for.
+            // 'inactive' after a background is the app on its way back: everything is put right then, not only at
+            // 'active'. Nothing is allowed to fade or travel: what was missed is simply there.
+            const wasAway = lyricsBgAtRef.current > lyricsActiveAtRef.current;
+            if (st !== 'active' && !(st === 'inactive' && wasAway)) return;
+            if (st === 'active') lyricsActiveAtRef.current = Date.now();
+            if (wasAway) lyricsWakeSnapRef.current = Date.now() + 1500;
+            // The view animations did not run while the app was asleep: every layer goes straight to the look its
+            // current view and setting call for.
+            viewAnimRef.current?.stop();
             const coverRest = coverRestRef.current;
             coverFade.setValue(coverRest.fade);
-            coverDim.setValue(coverRest.dim);
-            coverBlur.setValue(coverRest.blur);
+            if (coverRest.fade) { coverDim.setValue(coverRest.dim); coverBlur.setValue(coverRest.blur); }
+            const rest = viewRestRef.current;
+            lyricsFade.setValue(rest.lyrics);
+            discFade.setValue(rest.disc);
+            vizFade.setValue(rest.viz);
             const missed = forgetBackgroundMisses();
             if (missed.has(nowIdRef.current)) setLyricsRetryTick(t => t + 1);
             // The live line and the polls were not running while away: wait for the first fresh reading, and treat the
@@ -2209,19 +2251,8 @@ export default function PlayerScreen() {
             // A cross-fade that was started as the screen went off never ran: the old lines held as a picture would still be up.
             if (lyricsGhostRef.current && !lyricsPendingRef.current) clearGhost();
             if (showingLyricsRef.current && lyricsPlacedRef.current) {
-                lyricsFade.setValue(1);
+                lyricsShownAnimRef.current?.stop();
                 lyricsShown.setValue(1);
-                // A line change that glided just as the screen went off or came on never ran (no frames were drawn), and the
-                // list then cut straight to the new spot. If the last glide was that recent, put the list back where it
-                // started and play it again, so waking onto a line change shows it moving instead of snapping.
-                const last = lyricsLastScrollRef.current;
-                // Only a glide that could not be seen is played again. One made while the screen was on (the unlock or
-                // app-switch transition) used to be replayed too: the lines jumped back and then moved up a second time.
-                const unseen = !!last && (last.state === 'background' || (lyricsBgAtRef.current >= last.at && lyricsBgAtRef.current - last.at < 600));
-                if (unseen && last.animated && Date.now() - last.at < 1500 && Math.abs(last.to - last.from) <= LYR_LH * 3 && Math.abs(last.to - last.from) > 1) {
-                    lyricsScrollRef.current?.scrollTo({ y: last.from, animated: false });
-                    requestAnimationFrame(() => lyricsScrollRef.current?.scrollTo({ y: last.to, animated: true }));
-                }
             }
             logWake('lyrics wake', wakeStartedAt);
         });
@@ -2815,10 +2846,15 @@ export default function PlayerScreen() {
                                         : null
                                     }
                                     {coverArtShown && (coverUnderEffect === 'blur' || coverUnderEffect === 'both')
-                                        ? <Animated.Image pointerEvents="none" source={{ uri: coverArtShown }} blurRadius={24} resizeMode="cover" style={[StyleSheet.absoluteFill, { opacity: coverBlur }]} />
+                                        ? <Animated.View pointerEvents="none" style={[StyleSheet.absoluteFill, { opacity: coverBlur }]}>
+                                            <StableArt uri={coverArtShown} blurRadius={24} instant={coverArtInstant} style={StyleSheet.absoluteFill} />
+                                        </Animated.View>
                                         : null}
-                                    {playerVizCover && !vizHold ? <SongVisualizer color={theme.accent} mode="cover" size={COVER} radius={squircle(COVER, coverShape)} /> : null}
+                                    {/* Dim and blur touch the picture only; the bars sit above them. */}
                                     <Animated.View pointerEvents="none" style={[StyleSheet.absoluteFill, { backgroundColor: 'rgba(0,0,0,0.5)', opacity: coverDim }]} />
+                                    <Animated.View pointerEvents="none" style={[StyleSheet.absoluteFill, { opacity: vizFade }]}>
+                                        {playerVizCover && !(vizHold && lyricsLayerOn) ? <SongVisualizer color={theme.accent} mode="cover" backing={false} size={COVER} radius={squircle(COVER, coverShape)} /> : null}
+                                    </Animated.View>
                                 </Animated.View>
                             </Animated.View>
                         )}

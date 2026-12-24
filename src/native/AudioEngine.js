@@ -195,7 +195,7 @@ const AudioEngine = {
     // reading as "cuts up and down"/delays in the ramp).
     rampVolume: (from, to, seconds) => NativeAudioEngine.rampVolume(from, to, seconds),
     cancelVolumeRamp: () => NativeAudioEngine.cancelVolumeRamp(),
-    getProgress: () => NativeAudioEngine.getProgress(),
+    getProgress: () => NativeAudioEngine.getProgress().then(withRightLength),
     getState: () => NativeAudioEngine.getState(),
     // True only during the first half of a crossfade (see AudioEngine.swift's isCrossfadeFirstHalf).
     getCrossfadeFirstHalf: () => NativeAudioEngine.getCrossfadeFirstHalf(),
@@ -307,6 +307,18 @@ const smoothReading = (p, nowMs = Date.now()) => {
     return { ...p, position: Math.max(0, position), duration, buffered: duration, held: true, stale: true };
 };
 
+// The song-change message carries the incoming song's real length. For a moment around a crossfade a position
+// reading can already name the new song but still carry the OLD song's length, which made the bar run at the wrong
+// speed and jump when corrected. For those first seconds the announced length wins.
+const announcedLength = new Map();   // slot/id key -> { duration, at }
+const ANNOUNCED_MS = 8000;
+const withRightLength = (p) => {
+    if (!p || !(p.duration > 0)) return p;
+    const a = announcedLength.get(p.qid ? `q:${p.qid}` : `i:${p.id}`);
+    if (!a || Date.now() - a.at > ANNOUNCED_MS || Math.abs(p.duration - a.duration) <= 1) return p;
+    return { ...p, duration: a.duration, buffered: a.duration };
+};
+
 try {
     emitter.addListener(Event.PlaybackState, ({ state }) => { lastPlaybackState = state; });
     // Native says exactly where the new song starts (position, duration, id, slot) in the same message that announces it,
@@ -317,6 +329,8 @@ try {
         const now = Date.now();
         const qid = e.qid || undefined;
         const r = { position: Math.max(0, e.position), duration: e.duration, buffered: e.duration, id: e.id, qid, at: now };
+        if (announcedLength.size > 16) announcedLength.clear();
+        announcedLength.set(songKey(e.id, qid), { duration: e.duration, at: now });
         lastProgress = r;
         lastGoodReading = r;
         lastGoodByKey.set(songKey(e.id, qid), { position: r.position, duration: r.duration, at: now, id: e.id, qid });
@@ -324,7 +338,7 @@ try {
     });
     emitter.addListener(Event.PlaybackProgressUpdated, (p) => {
         if (!p) return;
-        const s = smoothReading(p);
+        const s = smoothReading(withRightLength(p));
         if (s && s.duration > 0) lastProgress = { ...s, at: Date.now() };
     });
     NativeAudioEngine.getState().then(state => { if (lastPlaybackState === State.None) lastPlaybackState = state; }).catch(() => { });
@@ -516,7 +530,7 @@ export function useProgress(updateInterval = 1000) {
                 const now = Date.now();
                 // A real poll is as good as a pushed event: remember it so a
                 // screen that mounts later starts from it, not from 0:00. Never cache an unconfirmed 0:00.
-                const s = smoothReading(p, now);
+                const s = smoothReading(withRightLength(p), now);
                 // The reading was sampled somewhere between asking and the answer arriving; a value that
                 // smoothReading extrapolated is already brought to `now`. The bars use this time to age-correct
                 // the position instead of comparing against a reading that can be half a second old.

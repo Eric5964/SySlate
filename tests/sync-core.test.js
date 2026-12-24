@@ -274,3 +274,27 @@ test('totals can undercut a local count when an own baseline is missing, and nee
     totals = merge.computePlayTotals(state);
     assert.equal(totals[HASH_X].total, 50);         // merged total now matches local
 });
+
+test('play counts: a phone already at the total gets nothing added', () => {
+    const { localIncrease } = require('../src/sync/merge');
+    assert.equal(localIncrease(6, 4, 6), 0);    // the runaway case from the debug log
+    assert.equal(localIncrease(8, 6, 8), 0);
+    assert.equal(localIncrease(7, 6, 6), 1);    // one real play from the other phone
+    assert.equal(localIncrease(9, 4, 7), 2);    // never past the total
+    assert.equal(localIncrease(5, 6, 5), 0);    // never lowers
+});
+
+test('play counts: pending remote plays do not reduce the first own baseline', () => {
+    let state = merge.emptyState();
+    // A has 2 logged plays, B has 2 plays that arrived while the track was still unhashed here.
+    state = merge.ingest(state, [play('A', 1), play('A', 2), play('B', 1), play('B', 2)]).state;
+    const own = merge.ownPlayCounts(state, 'A');
+    assert.deepEqual(own, { [HASH_X]: 2 });
+    // Local count 6 = 4 old local plays + A's 2 logged plays. Baseline 4 + all 4 logged = 8.
+    const need = merge.neededOwnBaseline(6, own[HASH_X], undefined);
+    assert.equal(need, 4);
+    state = merge.ingest(state, [makeEvent('A', 3, K.BASELINE, { trackHash: HASH_X, count: need }, 3)]).state;
+    const totals = merge.computePlayTotals(state);
+    assert.equal(totals[HASH_X].total, 8);
+});
+

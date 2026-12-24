@@ -57,7 +57,7 @@ function Bar({ v, h, color }) {
     );
 }
 
-export default function SongVisualizer({ color, mode, radius = 0, size = 0 }) {
+export default function SongVisualizer({ color, backing = true, mode, radius = 0, size = 0 }) {
     const bars = mode === 'cover' ? BARS_COVER : BARS_PILL;
     const vals = useRef(null);
     if (!vals.current || vals.current.length !== bars) vals.current = Array.from({ length: bars }, () => new Animated.Value(MIN));
@@ -147,7 +147,7 @@ export default function SongVisualizer({ color, mode, radius = 0, size = 0 }) {
     // curve of the corners instead of stopping short of them.
     return (
         <View pointerEvents="none" onLayout={(e) => setH(e.nativeEvent.layout.height)} style={[styles.box, { borderRadius: radius }]}>
-            {mode === 'cover' ? <View style={[StyleSheet.absoluteFill, { backgroundColor: 'rgba(0,0,0,' + COVER_DIM + ')' }]} /> : null}
+            {mode === 'cover' && backing ? <View style={[StyleSheet.absoluteFill, { backgroundColor: 'rgba(0,0,0,' + COVER_DIM + ')' }]} /> : null}
             {h > 0 ? vals.current.map((v, i) => <Bar key={i} v={v} h={h} color={color} />) : null}
         </View>
     );

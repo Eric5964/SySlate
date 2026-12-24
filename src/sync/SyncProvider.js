@@ -209,20 +209,30 @@ export function SyncProvider({ children }) {
         }
         const ownId = ourDeviceIdRef.current;
         const preTotals = merge.computePlayTotals(mergeStateRef.current);
-        for (const hash of affected) {
-            if (metaRef.current.lastAppliedTotal[hash] !== undefined) continue;
-            const song = hashToSongRef.current[hash];
-            if (!song) continue;
-            const localCount = await getLocalPlayCount(song);
-            const existingBaseline = mergeStateRef.current.baselines?.[ownId]?.[hash];
-            const need = merge.neededOwnBaseline(localCount, preTotals[hash]?.plays || 0, existingBaseline);
-            if (need > 0) {
+        // Every affected track, not only new ones: plays counted here but never
+        // logged must be in our baseline before the other phone's are added.
+        const known = [...affected].filter((h) => hashToSongRef.current[h]);
+        const localCounts = await getPlayCounts(known.map((h) => hashToSongRef.current[h])).catch(() => null);
+        if (localCounts) {
+            const cover = {};
+            const ownPlays = merge.ownPlayCounts(mergeStateRef.current, ownId);
+            for (const hash of known) {
+                const localCount = Math.max(0, Math.floor(Number(localCounts[hashToSongRef.current[hash].id] || 0)));
+                const first = metaRef.current.lastAppliedTotal[hash] === undefined;
+                // Before anything has been applied for a track, the local count holds only
+                // this device's own plays: remote plays already in the log are still pending
+                // and must not be subtracted from our baseline.
+                const logged = first ? (ownPlays[hash] || 0) : (preTotals[hash]?.plays || 0);
+                const need = merge.neededOwnBaseline(localCount, logged, mergeStateRef.current.baselines?.[ownId]?.[hash]);
+                if (need > 0) cover[hash] = need;
+                if (first) metaRef.current.lastAppliedTotal[hash] = localCount;
+            }
+            if (Object.keys(cover).length) {
                 try {
-                    await appendLocalEventLocked('baseline', { trackHash: hash, count: need });
-                    slog(`baseline recorded (first contact) song="${String(song.title || song.id).slice(0, 40)}" count=${need} local=${localCount}`);
+                    await appendLocalEventLocked('baselineSnapshot', { counts: cover, capturedAtUnixMs: nowMs() });
+                    slog(`baseline snapshot before merge songs=${Object.keys(cover).length}`);
                 } catch (e) { serr('ingest.baseline', e); }
             }
-            metaRef.current.lastAppliedTotal[hash] = localCount;
         }
 
         const res = merge.ingest(mergeStateRef.current, events);
@@ -278,8 +288,8 @@ export function SyncProvider({ children }) {
             if (metaRef.current.lastAppliedTotal[hash] === undefined) {
                 const count = await getLocalPlayCount(main);
                 const existing = mergeStateRef.current.baselines?.[ourDeviceIdRef.current]?.[hash];
-                const pre = merge.computePlayTotals(mergeStateRef.current);
-                const need = merge.neededOwnBaseline(count, pre[hash]?.plays || 0, existing);
+                const ownPlays = merge.ownPlayCounts(mergeStateRef.current, ourDeviceIdRef.current);
+                const need = merge.neededOwnBaseline(count, ownPlays[hash] || 0, existing);
                 if (need > 0) {
                     try { await appendLocalEventLocked('baseline', { trackHash: hash, count: need }); } catch (e) { serr('beforeLocalPlay.baseline', e); }
                 }
@@ -367,14 +377,18 @@ export function SyncProvider({ children }) {
                     const hashedSongs = [...hashedThisPass].map((h) => hashToSongRef.current[h]).filter(Boolean);
                     const fresh = await getPlayCounts(hashedSongs).catch(() => ({}));
                     const before = merge.computePlayTotals(mergeStateRef.current);
+                    const ownPlays = merge.ownPlayCounts(mergeStateRef.current, ownId);
                     const snapshotCounts = {};
                     for (const hash of hashedThisPass) {
                         const song = hashToSongRef.current[hash];
                         if (!song) continue;
                         const local = Math.max(0, Math.floor(Number(fresh?.[song.id] || 0)));
-                        const need = merge.neededOwnBaseline(local, before[hash]?.plays || 0, mergeStateRef.current.baselines?.[ownId]?.[hash]);
+                        const first = metaRef.current.lastAppliedTotal[hash] === undefined;
+                        // First contact: pending remote plays are not part of the local count yet.
+                        const logged = first ? (ownPlays[hash] || 0) : (before[hash]?.plays || 0);
+                        const need = merge.neededOwnBaseline(local, logged, mergeStateRef.current.baselines?.[ownId]?.[hash]);
                         if (need > 0) snapshotCounts[hash] = need;
-                        if (metaRef.current.lastAppliedTotal[hash] === undefined) metaRef.current.lastAppliedTotal[hash] = local;
+                        if (first) metaRef.current.lastAppliedTotal[hash] = local;
                     }
                     const n = Object.keys(snapshotCounts).length;
                     if (n) {

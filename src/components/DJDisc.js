@@ -1,5 +1,5 @@
 import React, { useRef, useEffect, useLayoutEffect, useCallback, useMemo, useState } from 'react';
-import { View, Image, Animated, Easing, StyleSheet, AppState } from 'react-native';
+import { View, Image, Animated, Easing, StyleSheet, AppState, PixelRatio } from 'react-native';
 import { Gesture, GestureDetector, State } from 'react-native-gesture-handler';
 import AudioEngine from '../native/AudioEngine';
 import { subscribeTransportRamp, subscribeSkipPress } from '../utils/transportRamp';
@@ -61,37 +61,64 @@ const wrap = (d) => (d > 180 ? d - 360 : d < -180 ? d + 360 : d);
 // The static picture of the disc. Memoized so the several-times-a-second
 // position updates in the Player do not rebuild it.
 const rings = [0.97, 0.91, 0.85, 0.79, 0.73, 0.67, 0.61];
-const DiscFace = React.memo(function DiscFace({ R, artwork, discType, placeholderColor }) {
-    const labelD = R * 0.4;
+// Work in whole device pixels: the disc is an even number of pixels and every
+// circle gets an even diameter too, so (disc - diameter) / 2 is an exact
+// integer on both axes and every centre lands on the disc's centre. The old
+// fractional sizes rounded each circle's edges separately, which made the
+// hole and rings drift around the centre as the disc turned.
+const evenPx = (discPx, fraction) => {
+    const d = Math.round((discPx * fraction) / 2) * 2;
+    if (d < 2) return 2;
+    return d > discPx ? discPx : d;
+};
+// Style for a circle of `dPx` device pixels centred in `discPx`, converted
+// back to points for React Native's layout (which scales by the pixel ratio).
+const centredCircle = (discPx, dPx, ratio) => {
+    const left = (discPx - dPx) / 2;
+    return {
+        position: 'absolute',
+        left: left / ratio,
+        top: left / ratio,
+        width: dPx / ratio,
+        height: dPx / ratio,
+        borderRadius: (dPx / 2) / ratio,
+    };
+};
+const DiscFace = React.memo(function DiscFace({ discPx, ratio, artwork, discType, placeholderColor }) {
+    const discPt = discPx / ratio;
+    const labelPx = evenPx(discPx, 0.4);
+    const labelPt = labelPx / ratio;
     return (
         <>
                     {discType === 'cd' ? (
-                        <View style={{ width: R, height: R, borderRadius: R / 2, overflow: 'hidden', backgroundColor: artwork ? '#c9ccd3' : placeholderColor, alignItems: 'center', justifyContent: 'center' }}>
+                        <View style={{ width: discPt, height: discPt, borderRadius: discPt / 2, overflow: 'hidden', backgroundColor: artwork ? '#c9ccd3' : placeholderColor }}>
                             {/* A CD: the picture is printed over the whole disc, with
                                 a clear plastic ring and the hole around the middle. */}
                             {artwork
-                                ? <Image source={{ uri: artwork }} style={{ position: 'absolute', width: R, height: R }} resizeMode="cover" />
+                                ? <Image source={{ uri: artwork }} style={{ position: 'absolute', left: 0, top: 0, width: discPt, height: discPt }} resizeMode="cover" />
                                 : null}
-                            <View style={{ position: 'absolute', width: R * 0.97, height: R * 0.97, borderRadius: R / 2, borderWidth: 1, borderColor: 'rgba(255,255,255,0.35)' }} />
-                            <View style={{ position: 'absolute', width: R * 0.36, height: R * 0.36, borderRadius: R * 0.18, borderWidth: 1, borderColor: 'rgba(255,255,255,0.45)' }} />
-                            <View style={{ position: 'absolute', width: R * 0.3, height: R * 0.3, borderRadius: R * 0.15, backgroundColor: 'rgba(232,235,242,0.82)', borderWidth: 1, borderColor: 'rgba(255,255,255,0.6)' }} />
-                            <View style={{ position: 'absolute', width: R * 0.09, height: R * 0.09, borderRadius: R * 0.045, backgroundColor: '#0b0b0b', borderWidth: 1, borderColor: 'rgba(255,255,255,0.5)' }} />
+                            <View style={[centredCircle(discPx, evenPx(discPx, 0.97), ratio), { borderWidth: 1, borderColor: 'rgba(255,255,255,0.35)' }]} />
+                            <View style={[centredCircle(discPx, evenPx(discPx, 0.36), ratio), { borderWidth: 1, borderColor: 'rgba(255,255,255,0.45)' }]} />
+                            <View style={[centredCircle(discPx, evenPx(discPx, 0.3), ratio), { backgroundColor: 'rgba(232,235,242,0.82)', borderWidth: 1, borderColor: 'rgba(255,255,255,0.6)' }]} />
+                            <View style={[centredCircle(discPx, evenPx(discPx, 0.09), ratio), { backgroundColor: '#0b0b0b', borderWidth: 1, borderColor: 'rgba(255,255,255,0.5)' }]} />
                         </View>
                     ) : (
-                    <View style={[s.vinyl, { width: R, height: R, borderRadius: R / 2, borderColor: '#2a2a2a' }]}>
+                    <View style={[s.vinyl, { width: discPt, height: discPt, borderRadius: discPt / 2 }]}>
                         {rings.map((f, i) => (
-                            <View key={f} style={{
-                                position: 'absolute', width: R * f, height: R * f, borderRadius: (R * f) / 2,
-                                left: (R - R * f) / 2 - 2, top: (R - R * f) / 2 - 2,
+                            <View key={f} style={[centredCircle(discPx, evenPx(discPx, f), ratio), {
                                 borderWidth: 1, borderColor: `rgba(255,255,255,${i % 2 ? 0.05 : 0.09})`,
-                            }} />
+                            }]} />
                         ))}
-                        <View style={[s.label, { width: labelD, height: labelD, borderRadius: labelD / 2, left: (R - labelD) / 2 - 2, top: (R - labelD) / 2 - 2 }, !artwork && { backgroundColor: placeholderColor }]}>
+                        <View style={[s.label, centredCircle(discPx, labelPx, ratio), !artwork && { backgroundColor: placeholderColor }]}>
                             {artwork
-                                ? <Image source={{ uri: artwork }} style={{ width: labelD, height: labelD }} resizeMode="cover" />
+                                ? <Image source={{ uri: artwork }} style={{ position: 'absolute', left: 0, top: 0, width: labelPt, height: labelPt }} resizeMode="cover" />
                                 : null}
                         </View>
-                        <View style={{ position: 'absolute', width: R * 0.04, height: R * 0.04, borderRadius: R * 0.02, backgroundColor: '#000', left: R / 2 - R * 0.02 - 2, top: R / 2 - R * 0.02 - 2, borderWidth: 1, borderColor: 'rgba(255,255,255,0.25)' }} />
+                        <View style={[centredCircle(discPx, evenPx(discPx, 0.04), ratio), { backgroundColor: '#000', borderWidth: 1, borderColor: 'rgba(255,255,255,0.25)' }]} />
+                        {/* Outer rim: a separate circle instead of a border on the
+                            container, so children are positioned from the disc's
+                            true edge rather than inside a border. */}
+                        <View pointerEvents="none" style={[centredCircle(discPx, discPx, ratio), { borderWidth: 2, borderColor: '#2a2a2a' }]} />
                     </View>
                     )}
         </>
@@ -103,6 +130,12 @@ export default function DJDisc({ size, artwork, accent, shadow = false, outline 
     // maths below: treat them as "unknown", which keeps the disc locked.
     position = Number.isFinite(position) ? position : 0;
     duration = Number.isFinite(duration) && duration > 0 ? duration : 0;
+    // The drawn disc is snapped to an even number of device pixels. Its
+    // wrappers, rotation layers, shadow, outline and hit area all use this
+    // same square so the rotation pivot is the true centre.
+    const ratio = PixelRatio.get();
+    const discPx = Math.max(2, Math.round(((Number.isFinite(size) && size > 0 ? size : 0) * ratio) / 2) * 2);
+    const discPt = discPx / ratio;
     // One idle turn, in ms (read at call time so a speed change applies to
     // the next animation without rebuilding the callbacks).
     const turnMsRef = useRef(360000 / 200);
@@ -369,7 +402,7 @@ export default function DJDisc({ size, artwork, accent, shadow = false, outline 
     const insideDisc = (px, py) => {
         const c = center.current;
         if (!c.valid) return true;
-        return Math.hypot(px - c.x, py - c.y) <= size / 2;
+        return Math.hypot(px - c.x, py - c.y) <= discPt / 2;
     };
     useEffect(() => {
         if (!visible) return;
@@ -774,9 +807,9 @@ export default function DJDisc({ size, artwork, accent, shadow = false, outline 
     const STRIPS = 24;
     const strips = useMemo(() => {
         const out = [];
-        const c = size / 2;
+        const c = discPt / 2;
         for (let k = 0; k < STRIPS; k++) {
-            const y0 = (k * size) / STRIPS, y1 = ((k + 1) * size) / STRIPS;
+            const y0 = (k * discPt) / STRIPS, y1 = ((k + 1) * discPt) / STRIPS;
             const dy = Math.max(Math.abs(y0 - c), Math.abs(y1 - c));   // the edge of the strip farthest from the middle
             if (dy >= c) continue;
             const hw = Math.sqrt(c * c - dy * dy);
@@ -784,37 +817,37 @@ export default function DJDisc({ size, artwork, accent, shadow = false, outline 
         }
         return out;
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [gestureOn, size]);
+    }, [gestureOn, discPt]);
 
-
-    const R = size;
+    const outlinePx = Math.round(outlineInset * ratio);
+    const outlineD = discPx + outlinePx * 2;
     // Built once: re-creating these on every render (the position changes
     // several times a second) rebuilt the native animation graph each time.
     const spinDeg = useMemo(() => Animated.add(spin, lag).interpolate({ inputRange: [0, MT], outputRange: ['0deg', '360deg'] }), [spin, lag]);
     const userDeg = useMemo(() => userRot.interpolate({ inputRange: [0, 360], outputRange: ['0deg', '360deg'] }), [userRot]);
 
     return (
-        <View collapsable={false} style={{ width: R, height: R }}>
-        <View ref={viewRef} collapsable={false} onLayout={refreshCenter} style={{ width: R, height: R }}>
-            <Animated.View style={{ width: R, height: R, opacity: dim.interpolate({ inputRange: [0, 1], outputRange: [1, 0.55] }) }}>
+        <View collapsable={false} style={{ width: discPt, height: discPt }}>
+        <View ref={viewRef} collapsable={false} onLayout={refreshCenter} style={{ width: discPt, height: discPt }}>
+            <Animated.View style={{ width: discPt, height: discPt, opacity: dim.interpolate({ inputRange: [0, 1], outputRange: [1, 0.55] }) }}>
             {/* Card-style outline (same look as the playlist cards): a ring
                 of card color behind the disc, so it does not turn with it.
                 Takes the shadow when there is one, otherwise the disc does. */}
             {outline && (
-                <View pointerEvents="none" style={[{ position: 'absolute', top: -outlineInset, left: -outlineInset, right: -outlineInset, bottom: -outlineInset, borderRadius: (R + outlineInset * 2) / 2, backgroundColor: outlineColor }, shadow && COVER_SHADOW]} />
+                <View pointerEvents="none" style={[{ position: 'absolute', top: -outlinePx / ratio, left: -outlinePx / ratio, width: outlineD / ratio, height: outlineD / ratio, borderRadius: (outlineD / 2) / ratio, backgroundColor: outlineColor }, shadow && COVER_SHADOW]} />
             )}
             {/* Shadow of the disc itself: a plain round shape under it (the
                 turning layers clip their children, which would cut it off). */}
             {shadow && !outline && (
-                <View pointerEvents="none" style={[{ position: 'absolute', width: R, height: R, borderRadius: R / 2, backgroundColor: '#0a0a0a' }, COVER_SHADOW]} />
+                <View pointerEvents="none" style={[{ position: 'absolute', left: 0, top: 0, width: discPt, height: discPt, borderRadius: discPt / 2, backgroundColor: '#0a0a0a' }, COVER_SHADOW]} />
             )}
-            <Animated.View style={[StyleSheet.absoluteFill, { transform: [{ rotate: spinDeg }] }]}>
-                <Animated.View shouldRasterizeIOS renderToHardwareTextureAndroid style={[StyleSheet.absoluteFill, { transform: [{ rotate: userDeg }] }]}>
-                    <DiscFace R={R} artwork={artwork} discType={discType} placeholderColor={placeholderColor} />
+            <Animated.View style={{ position: 'absolute', left: 0, top: 0, width: discPt, height: discPt, transform: [{ rotate: spinDeg }] }}>
+                <Animated.View shouldRasterizeIOS renderToHardwareTextureAndroid style={{ position: 'absolute', left: 0, top: 0, width: discPt, height: discPt, transform: [{ rotate: userDeg }] }}>
+                    <DiscFace discPx={discPx} ratio={ratio} artwork={artwork} discType={discType} placeholderColor={placeholderColor} />
                 </Animated.View>
             </Animated.View>
             {/* Dim ring: a sibling, not part of the turning (rasterized) layers. */}
-            <Animated.View pointerEvents="none" style={{ position: 'absolute', width: R, height: R, borderRadius: R / 2, borderWidth: 2, borderColor: '#2a2a2a', opacity: dim }} />
+            <Animated.View pointerEvents="none" style={{ position: 'absolute', left: 0, top: 0, width: discPt, height: discPt, borderRadius: discPt / 2, borderWidth: 2, borderColor: '#2a2a2a', opacity: dim }} />
             </Animated.View>
         </View>
         {strips.map(st => (
@@ -827,6 +860,6 @@ export default function DJDisc({ size, artwork, accent, shadow = false, outline 
 }
 
 const s = StyleSheet.create({
-    vinyl: { backgroundColor: '#0a0a0a', borderWidth: 2, overflow: 'hidden' },
+    vinyl: { backgroundColor: '#0a0a0a', overflow: 'hidden' },
     label: { position: 'absolute', overflow: 'hidden', backgroundColor: '#161616', justifyContent: 'center', alignItems: 'center' },
 });

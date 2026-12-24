@@ -2,6 +2,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { getPlayCounts, applySyncedPlayCountDelta } from '../utils/storage';
 import { hashSong } from './hash';
 import { slog } from './syncLog';
+import * as merge from './merge';
 
 // Reads a song's local (already materialized) play count through the app's
 // existing play-count keys.
@@ -81,11 +82,14 @@ export async function applyTotalsToLocal({ totals, hashToSong, lastAppliedTotal,
         }
         const delta = total - prev;
         if (delta > 0) {
-            await ensurePlayCountBackup(hashToSong);
             const before = await getLocalPlayCount(song);
-            await applySyncedPlayCountDelta(song, delta);
-            slog(`playcount applied song="${String(song.title || song.id).slice(0, 40)}" local=${before} delta=+${delta} total=${total}`);
-            applied++;
+            const add = merge.localIncrease(total, prev, before);
+            if (add > 0) {
+                await ensurePlayCountBackup(hashToSong);
+                await applySyncedPlayCountDelta(song, add);
+                slog(`playcount applied song="${String(song.title || song.id).slice(0, 40)}" local=${before} delta=+${add} total=${total}`);
+                applied++;
+            }
             lastAppliedTotal[hash] = total;
         } else if (delta < 0) {
             skippedNegative++;

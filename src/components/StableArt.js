@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Animated, Easing, StyleSheet, View } from 'react-native';
+import { Animated, AppState, Easing, StyleSheet, View } from 'react-native';
 import { prefetchCover } from '../utils/coverPrefetch';
 
 // Draws a cover without ever showing an empty frame while the next one loads.
@@ -13,17 +13,19 @@ let layerSeq = 0;
 const FADE_MS = 260;
 
 // One cover image. The first layer of a view appears at once; one that lands on top of another fades in.
-function ArtLayer({ layer, below, resizeMode, onLoaded, onFailed }) {
+function ArtLayer({ layer, below, resizeMode, blurRadius, onLoaded, onFailed }) {
     // An "instant" layer (the view it is in is not showing, or is only just coming up) replaces what is under it without a fade.
-    const fades = below && !layer.instant;
+    // Nothing fades while the app is not on screen: a fade started then only runs once the app is back, late.
+    const fades = below && !layer.instant && AppState.currentState === 'active';
     const op = useRef(new Animated.Value(fades ? 0 : 1)).current;
     return (
         <Animated.Image
             source={{ uri: layer.uri }}
             style={[StyleSheet.absoluteFill, { opacity: op }]}
             resizeMode={resizeMode}
+            blurRadius={blurRadius}
             onLoad={() => {
-                if (!fades) { onLoaded(layer, false); onLoaded(layer); return; }
+                if (!fades || AppState.currentState !== 'active') { op.setValue(1); onLoaded(layer, false); onLoaded(layer); return; }
                 // Counts as the shown cover straight away (a skip during the fade stacks on top of it), and the layers
                 // under it are dropped once it is fully in.
                 onLoaded(layer, false);
@@ -35,7 +37,7 @@ function ArtLayer({ layer, below, resizeMode, onLoaded, onFailed }) {
     );
 }
 
-export default function StableArt({ uri, style, resizeMode = 'cover', instant = false }) {
+export default function StableArt({ uri, style, resizeMode = 'cover', instant = false, blurRadius = 0 }) {
     const instantRef = useRef(instant);
     instantRef.current = instant;
     const [layers, setLayers] = useState(() => (uri ? [{ id: ++layerSeq, uri }] : []));
@@ -89,6 +91,7 @@ export default function StableArt({ uri, style, resizeMode = 'cover', instant = 
                     layer={layer}
                     below={i > 0}
                     resizeMode={resizeMode}
+                    blurRadius={blurRadius}
                     onLoaded={loaded}
                     onFailed={(l) => {
                         console.log('[COVER] load failed ' + l.uri);

@@ -141,6 +141,18 @@ function computePlayTotals(state) {
     return totals;
 }
 
+/** TRACK_PLAYED events logged by one device, by trackHash. */
+function ownPlayCounts(state, deviceId) {
+    const out = {};
+    if (!deviceId) return out;
+    for (const e of state?.events || []) {
+        if (e.kind !== K.TRACK_PLAYED || e.deviceId !== deviceId) continue;
+        const hash = e.payload && e.payload.trackHash;
+        if (typeof hash === 'string' && hash) out[hash] = (out[hash] || 0) + 1;
+    }
+    return out;
+}
+
 /**
  * What this device's baseline for a track has to be so the merged total can
  * never come out lower than the local count. Local count = baseline + every
@@ -149,6 +161,18 @@ function computePlayTotals(state) {
 function neededOwnBaseline(localCount, playsLogged, ownBaseline) {
     const need = Math.max(0, Math.floor(Number(localCount) || 0) - Math.floor(Number(playsLogged) || 0));
     return need > (Number(ownBaseline) || 0) ? need : 0;
+}
+
+/**
+ * How much to ADD to this phone's count after a merge. Only the part of the
+ * total that is new since the last apply, and never past the total itself: a
+ * phone that already shows the total (or more) gets nothing. Without the second
+ * limit, plays that were counted here but never logged were added again on
+ * every launch.
+ */
+function localIncrease(total, lastApplied, localCount) {
+    const t = Math.floor(Number(total) || 0);
+    return Math.max(0, Math.min(t - Math.floor(Number(lastApplied) || 0), t - Math.floor(Number(localCount) || 0)));
 }
 
 function compareVersion(a, b) {
@@ -341,6 +365,7 @@ module.exports = {
     cloneState,
     ingest,
     computePlayTotals,
+    ownPlayCounts,
     computeLyrics,
     computeMetadata,
     computePlaylists,
@@ -348,5 +373,6 @@ module.exports = {
     bookmarkMap,
     nextLocalSeq,
     compareVersion,
+    localIncrease,
     neededOwnBaseline,
 };

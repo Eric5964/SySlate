@@ -29,6 +29,7 @@ import { BUILT_IN_PRESETS, BAND_COUNT, mergePresetsForDisplay, clampEQBand } fro
 import { applyEQPreset } from '../context/PlaybackContext';
 import EQAdvancedRows, { AdvancedEQSheet } from '../components/CustomEQ';
 import { PRE_MIN, PRE_MAX, clampPre } from '../utils/customEQ';
+import { APP_ICONS } from '../utils/appIcons';
 
 // 'none' turns off multi-artist splitting entirely (see getArtistSeparator
 // in storage.js for the default-';' reasoning).
@@ -1778,11 +1779,11 @@ export default function SettingsScreen() {
 
                 <Section title="App Icon">
                     <View style={{ flexDirection: 'row', flexWrap: 'wrap', padding: 12 }}>
-                        {APP_ICONS.map(([name, label, color]) => (
+                        {APP_ICONS.map(({ name, label, swatch }) => (
                             <TouchableOpacity key={label} onPress={() => pickAppIcon(name)} accessibilityLabel={`${label} icon`}
                                 style={[s.swatch, {
                                     width: 44, height: 44, margin: 5, borderRadius: corner('swatch', squircle(44)),
-                                    backgroundColor: color, borderWidth: 1, borderColor: base.border,
+                                    backgroundColor: swatch, borderWidth: 1, borderColor: base.border,
                                 }, appIcon === name && s.swatchActive]}>
                                 <Text style={{ color: '#fff', fontSize: 18 }}>{appIcon === name ? '✓' : '★'}</Text>
                             </TouchableOpacity>
@@ -2311,20 +2312,6 @@ function GroupHeader({ title, onReset, hidden, onToggleHidden }) {
 }
 
 // Words each Section answers to in the search box (besides its title).
-// The alternate icons in Images.xcassets: [asset name, label, swatch color]. '' is the original.
-const APP_ICONS = [
-    ['', 'Original', '#382f42'],
-    ['AppIcon-pink', 'Pink', '#47213a'],
-    ['AppIcon-purple', 'Purple', '#241d47'],
-    ['AppIcon-blue', 'Blue', '#1f2d4a'],
-    ['AppIcon-teal', 'Teal', '#163a3f'],
-    ['AppIcon-green', 'Green', '#1f4530'],
-    ['AppIcon-yellow', 'Yellow', '#4a3d10'],
-    ['AppIcon-orange', 'Orange', '#522a10'],
-    ['AppIcon-red', 'Red', '#521212'],
-    ['AppIcon-rose', 'Crimson', '#522029'],
-    ['AppIcon-black', 'Black', '#222222'],
-];
 
 const SECTION_KW = {
     'EQ Presets': 'equalizer eq bass treble sound tone advanced custom parametric graphic q factor frequency band import export autoeq apo preset share pre-amp preamp gain',
