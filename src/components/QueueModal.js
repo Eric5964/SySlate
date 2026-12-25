@@ -304,7 +304,7 @@ const QueueRow = React.memo(function QueueRow({ row, isNew, added, removing, art
                     dimColor={base.border}
                     radius={rowRadius}
                 >
-                    <DimPressable disabledDim={dragging} style={[s.qRow, { backgroundColor: base.border, borderRadius: rowRadius }, pillPad(showSongCovers), songPillShadow && COVER_SHADOW]} onPress={() => actions.jump(realIndex)} onPressIn={(e) => actions.pressIn(stableKey, e && e.nativeEvent ? e.nativeEvent.identifier : null)} onPressOut={() => actions.pressOut()}>
+                    <DimPressable disabledDim={dragging} style={[s.qRow, { backgroundColor: base.border, borderRadius: rowRadius }, pillPad(showSongCovers), songPillShadow && COVER_SHADOW]} onPress={() => actions.jump(realIndex)} onPressIn={(e) => actions.pressIn(stableKey, e && e.nativeEvent ? e.nativeEvent : null)} onPressOut={() => actions.pressOut()}>
                         {showSongCovers && (
                             <View style={[s.thumb, { backgroundColor: base.surface, borderRadius: squircle(PILL_COVER, coverShape) }]}>
                                 {art
@@ -820,6 +820,9 @@ export default function QueueModal({ visible, onClose }) {
     // reliably). Read at drag start so the drag can never pick up a second
     // finger that happens to be first in the event's touch array.
     const pressTouchId = useRef(null);
+    // Where that finger was when it came down. The drag is measured from here: the first move that starts a drag can
+    // already be well away (a quick flick), and measuring from there left the row that far off the finger for good.
+    const pressPoint = useRef(null);
     // Throttle for the [QUEUE] autoscroll diagnostic line.
     const lastScrollLog = useRef(0);
     const scrollTimer = useRef(null);
@@ -977,14 +980,16 @@ export default function QueueModal({ visible, onClose }) {
         setDragTo(idx);
     }, [dragY]);
 
-    const pressIn = useCallback((key, touchId) => {
+    const pressIn = useCallback((key, touch) => {
         clearTimeout(holdTimer.current);
         suppressPress.current = false;
         // The finger that starts the hold owns the drag from here on (see the
         // pan responder's move handler): recorded here because this is the one
         // place a specific touch can be identified, and because it is the hand
         // that is actually on the row. Any other finger is ignored.
+        const touchId = touch ? touch.identifier : null;
         if (touchId !== undefined && touchId !== null) pressTouchId.current = touchId;
+        pressPoint.current = touch && typeof touch.pageY === 'number' ? { x: touch.pageX, y: touch.pageY } : null;
         // Same timing as moving playlists.
         holdTimer.current = setTimeout(() => arm(key), DRAG_HOLD_MS);
     }, [arm]);
@@ -1108,9 +1113,12 @@ export default function QueueModal({ visible, onClose }) {
             // Where THIS finger was at the start. g.y0 is the average of every finger on the glass, so a
             // second finger down at that moment used to shift the row away from the finger holding it.
             const mine0 = primaryTouch.current != null ? touches0.find(t => t.identifier === primaryTouch.current) : null;
-            drag.current.startY = mine0
-                ? screenYToLogical(mine0.pageX, mine0.pageY)
-                : screenYToLogical(g?.x0 ?? 0, (g && typeof g.y0 === 'number') ? g.y0 : e.nativeEvent.pageY);
+            drag.current.startY = pressPoint.current
+                ? screenYToLogical(pressPoint.current.x, pressPoint.current.y)
+                : mine0
+                    ? screenYToLogical(mine0.pageX, mine0.pageY)
+                    : screenYToLogical(g?.x0 ?? 0, (g && typeof g.y0 === 'number') ? g.y0 : e.nativeEvent.pageY);
+            drag.current.dy = drag.current.fingerY - drag.current.startY;
             console.log('[QUEUE] drag start: touch=' + primaryTouch.current + ' of ' + touches0.length
                 + ' listTop=' + Math.round(listTop.current) + ' viewH=' + Math.round(viewH.current)
                 + ' contentH=' + Math.round(contentH.current) + ' fingerY=' + Math.round(drag.current.fingerY));
@@ -1434,6 +1442,10 @@ export default function QueueModal({ visible, onClose }) {
                     onScroll={(e) => {
                         const y = e.nativeEvent.contentOffset.y;
                         scrollY.current = y;
+                        // The list's real height and content height, straight from the scroll view. Without them the
+                        // auto-scroll counted on past the real end, and a held row was drawn that far below the finger.
+                        if (e.nativeEvent.layoutMeasurement?.height > 0) listH.current = e.nativeEvent.layoutMeasurement.height;
+                        if (e.nativeEvent.contentSize?.height > 0) contentH.current = e.nativeEvent.contentSize.height;
                         sheetGuard.current.atTop = y <= 2;
                         const on = y > 8;
                         if (on !== anchorRef.current) { anchorRef.current = on; setAnchorOn(on); }

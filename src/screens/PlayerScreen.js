@@ -1299,6 +1299,16 @@ export default function PlayerScreen() {
     const lyricTickRef = useRef(null);   // the live line's own step, so a fresh reading can be used at once
     const lyricTrackRef = useRef({ id: null, qid: null });
     lyricTrackRef.current = { id: currentTrack?.id ?? null, qid: currentTrack?._qid ?? null };
+    // Takes the engine's latest progress message for this song, if it is recent. These messages keep coming while the
+    // app is in the background, so it is there the moment the app is back, with no wait for a new reading.
+    const seedLyricSample = () => {
+        const me = lyricTrackRef.current;
+        const lp = peekLastProgress();
+        if (!me.id || !lp || lp.id !== me.id || (me.qid && lp.qid && lp.qid !== me.qid) || !(Date.now() - lp.at < 2500)) return false;
+        nativeLyricSample.current = { pos: lp.position, at: lp.at, id: me.id };
+        lyricWakeWaitRef.current = 0;
+        return true;
+    };
     useEffect(() => {
         if (!showingLyrics || !isPlaying) return undefined;
         let cancelled = false;
@@ -1321,7 +1331,9 @@ export default function PlayerScreen() {
         const id = setInterval(() => { if (AppState.currentState !== 'background') poll(); }, 250);
         const wakeSub = AppState.addEventListener('change', (st) => {
             if (st === 'background') return;
-            lyricWakeWaitRef.current = Date.now() + 400;
+            // Right at once, like the bar. The line is placed after every listener has run, so it arrives as a jump.
+            if (seedLyricSample()) setTimeout(() => lyricTickRef.current?.(), 0);
+            else lyricWakeWaitRef.current = Date.now() + 400;
             poll();
         });
         return () => { cancelled = true; clearInterval(id); wakeSub.remove(); };
@@ -1350,7 +1362,15 @@ export default function PlayerScreen() {
         };
         lyricTickRef.current = tick;
         tick();
-        const id = setInterval(() => { if (AppState.currentState !== 'background') tick(); }, 60);
+        // In the background the line is moved along once a second (as the bar is), so the screen is already right
+        // when the app comes back into view.
+        let lastAway = 0;
+        const id = setInterval(() => {
+            if (AppState.currentState !== 'background') { tick(); return; }
+            if (Date.now() - lastAway < 1000) return;
+            lastAway = Date.now();
+            if (seedLyricSample()) tick();
+        }, 60);
         return () => { lyricTickRef.current = null; clearInterval(id); };
     }, [lyricsLive, lyricsData, lyricsOffsetSec, playbackRate]);
     // The live line only counts for the lyrics it was worked out on: right after a song change it
@@ -1905,6 +1925,7 @@ export default function PlayerScreen() {
     const lyricsGlide = (target, skipAnimation) => {
         if (lyricsSwapSnapRef.current) return false;
         if (Date.now() < lyricsWakeSnapRef.current) return false;   // coming back: be on the line, do not travel to it
+        if (AppState.currentState === 'background') return false;   // nobody is watching, and a glide here can get lost
         if (!skipAnimation) return true;
         const move = Math.abs(target - lyricsOffsetRef.current);
         const onScreen = lyricsPlacedRef.current;

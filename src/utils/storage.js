@@ -821,7 +821,8 @@ export const setLyricsResyncSec = (v) => safe(() => AsyncStorage.setItem('lyrics
 // song's real position, in seconds — some .lrc files are timed a beat off.
 // Positive = lyrics shown earlier (subtracted from playback position before
 // matching against the timestamps), negative = later.
-export const getLyricsOffsetSec = () => safe(() => AsyncStorage.getItem('lyrics_offset_sec').then(v => v !== null ? parseFloat(v) : 0), 0);
+// The slider goes to 2 seconds either way; a larger value saved by an earlier version is brought in to that.
+export const getLyricsOffsetSec = () => safe(() => AsyncStorage.getItem('lyrics_offset_sec').then(v => v !== null ? Math.max(-2, Math.min(2, parseFloat(v) || 0)) : 0), 0);
 export const setLyricsOffsetSec = (v) => safe(() => AsyncStorage.setItem('lyrics_offset_sec', String(v)), null);
 // A stretch of this many seconds with no words (a blank lyric line, not necessarily silence) gets its own
 // empty line of space. 0 = off.

@@ -1,6 +1,7 @@
 import * as FileSystem from 'expo-file-system';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import AudioEngine from '../native/AudioEngine';
+import { tagKey, rekeyArtMap } from './tagKeys';
 
 // Extracts embedded cover art (the PICTURE block in FLAC, the 'covr' atom in
 // MP4/ALAC) directly, with hand-rolled binary parsers instead of a metadata
@@ -142,17 +143,19 @@ export function listArtUri(uri) {
 }
 // v6: cache entries now store a lightweight fingerprint (file size +
 // modification time) alongside the resolved art URI/null, instead of just
-// the bare value. The cache key is `song.id`, which is the file's PATH —
-// replacing a file at that same path with a different one (different tags,
-// possibly newly-embedded art) used to be invisible to this cache: the old
-// path still matched, so whatever was cached for the OLD file kept getting
-// served forever, most commonly a cached `null` masking real art on the
-// replacement file. The fingerprint lets a lookup detect "the file here
-// isn't the one this entry was computed from" and treat it as unprocessed
-// instead of trusting a stale result. Bumped the key (not just the shape,
-// in place) because v5 entries are bare values with no fingerprint to
-// compare against — there's no meaningful way to validate them, so this is
-// a clean cutover rather than special-casing two entry shapes in one map.
+// the bare value. An entry is filed under `tagKey(song.id)` (its place inside
+// Documents, not the app folder's full path, which iOS changes on every
+// install; see tagKeys.js), while the fingerprint answers a different
+// question: replacing a file at that same place with a different one
+// (different tags, possibly newly-embedded art) used to be invisible to this
+// cache, because the place still matched and whatever was cached for the OLD
+// file kept getting served forever, most commonly a cached `null` masking
+// real art on the replacement file. The fingerprint lets a lookup detect
+// "the file here isn't the one this entry was computed from" and treat it as
+// unprocessed instead of trusting a stale result. Bumped the key (not just
+// the shape, in place) because v5 entries are bare values with no fingerprint
+// to compare against — there's no meaningful way to validate them, so this
+// is a clean cutover rather than special-casing two entry shapes in one map.
 // Same precedent as the v5 bump above: a one-time full re-extraction pass
 // on first run after this update, which is why FRONT_PREFIX_BYTES and the
 // moov-scan sizing below matter — those are what keep that pass from being
@@ -170,12 +173,14 @@ let cacheMapSync = null;
 // was trusted forever: the row stayed blank and the cover was never looked for again. Now every entry is checked once
 // per launch against the real folder listing: a file that is there is re-pointed at the current folder, one that is
 // not is forgotten so the normal loader reads that song's cover again.
+// Returns whether the map changed, plus the art files it dropped (their thumbs/mid copies may still be on disk).
 async function verifyArtFiles(map) {
+    const dropped = [];
     let names;
     try {
         const info = await FileSystem.getInfoAsync(ART_DIR);
         names = info.exists ? new Set(await FileSystem.readDirectoryAsync(ART_DIR)) : new Set();
-    } catch { return map; }   // listing failed: change nothing
+    } catch { return { changed: false, dropped }; }   // listing failed: change nothing
     let changed = false;
     for (const id of Object.keys(map)) {
         const entry = map[id];
@@ -187,23 +192,67 @@ async function verifyArtFiles(map) {
             if (fixed !== uri) { entry.uri = fixed; changed = true; }
         } else {
             delete map[id];
+            dropped.push(uri);
             changed = true;
         }
     }
-    if (changed) schedulePersist(() => map);
-    return map;
+    return { changed, dropped };
+}
+function artUriInUse(uri, map) {
+    for (const id of Object.keys(map || {})) {
+        if (map[id]?.uri === uri) return true;
+    }
+    return false;
+}
+function artThumbInUse(uri, map) {
+    const name = thumbNameFor(uri);
+    for (const id of Object.keys(map || {})) {
+        const other = map[id]?.uri;
+        if (typeof other === 'string' && thumbNameFor(other) === name) return true;
+    }
+    return false;
+}
+// Deletes a cover file that no surviving entry points at, with its 160px list copy and 720px Player copy. The map is
+// read as it stands right now, so a file any surviving entry still uses is left alone.
+async function deleteArtWithThumbs(uri, map) {
+    if (typeof uri !== 'string' || !uri.includes('.song-art/')) return;
+    const del = (p) => FileSystem.deleteAsync(p, { idempotent: true }).catch(() => { });
+    const jobs = [];
+    if (!artUriInUse(uri, map)) jobs.push(del(uri));
+    const thumb = thumbNameFor(uri);
+    if (!artThumbInUse(uri, map)) {
+        jobs.push(del(THUMB_DIR + thumb), del(MID_DIR + thumb));
+        thumbNames.delete(thumb); thumbQueued.delete(thumb);
+        midNames.delete(thumb); midQueued.delete(thumb);
+    }
+    if (jobs.length) await Promise.all(jobs);
+}
+// Runs once when the cache is first read: verifyArtFiles drops entries whose art file is gone and re-points the rest
+// at this install's folder; then rekeyArtMap moves each surviving entry from its full path to tagKey(song.id), merging
+// duplicates from earlier installs. The merged-away entries' art files are deleted (with their small copies), but
+// only when no surviving entry still points at them. The saved map is the rekeyed one, never the old full-path map.
+async function migrateCacheMap(saved) {
+    const map = saved && typeof saved === 'object' ? saved : {};
+    const verified = await verifyArtFiles(map);
+    const { map: rekeyed, changed, orphanUris } = rekeyArtMap(map);
+    if (verified.changed || changed) schedulePersist(() => rekeyed);
+    const toDelete = [...new Set([...verified.dropped, ...orphanUris])]
+        .filter(uri => typeof uri === 'string' && uri.includes('.song-art/'));
+    if (toDelete.length) await Promise.all(toDelete.map(uri => deleteArtWithThumbs(uri, rekeyed)));
+    return rekeyed;
 }
 async function loadCacheMap() {
     if (!cacheMapPromise) {
         cacheMapPromise = AsyncStorage.getItem(CACHE_KEY).then(v => v ? JSON.parse(v) : {}).catch(() => ({}))
-            .then(verifyArtFiles)
+            .then(migrateCacheMap)
             .then(m => { cacheMapSync = m; return m; });
     }
     return cacheMapPromise;
 }
 // Call once at app start so the map is already in memory by the time the
-// first list mounts.
-export function preloadArtCache() { return Promise.all([loadCacheMap(), loadThumbNames()]); }
+// first list mounts. Thumbnail names are listed after the map's migration
+// so files deleted there are not read back into the name sets.
+export function preloadArtCache() { return loadCacheMap().then(loadThumbNames); }
 // Synchronous, no file or storage access. Returns { [song.id]: uri | null }
 // for every given song the cache already has an answer for (null means
 // "checked, no embedded art"). Empty until the map has loaded.
@@ -211,7 +260,7 @@ export function peekCachedArtBulk(songs) {
     const out = {};
     if (!cacheMapSync || !songs) return out;
     for (const song of songs) {
-        const entry = song?.id ? cacheMapSync[song.id] : undefined;
+        const entry = song?.id ? cacheMapSync[tagKey(song.id)] : undefined;
         if (entry !== undefined) out[song.id] = listArtUri(entry.uri ?? null);
     }
     return out;
@@ -228,7 +277,7 @@ function schedulePersist(getMap) {
 }
 async function saveCacheEntry(songId, value) {
     const map = await loadCacheMap();
-    map[songId] = value;
+    map[tagKey(songId)] = value;
     cacheMapSync = map;
     cacheMapPromise = Promise.resolve(map);
     schedulePersist(() => map);
@@ -437,7 +486,7 @@ const isOldMp3Miss = (song, entry) => !!entry && entry.uri == null && (
 export async function getCachedArt(song) {
     if (!song?.id) return undefined;
     const cache = await loadCacheMap();
-    const entry = cache[song.id];
+    const entry = cache[tagKey(song.id)];
     if (entry === undefined) return undefined;
     if (isOldMp3Miss(song, entry)) return undefined;
     const current = await getFingerprint(song.url);
@@ -466,7 +515,7 @@ export async function getCachedArt(song) {
 export async function getCachedArtFast(song) {
     if (!song?.id) return undefined;
     const cache = await loadCacheMap();
-    const entry = cache[song.id];
+    const entry = cache[tagKey(song.id)];
     if (entry === undefined || isOldMp3Miss(song, entry)) return undefined;
     return entry.uri ?? null;
 }
@@ -761,7 +810,7 @@ async function extractEmbeddedArtUncached(song) {
         // still valid" check below and the save at the end — no reason to
         // stat the same file twice in one pass.
         const fp = await getFingerprint(song.url);
-        const existing = cache[song.id];
+        const existing = cache[tagKey(song.id)];
         if (existing !== undefined && fingerprintsMatch(existing?.fp, fp) && !isOldMp3Miss(song, existing)) {
             return existing.uri ?? null;
         }
@@ -817,16 +866,21 @@ async function extractEmbeddedArtUncached(song) {
             }
             // `bc`: the file was looked through completely (no size limit was hit), so the
             // end-of-loading pass for large covers has nothing to re-check here.
+            const oldUri = existing?.uri;
             await saveCacheEntry(song.id, { uri: null, fp, ...(located && located.found === false && !located.limited ? { bc: 1 } : {}), ...(ext === 'mp3' ? { m3: 1 } : {}), ...((ext === 'm4a' || ext === 'mp4' || ext === 'alac') ? { m4: 1 } : {}) });
+            // The file was replaced with one that has no cover: the old cover file and its small copies are only
+            // removed when no surviving entry still points at them.
+            if (oldUri) await deleteArtWithThumbs(oldUri, await loadCacheMap());
             return null;
         }
 
         await FileSystem.makeDirectoryAsync(ART_DIR, { intermediates: true }).catch(() => { });
         const fileExt = picture.mime?.includes('png') ? 'png' : 'jpg';
-        // Filename includes the fingerprint, not just song.id — the fp check
+        // Filename includes the fingerprint, and its song part is hashKey(tagKey(song.id)) so the name does not
+        // depend on the app folder's path (which changes on install). The fp check
         // above already tells getCachedArt/extractEmbeddedArtUncached that a
         // replaced file needs re-extracting, but writing the new art out to
-        // the SAME uri every time (as this used to, keyed on song.id alone)
+        // the SAME uri every time (as this used to, keyed on the song alone)
         // means the actual displayed URI string never changes even though
         // the file content behind it does. If the OS or Image component
         // caches by URI (common on iOS), a genuinely re-extracted new cover
@@ -835,20 +889,20 @@ async function extractEmbeddedArtUncached(song) {
         // filename means a replaced file always resolves to a brand new
         // path, so there's nothing for a URI-keyed cache to serve stale.
         const fpTag = fp ? `${fp.size}_${fp.mtime}` : 'nofp';
-        const dest = `${ART_DIR}${hashKey(song.id)}_${hashKey(fpTag)}.${fileExt}`;
+        const dest = `${ART_DIR}${hashKey(tagKey(song.id))}_${hashKey(fpTag)}.${fileExt}`;
         await FileSystem.writeAsStringAsync(dest, picture.b64 ?? bytesToBase64(picture.data), { encoding: FileSystem.EncodingType.Base64 });
         // The small list copy is made right away: a row that shows this cover for the first time used to be
         // handed the full-size picture (often thousands of pixels wide, tens of MB once decoded) and only got
         // the small one later. Many such rows at once while a library loads is a memory spike.
         await makeListThumbNow(dest);
-        // Clean up the previous fingerprint's file for this song, if any,
-        // now that it's no longer reachable from the cache entry — avoids
-        // orphaned art files quietly accumulating in ART_DIR every time a
-        // song gets replaced.
-        if (existing?.uri && existing.uri !== dest) {
-            await FileSystem.deleteAsync(existing.uri, { idempotent: true }).catch(() => { });
-        }
+        const oldUri = existing?.uri;
         await saveCacheEntry(song.id, { uri: dest, fp, ...(ext === 'mp3' ? { m3: 1 } : {}), ...((ext === 'm4a' || ext === 'mp4' || ext === 'alac') ? { m4: 1 } : {}) });
+        // Clean up the previous fingerprint's file for this song (and its small copies), if any, now that it's no
+        // longer reachable from the cache entry. The map already names the new file, so this only deletes the old
+        // one when no surviving entry still points at it.
+        if (oldUri && oldUri !== dest) {
+            await deleteArtWithThumbs(oldUri, await loadCacheMap());
+        }
         notifyArtFound(song.id, dest);
         return dest;
     } catch (e) {
@@ -899,7 +953,7 @@ export async function listLargeArtCandidates(songs) {
     const out = [];
     for (const song of songs || []) {
         if (!song?.id || !LARGE_ART_EXT.has(extOfSong(song))) continue;
-        const entry = cache[song.id];
+        const entry = cache[tagKey(song.id)];
         if (entry !== undefined && (entry.uri ?? null) === null && !entry.bc) out.push(song);
     }
     return out;
@@ -908,7 +962,7 @@ export async function listLargeArtCandidates(songs) {
 export async function extractLargeEmbeddedArt(song) {
     try {
         const cache = await loadCacheMap();
-        const entry = cache[song.id];
+        const entry = cache[tagKey(song.id)];
         if (!entry || (entry.uri ?? null) !== null || entry.bc) return entry?.uri ?? null;
         const fp = await getFingerprint(song.url);
         if (entry.fp && fp && !fingerprintsMatch(entry.fp, fp)) return null;   // the file changed: the normal pass will redo it
@@ -924,7 +978,7 @@ export async function extractLargeEmbeddedArt(song) {
         await FileSystem.makeDirectoryAsync(ART_DIR, { intermediates: true }).catch(() => { });
         const fileExt = located.mime?.includes('png') ? 'png' : 'jpg';
         const fpTag = fp ? `${fp.size}_${fp.mtime}` : 'nofp';
-        const dest = `${ART_DIR}${hashKey(song.id)}_${hashKey(fpTag)}.${fileExt}`;
+        const dest = `${ART_DIR}${hashKey(tagKey(song.id))}_${hashKey(fpTag)}.${fileExt}`;
         const ok = await AudioEngine.copyFileRange(song.url, located.start, located.length, dest);
         if (!ok) return null;   // could not copy (or an older build without the copy call): try again next time
         await makeListThumbNow(dest);

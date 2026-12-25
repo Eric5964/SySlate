@@ -431,10 +431,20 @@ export default function SettingsScreen() {
     const [query, setQuery] = useState('');
     const q = query.trim().toLowerCase();
     // Main groups the user has hidden (kept saved).
+    // When something closes, the page would get shorter than where it is scrolled to and iOS would pull it up. The
+    // content is held at least as tall as what is on screen, so it stays put; the spare room goes as you scroll up.
+    const [floorH, setFloorH] = useState(0);
+    const pageY = useRef(0);
+    const pageH = useRef(0);
+    const bottomInView = () => (pageY.current > 0 ? pageY.current + pageH.current : 0);
+    const holdPlace = () => setFloorH(bottomInView());
+    const relaxFloor = () => setFloorH(f => (f ? Math.min(f, bottomInView()) : 0));
     const [hiddenGroups, setHiddenGroupsState] = useState([]);
     useEffect(() => { getHiddenGroups().then(setHiddenGroupsState); }, []);
+    useEffect(() => { setFloorH(0); }, [q]);
     const isHidden = (k) => !q && mode === 'advanced' && hiddenGroups.includes(k);
     const toggleGroupHidden = (k) => {
+        holdPlace();
         const next = hiddenGroups.includes(k) ? hiddenGroups.filter(x => x !== k) : [...hiddenGroups, k];
         setHiddenGroupsState(next); setHiddenGroups(next);
     };
@@ -974,7 +984,7 @@ export default function SettingsScreen() {
                 <Text style={s.toggleLabel}>{label}</Text>
                 {!!sub && <Text style={s.toggleSub}>{sub}</Text>}
             </View>
-            <LiveSwitch value={value} onValueChange={onChange}
+            <LiveSwitch value={value} onValueChange={(v) => { holdPlace(); onChange(v); }}
                 trackColor={{ false: '#222', true: theme.accent }} thumbColor="#fff" />
         </View>
     );
@@ -1082,7 +1092,7 @@ export default function SettingsScreen() {
         setRampPause(true); setRampOnPause(true);
     };
     const chipRow = (items, isOn, onPick, extraStyle, multi) => (
-        <ChipGroup items={items} isOn={isOn} onPick={onPick} extraStyle={extraStyle} multi={multi} s={s} theme={theme} />
+        <ChipGroup items={items} isOn={isOn} onPick={(id) => { holdPlace(); onPick(id); }} extraStyle={extraStyle} multi={multi} s={s} theme={theme} />
     );
     // Looks: shadows and outlines in one pick. This is the ONLY shadow/outline
     // control in Settings — there are no per-item toggles.
@@ -1182,8 +1192,11 @@ export default function SettingsScreen() {
                 ref={scrollRef}
                 // Lets sliders know when the page is moving, so they do not
                 // grab the finger while it scrolls.
-                onScroll={(e) => noteScroll(e.nativeEvent.contentOffset.y)}
+                onScroll={(e) => { pageY.current = e.nativeEvent.contentOffset.y; noteScroll(pageY.current); }}
                 scrollEventThrottle={16}
+                onLayout={(e) => { pageH.current = e.nativeEvent.layout.height; }}
+                onScrollEndDrag={relaxFloor}
+                onMomentumScrollEnd={relaxFloor}
                 // iOS waits ~150ms before passing a touch on to what is inside a
                 // ScrollView; that was the sluggish feel of the chips and switches.
                 delaysContentTouches={false}
@@ -1195,7 +1208,7 @@ export default function SettingsScreen() {
                 // floating bar, starting the bar's height lower so that at the
                 // top it sits exactly where it does with the colored bar.
                 style={topBarColor ? { marginTop: -TOP_FADE } : null}
-                contentContainerStyle={{ paddingTop: topBarColor ? TOP_FADE : hdrH, paddingBottom: 160 }}
+                contentContainerStyle={{ paddingTop: topBarColor ? TOP_FADE : hdrH, paddingBottom: 160, minHeight: floorH || undefined }}
                 scrollIndicatorInsets={topBarColor ? undefined : { top: hdrH }}
             >
                 <SettingsViewCtx.Provider value={{ mode, q }}>
@@ -1643,9 +1656,9 @@ export default function SettingsScreen() {
                         Positive shows lines sooner
                     </Text>
                     <Text style={[s.sliderVal, { color: theme.accent }]}>
-                        {lyricsOffsetLocal > 0 ? '+' : ''}{lyricsOffsetLocal.toFixed(1)}s
+                        {lyricsOffsetLocal > 0 ? '+' : ''}{lyricsOffsetLocal.toFixed(2)}s
                     </Text>
-                    <PureSlider guardScroll style={s.slider} minimumValue={-3} maximumValue={3} step={0.5} value={lyricsOffsetLocal}
+                    <PureSlider guardScroll style={s.slider} minimumValue={-2} maximumValue={2} step={0.25} value={lyricsOffsetLocal}
                         onValueChange={setLyricsOffsetLocal}
                         onSlidingComplete={v => { setLyricsOffsetLocal(v); setLyricsOffsetSec(v); }}
                         minimumTrackTintColor={theme.accent} thumbTintColor={theme.accent} />

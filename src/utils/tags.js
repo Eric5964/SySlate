@@ -1,5 +1,6 @@
 import * as FileSystem from 'expo-file-system';
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import { tagKey, rekeyTags } from './tagKeys';
 
 // Reads real embedded metadata (title/artist/album/track number) directly
 // from the file — the FLAC VORBIS_COMMENT block, MP4 'ilst' text atoms,
@@ -47,7 +48,12 @@ let cacheMapSync = null;   // the same map once loaded, so a scan can read it wi
 async function loadCacheMap() {
     if (!cacheMapPromise) {
         cacheMapPromise = AsyncStorage.getItem(CACHE_KEY).then(v => v ? JSON.parse(v) : {}).catch(() => ({}))
-            .then(m => { cacheMapSync = m; return m; });
+            .then(saved => {
+                const { map, changed } = rekeyTags(saved);
+                cacheMapSync = map;
+                if (changed) schedulePersist(() => map);
+                return map;
+            });
     }
     return cacheMapPromise;
 }
@@ -66,7 +72,7 @@ function schedulePersist(getMap) {
 }
 async function saveCacheEntry(songId, value) {
     const map = await loadCacheMap();
-    map[songId] = value;
+    map[tagKey(songId)] = value;
     cacheMapSync = map;
     cacheMapPromise = Promise.resolve(map);
     schedulePersist(() => map);
@@ -715,7 +721,7 @@ export async function getCachedTags(song) {
     if (!song?.id || !song?.url) return undefined;
     try {
         const cache = await loadCacheMap();
-        const entry = cache[song.id];
+        const entry = cache[tagKey(song.id)];
         if (entry === undefined) return undefined;
         const fp = await getFingerprint(song.url);
         if (!fingerprintsMatch(entry.fp, fp)) return undefined;
@@ -737,7 +743,7 @@ export async function getCachedTagsFast(song) {
     if (!song?.id) return undefined;
     try {
         const cache = await loadCacheMap();
-        const entry = cache[song.id];
+        const entry = cache[tagKey(song.id)];
         return entry === undefined ? undefined : (entry.tags ?? null);
     } catch {
         return undefined;
@@ -748,7 +754,7 @@ export async function getCachedTagsFast(song) {
 // resolved (before that it says "unknown", like a song that is not cached yet).
 export function getCachedTagsSync(song) {
     if (!song?.id || !cacheMapSync) return undefined;
-    const entry = cacheMapSync[song.id];
+    const entry = cacheMapSync[tagKey(song.id)];
     return entry === undefined ? undefined : (entry.tags ?? null);
 }
 
