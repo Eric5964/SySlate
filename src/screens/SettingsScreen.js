@@ -1687,8 +1687,8 @@ export default function SettingsScreen() {
                     <Text style={s.chipNote}>Visualizer in the Player.</Text>
                     {showPlayerCover && ((lyricsOn && lyricsOverCover) || playerVizCover) && (<>
                     <View style={s.settingHeader}>
-                        <Text style={s.toggleLabel}>Cover Behind Lyrics & Visualizer</Text>
-                        <Text style={s.toggleSub}>What happens to the cover under lyrics or the visualizer.</Text>
+                        <Text style={s.toggleLabel}>Cover Effects</Text>
+                        <Text style={s.toggleSub}>For when the cover is behind lyrics or the visualizer</Text>
                     </View>
                     <View style={s.sortRow}>
                         {[{ id: 'none', label: 'Off' }, { id: 'dim', label: 'Dim' }, { id: 'blur', label: 'Blur' }, { id: 'both', label: 'Both' }].map(opt => (

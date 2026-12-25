@@ -2,6 +2,7 @@ import { useEffect, useRef } from 'react';
 import { Animated, AppState, Easing } from 'react-native';
 import AudioEngine from '../native/AudioEngine';
 import { logWake } from '../utils/wakeWindow';
+import { isStillStarting, shouldHoldBarStart } from '../utils/playheadRules';
 
 // Shared timing for the Player's progress bar and the mini player's bar. One
 // native linear animation per run, judged against an age-corrected reading.
@@ -46,6 +47,7 @@ export default function useBarTiming({
     const graceUntilRef = useRef(0);
     const stateRef = useRef({ playing: null, speed: null, trackKey: null });
     const driftStreakRef = useRef(0);
+    const lastReadRef = useRef(null);       // { key, pos, at }: tells a song that has not made a sound yet
     const driftPendingRef = useRef(null);   // { key, aheadSec }
     const seekSeenRef = useRef(AudioEngine.getLastSeekAt ? AudioEngine.getLastSeekAt() : 0);
     const seekPendingRef = useRef(0);
@@ -218,7 +220,18 @@ export default function useBarTiming({
         }
         if (!hasReading) return;
 
+        // Just started and not moving yet: the bar waits on the spot instead of running ahead of the sound.
+        const prevRead = lastReadRef.current;
+        const starting = isStillStarting(prevRead, keyNow, rawPos, at);
+        const freshReading = !prevRead || prevRead.key !== keyNow || at > prevRead.at;
+        if (freshReading) lastReadRef.current = { key: keyNow, pos: rawPos, at };
         const r = runRef.current;
+        if (shouldHoldBarStart({
+            stillStarting: starting, run: r, trackKey: keyNow, wasPlaying, positionSec: rawPos, duration, freshReading,
+        })) {
+            place(clamp01(rawPos / duration));
+            return;
+        }
         const aheadSec = (pctNow() - effPct) * duration;
         const info = { aheadSec, pollPos: rawPos, pollDur: duration, ageMs };
         const startOpts = (grace, reason) => ({

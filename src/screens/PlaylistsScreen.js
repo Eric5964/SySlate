@@ -1,4 +1,5 @@
 import React, { useContext, useState, useEffect, useLayoutEffect, useCallback, useMemo, memo, useRef } from 'react';
+import { markCoversShown } from '../utils/launchSignals';
 import {
     View, Text, ScrollView, TouchableOpacity, Pressable, StyleSheet, Image, Alert, Dimensions, Animated, PanResponder, Easing, AppState,
 } from 'react-native';
@@ -262,7 +263,18 @@ export default function PlaylistsScreen() {
     }, []);
 
     useEffect(() => { getPlaylistViewFormat().then(f => f && setFormat(f)); }, []);
-    useEffect(() => { getPlaylistCovers().then(applyCovers); }, [playlists]);
+    useEffect(() => {
+        getPlaylistCovers().then(async (next) => {
+            await applyCovers(next);
+            if (!playlists.length) return;
+            // Tells the start screen the pictures are in (a moment after they have been handed to the tiles).
+            await Promise.race([
+                Promise.all(Object.values(next || {}).filter(Boolean).map(u => Image.prefetch(u).catch(() => { }))),
+                new Promise(r => setTimeout(r, 600)),
+            ]);
+            setTimeout(markCoversShown, 80);
+        });
+    }, [playlists]);
     // iOS can drop decoded pictures from memory while the app is in the background, which is
     // the "covers sometimes reload" flash on coming back. Loading them again the moment the
     // app becomes active (before the list is looked at) puts them back in the image cache.
@@ -648,7 +660,10 @@ export default function PlaylistsScreen() {
                 {topBarColor && <TopBarBack color={base.surface} />}
                 {/* While rearranging, a tap anywhere on the top bar is "Done" too. */}
                 {editMode ? <Pressable style={StyleSheet.absoluteFill} onPress={exitEdit} /> : null}
-                <Text style={[s.title, { color: base.text, flex: 1, marginLeft: 16 }]}>Playlists</Text>
+                {/* The title lets taps through: it covered most of the bar, so tapping there did not end rearranging. */}
+                <View style={{ flex: 1 }} pointerEvents="none">
+                    <Text style={[s.title, { color: base.text, marginLeft: 16 }]}>Playlists</Text>
+                </View>
                 {editMode ? (
                     <TouchableOpacity onPress={exitEdit} style={[s.doneBtn, { borderRadius: corner('button', 0) }]} hitSlop={CELL_HIT}>
                         <Text style={[s.doneText, { color: theme.accent }]}>Done</Text>

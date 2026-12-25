@@ -339,7 +339,14 @@ try {
     emitter.addListener(Event.PlaybackProgressUpdated, (p) => {
         if (!p) return;
         const s = smoothReading(withRightLength(p));
-        if (s && s.duration > 0) lastProgress = { ...s, at: Date.now() };
+        if (s && s.duration > 0) {
+            lastProgress = { ...s, at: Date.now() };
+            // Also the song's own last known spot. These messages keep coming while the app is in the background, when the
+            // screens do not ask; without this, a song that changed back there opened at its start and then jumped.
+            if (s.id && !s.stale && !s.held && s.position > 0.05) {
+                lastGoodByKey.set(songKey(s.id, s.qid || undefined), { position: s.position, duration: s.duration, at: Date.now(), id: s.id, qid: s.qid || undefined });
+            }
+        }
     });
     NativeAudioEngine.getState().then(state => { if (lastPlaybackState === State.None) lastPlaybackState = state; }).catch(() => { });
 } catch { }
@@ -453,7 +460,10 @@ export function matchProgress(p, expectQid, fallbackDuration = 0, expectId) {
         // Once the shown song is past any crossfade (6 s) a foreign reading that persists 2 s means native is genuinely
         // somewhere else; during a crossfade window keep holding up to 8 s. Holding forever would be as wrong as 0:00.
         const foreignLimit = onScreenMs >= CROSSFADE_ESTIMATE_MAX_MS ? 2000 : 8000;
-        if (nowMs - f.since > foreignLimit || (!good && nowMs - f.since > limit)) { stale = false; foreignAccepted = true; }
+        // Not while the shown song has a spot reported in the last moments: an old reading left over from before the app
+        // was put away would otherwise count as long-standing and win.
+        const goodIsFresh = !!good && nowMs - good.at < 1500;
+        if (!goodIsFresh && (nowMs - f.since > foreignLimit || (!good && nowMs - f.since > limit))) { stale = false; foreignAccepted = true; }
     } else {
         foreignByKey.delete(key);
     }

@@ -15,6 +15,7 @@ import { useLibrary } from '../context/LibraryContext';
 import { usePreferences } from '../context/PreferencesContext';
 import ArtistText from '../components/ArtistText';
 import { getLyrics, activeLyricIndex, peekLyrics, forgetBackgroundMisses } from '../utils/lyrics';
+import { steadyPosition, lyricsStartAtTop } from '../utils/playheadRules';
 import { lyricsLayoutKey, getCachedLyricsLayout, saveLyricsRowLayout, lyricsRowTarget } from '../utils/lyricsLayout';
 import { useTheme } from '../context/ThemeContext';
 import { skipWithRamp, playWithRamp, pauseWithRamp, isTransitionLocked } from '../services/PlaybackService';
@@ -1249,9 +1250,18 @@ export default function PlayerScreen() {
     // arrived a moment later — the reported "not synced when the player is
     // just opened".
     const lyricSeekActive = !!(lyricSeek && lyricSeek.id === (currentTrack?._qid ?? currentTrack?.id ?? null));
+    // The position the lyrics are placed by: small steps backwards are ignored (see playheadRules). A seek, a scratch or
+    // another song starts over.
+    const lyricHeldRef = useRef(null);
+    const steadyLyricPos = (pos) => {
+        const key = `${currentTrack?._qid ?? currentTrack?.id}|${lyricsData?.length || 0}`;
+        lyricHeldRef.current = steadyPosition(scratchBarRef.current ? null : lyricHeldRef.current, key, pos,
+            AudioEngine.getLastSeekAt ? AudioEngine.getLastSeekAt() : 0);
+        return lyricHeldRef.current.pos;
+    };
     const baseActiveLine = lyricSeekActive && lyricsData
         ? activeLyricIndex(lyricsData, lyricSeek.pos + lyricsOffsetSec)
-        : (lyricsData && effectiveLyricsProgress.duration > 0) ? activeLyricIndex(lyricsData, effectiveLyricsProgress.position + lyricsOffsetSec) : -1;
+        : (lyricsData && effectiveLyricsProgress.duration > 0) ? activeLyricIndex(lyricsData, steadyLyricPos(effectiveLyricsProgress.position) + lyricsOffsetSec) : -1;
 
     // The position only arrives every 500 ms, so a line used to switch up to half a
     // second late (and only on a poll). While the lyrics are showing and the song is
@@ -1263,12 +1273,15 @@ export default function PlayerScreen() {
     // the whole pause (a second, or a minute) until the next reading arrived. Now: the sample is
     // restarted whenever play/pause flips, it only carries forward after a reading that actually
     // moved since playing began, and it never carries more than LYRIC_CARRY_MAX_SEC past a reading.
+    const nativeLyricSample = useRef({ pos: 0, at: 0, id: null });
     const lyricSample = useRef({ pos: 0, at: 0, moving: false });
     const lyricPlayingRef = useRef(isPlaying);
     useEffect(() => {
         const prev = lyricSample.current;
         const flipped = lyricPlayingRef.current !== isPlaying;
         lyricPlayingRef.current = isPlaying;
+        // A reading from before a pause or a resume is not carried forward: that jumped a line ahead and back again.
+        if (flipped) nativeLyricSample.current = { pos: 0, at: 0, id: null };
         const pos = effectiveLyricsProgress.position;
         const moved = !flipped && isPlaying && Math.abs(pos - prev.pos) > 0.001;
         // Same position as before while playing = no new information: keep the older, honest stamp.
@@ -1280,7 +1293,6 @@ export default function PlayerScreen() {
     // estimated on its way (and stamped when React got round to the effect, which after a rotation is late): that is where
     // the lyrics drifted away from the song and snapped back later. Answers for another song, and answers that took long
     // (a stalled JS thread would make the stamp wrong), are thrown away.
-    const nativeLyricSample = useRef({ pos: 0, at: 0, id: null });
     // After waking, the live line waits (up to 400 ms) for the first fresh reading instead of working the line out from
     // a reading that is minutes old; the polls and the live line below do not run while the app is in the background.
     const lyricWakeWaitRef = useRef(0);
@@ -1315,7 +1327,8 @@ export default function PlayerScreen() {
         return () => { cancelled = true; clearInterval(id); wakeSub.remove(); };
     }, [showingLyrics, isPlaying, currentTrack?.id, currentTrack?._qid]);
     const [liveLine, setLiveLine] = useState(null);
-    const liveClampRef = useRef({ d: null, pos: 0 });
+    const steadyLyricPosRef = useRef(steadyLyricPos);
+    steadyLyricPosRef.current = steadyLyricPos;
     const lyricsLive = !!(showingLyrics && isPlaying && lyricsData && effectiveLyricsProgress.duration > 0);
     useEffect(() => {
         if (!lyricsLive) { setLiveLine(null); return undefined; }
@@ -1330,12 +1343,8 @@ export default function PlayerScreen() {
                 : lyricSample.current;
             const carry = smp.moving ? Math.min(Math.max(0, (Date.now() - smp.at) / 1000), LYRIC_CARRY_MAX_SEC) : 0;
             let pos = smp.pos + carry * rate;
-            // Readings come a little late, so a fresh one can sit slightly BEHIND the position already carried forward.
-            // That stepped the line back and forward again (fast lyrics jumped up and down). Time only goes forward here;
-            // a real jump back (a seek, a restart) is far larger than the jitter and is taken as it is.
-            const last = liveClampRef.current;
-            if (last.d === lyricsData && !hold && pos < last.pos && last.pos - pos < 0.25) pos = last.pos;
-            liveClampRef.current = { d: lyricsData, pos };
+            // Readings come a little late, so a fresh one can sit slightly behind the position already carried forward.
+            if (!hold) pos = steadyLyricPosRef.current(pos);
             const idx = activeLyricIndex(lyricsData, pos + lyricsOffsetSec);
             setLiveLine(prev => ((prev && prev.d === lyricsData && prev.i === idx) ? prev : { d: lyricsData, i: idx }));
         };
@@ -2009,7 +2018,7 @@ export default function PlayerScreen() {
         if (showingLyrics && lyricsPlacedRef.current) {
             if (lyricsShownAnimRef.current) { lyricsShownAnimRef.current.stop(); lyricsShownAnimRef.current = null; }
             lyricsShown.setValue(0);
-            if (Date.now() - trackChangedAtRef.current < 4000 && lyricsData && lyricsData.length) {
+            if (Date.now() - trackChangedAtRef.current < 4000 && lyricsData && lyricsData.length && lyricsStartAtTop(effectiveLyricsProgress.duration, rawActiveLine) && !instantNow()) {
                 // A new song: its lines are shown at once (a 60 ms fade) on the spot a song's first line rests on, which is
                 // where every song starts; waiting for each row to be measured and for the first position reading kept
                 // the box empty for a second or more. The first real positioning then snaps if the song is further on.
@@ -2185,7 +2194,9 @@ export default function PlayerScreen() {
         if (!lyricsPlaced) {
             lyricsDirectRevealRef.current = false;
             // Lines that arrive within moments of a song change (read late) are shown at once as well, at the top.
-            if (Date.now() - trackChangedAtRef.current < 4000 && lyricsData && lyricsData.length) {
+            // Not when the song is already further in (it changed while the app was away): that showed the first line, then
+            // jumped. Those wait to be put on the right line and then fade in.
+            if (Date.now() - trackChangedAtRef.current < 4000 && lyricsData && lyricsData.length && lyricsStartAtTop(effectiveLyricsProgress.duration, rawActiveLine) && !instantNow()) {
                 lyricsJustJumpedRef.current = true;
                 // With the old lines still held as a picture the new ones fade in over them; without one the layer's own fade does it.
                 if (lyricsGhostRef.current && !instantNow()) {

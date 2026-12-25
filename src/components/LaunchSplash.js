@@ -3,15 +3,17 @@ import { View, Image, Animated, Easing, StyleSheet, useWindowDimensions } from '
 import AudioEngine from '../native/AudioEngine';
 import { getAppIconColors } from '../utils/appIcons';
 import { mixHex } from '../utils/color';
+import { TURN_MS, easeTurn } from '../utils/splashMotion';
 import STARS from '../utils/starsImage';
 
 const LAUNCH_BG = '#0a0a0a';
-const FADE_OUT_MS = 350;
+const FADE_OUT_MS = 220;
 const BANDS = 32;
 
 // Full-screen launch cover: plain native-launch black first, then the chosen
-// icon's top-to-bottom colors and stars fade in. When visible turns false it
-// fades out and unmounts.
+// icon's top-to-bottom colors and stars fade in, and the stars turn while the app
+// loads (see splashMotion). When visible turns false the cover fades out and
+// unmounts, with the stars still turning.
 export default function LaunchSplash({ visible }) {
     const { width } = useWindowDimensions();
     const [mounted, setMounted] = useState(true);
@@ -19,6 +21,7 @@ export default function LaunchSplash({ visible }) {
     const colorsOpacity = useRef(new Animated.Value(0)).current;
     const starsOpacity = useRef(new Animated.Value(0)).current;
     const fade = useRef(new Animated.Value(1)).current;
+    const spin = useRef(new Animated.Value(0)).current;   // in turns
     const revealed = useRef(false);
 
     useEffect(() => {
@@ -39,18 +42,27 @@ export default function LaunchSplash({ visible }) {
         if (iconName === null || revealed.current) return undefined;
         revealed.current = true;
         const anim = Animated.parallel([
-            Animated.timing(colorsOpacity, { toValue: 1, duration: 380, easing: Easing.out(Easing.quad), useNativeDriver: true }),
-            Animated.timing(starsOpacity, { toValue: 1, duration: 440, delay: 100, easing: Easing.out(Easing.quad), useNativeDriver: true }),
+            Animated.timing(colorsOpacity, { toValue: 1, duration: 220, easing: Easing.out(Easing.quad), useNativeDriver: true }),
+            Animated.timing(starsOpacity, { toValue: 1, duration: 240, delay: 40, easing: Easing.out(Easing.quad), useNativeDriver: true }),
         ]);
         anim.start();
         return () => anim.stop();
     }, [iconName, colorsOpacity, starsOpacity]);
 
+    // The turning is tied to the cover being there at all, not to loading: it carries on through the fade.
+    useEffect(() => {
+        if (!mounted) return undefined;
+        spin.setValue(0);
+        const loop = Animated.loop(Animated.timing(spin, { toValue: 1, duration: TURN_MS, easing: easeTurn, useNativeDriver: true }));
+        loop.start();
+        return () => loop.stop();
+    }, [mounted, spin]);
+
     useEffect(() => {
         fade.stopAnimation();
         if (visible) {
             setMounted(true);
-            Animated.timing(fade, { toValue: 1, duration: 150, easing: Easing.out(Easing.quad), useNativeDriver: true }).start();
+            fade.setValue(1);
             return undefined;
         }
         const anim = Animated.timing(fade, { toValue: 0, duration: FADE_OUT_MS, easing: Easing.out(Easing.quad), useNativeDriver: true });
@@ -58,12 +70,14 @@ export default function LaunchSplash({ visible }) {
         return () => anim.stop();
     }, [visible, fade]);
 
+    const rotate = useMemo(() => spin.interpolate({ inputRange: [0, 1], outputRange: ['0deg', '360deg'] }), [spin]);
+
     if (!mounted) return null;
 
     const starsSize = Math.round(width * 0.45);
     return (
         <Animated.View
-            pointerEvents="auto"
+            pointerEvents={visible ? 'auto' : 'none'}
             onStartShouldSetResponder={() => true}
             style={[s.root, { opacity: fade }]}
         >
@@ -73,7 +87,7 @@ export default function LaunchSplash({ visible }) {
                 ))}
             </Animated.View>
             <View pointerEvents="none" style={s.center}>
-                <Animated.View style={{ opacity: starsOpacity }}>
+                <Animated.View style={{ opacity: starsOpacity, transform: [{ rotate }] }}>
                     <Image source={{ uri: STARS }} style={{ width: starsSize, height: starsSize }} resizeMode="contain" />
                 </Animated.View>
             </View>

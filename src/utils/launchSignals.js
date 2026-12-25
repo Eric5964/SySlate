@@ -11,6 +11,23 @@ export function markMiniPlayerPainted() {
     subs.clear();
 }
 
+// The playlist pictures are loaded and drawn: the start screen waits (briefly) for this too, so the tiles are not blank.
+let coversShown = false;
+const coverSubs = new Set();
+
+export function markCoversShown() {
+    if (coversShown) return;
+    coversShown = true;
+    coverSubs.forEach((fn) => { try { fn(); } catch { } });
+    coverSubs.clear();
+}
+
+export function onCoversShown(fn) {
+    if (coversShown) { fn(); return () => { }; }
+    coverSubs.add(fn);
+    return () => { coverSubs.delete(fn); };
+}
+
 export function onMiniPlayerPainted(fn) {
     if (painted) { fn(); return () => { }; }
     subs.add(fn);

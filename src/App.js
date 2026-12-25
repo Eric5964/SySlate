@@ -13,7 +13,7 @@ import { enableScreens } from 'react-native-screens';
 import AudioEngine, { Capability, usePlaybackState, State, Event } from './native/AudioEngine';
 import { liteMotion } from './utils/liteMotion';
 import { startDebugLogCapture } from './utils/debugLog';
-import { onMiniPlayerPainted } from './utils/launchSignals';
+import { onMiniPlayerPainted, onCoversShown } from './utils/launchSignals';
 
 // Started here, at true app entry, before anything else has a chance to
 // log — see debugLog.js's own comment for why this exists at all (no
@@ -683,7 +683,15 @@ function AppInner() {
         }, 12000);
         return () => clearTimeout(t);
     }, [restoreDone]);
-    const splashOpen = !restoreDone && !splashTimedOut;
+    // Then a short wait for the playlist pictures, never more than 0.7 s past the restore.
+    const [coversReady, setCoversReady] = useState(false);
+    useEffect(() => onCoversShown(() => { bootLogOnce('coversShown', 'playlist covers drawn'); setCoversReady(true); }), []);
+    useEffect(() => {
+        if (!restoreDone) return undefined;
+        const t = setTimeout(() => setCoversReady(true), 700);
+        return () => clearTimeout(t);
+    }, [restoreDone]);
+    const splashOpen = !(restoreDone && coversReady) && !splashTimedOut;
     useEffect(() => {
         if (splashOpen) return undefined;
         const t = setTimeout(() => { bootLogOnce('splashHidden', 'splash hidden'); }, 360);

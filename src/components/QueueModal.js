@@ -16,6 +16,7 @@ import { listArtUri } from '../utils/embeddedArt';
 import { usePreferences } from '../context/PreferencesContext';
 import { useCorners } from '../utils/corners';
 import { DRAG_HOLD_MS } from '../utils/holdTiming';
+import { scrollEnd } from '../utils/playheadRules';
 import ArtistText from './ArtistText';
 import { getPlayCounts, playCountKey, playCountKeyN, subscribePlayCount } from '../utils/storage';
 
@@ -772,6 +773,7 @@ export default function QueueModal({ visible, onClose }) {
     const scrollY = useRef(0);
     const viewH = useRef(0);
     const contentH = useRef(0);
+    const listH = useRef(0);   // the list's own height (viewH is only the part of it on screen)
     const listTop = useRef(0);
     // Inside the rotated Player frame the sheet is drawn sideways, so every
     // screen coordinate the queue drag used to read directly (finger, list
@@ -1147,7 +1149,9 @@ export default function QueueModal({ visible, onClose }) {
                 if (!edgeSince.current) edgeSince.current = now;
                 { const held = Math.min(1, (now - edgeSince.current) / 1500); v *= 1 + held * (2 - held); }
                 const step = (v * dt) / 1000;
-                const maxY = Math.max(0, contentH.current - viewH.current);
+                // The real end of the scroll uses the list's own height. With the on-screen height (smaller) the count
+                // here ran on past the end: the held row was then drawn and dropped a few rows below the finger.
+                const maxY = scrollEnd(contentH.current, listH.current, viewH.current);
                 // [QUEUE] diagnostic: everything the touch-based auto-scroll
                 // depends on, so a recording shows which part is wrong when it
                 // doesn't move.
@@ -1423,7 +1427,7 @@ export default function QueueModal({ visible, onClose }) {
                 // from asserting something false for that first stretch.
                 <View style={{ flex: 1 }} />
             ) : (
-                <View ref={boxRef} style={{ flex: 1 }} onLayout={(e) => { viewH.current = Math.min(e.nativeEvent.layout.height, Math.max(1, frameLogicalHeight() - (listTop.current > 0 ? listTop.current : 0))); measureBox(); }} {...dragPan.panHandlers}>
+                <View ref={boxRef} style={{ flex: 1 }} onLayout={(e) => { listH.current = e.nativeEvent.layout.height; viewH.current = Math.min(e.nativeEvent.layout.height, Math.max(1, frameLogicalHeight() - (listTop.current > 0 ? listTop.current : 0))); measureBox(); }} {...dragPan.panHandlers}>
                 <FlatList
                     ref={listRef}
                     scrollEventThrottle={16}
