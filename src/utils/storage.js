@@ -4,6 +4,8 @@ import * as FileSystem from 'expo-file-system';
 import { EQ_MIN, EQ_MAX, BAND_COUNT, clampEQBand } from './eq';
 import AudioEngine from '../native/AudioEngine';
 import { sanitizeCustomEQ, clampPre } from './customEQ';
+import { normalizeLyricSize, DEFAULT_LYRIC_SIZE } from './lyricSize';
+import { rebaseSession, rebaseLastSession, sessionKey, findOldSessionKey } from './sessionPaths';
 
 const safe = async (fn, fallback) => { try { return await fn(); } catch { return fallback; } };
 
@@ -142,8 +144,15 @@ export const getEndOfTrackRamp = () => safe(() => AsyncStorage.getItem('crossfad
 export const setEndOfTrackRamp = (s) => safe(() => AsyncStorage.setItem('crossfade', String(s)), null);
 export const getSkipRamp = () => safe(() => AsyncStorage.getItem('skip_crossfade').then(v => v !== null ? parseFloat(v) : 0.5), 0.5);
 export const setSkipRamp = (s) => safe(() => AsyncStorage.setItem('skip_crossfade', String(s)), null);
-export const getSession = (path) => safe(() => AsyncStorage.getItem(`session:${path}`).then(v => v ? JSON.parse(v) : null), null);
-export const setSession = (path, data) => safe(() => AsyncStorage.setItem(`session:${path}`, JSON.stringify(data)), null);
+export const getSession = (path) => safe(async () => {
+    let v = await AsyncStorage.getItem(sessionKey(path));
+    if (!v) {
+        const old = findOldSessionKey(await AsyncStorage.getAllKeys(), path);
+        if (old) v = await AsyncStorage.getItem(old);
+    }
+    return v ? rebaseSession(JSON.parse(v), FileSystem.documentDirectory) : null;
+}, null);
+export const setSession = (path, data) => safe(() => AsyncStorage.setItem(sessionKey(path), JSON.stringify(data)), null);
 // Split into two distinct features per user request: this one is the
 // original per-track dynamics compressor (WITHIN a track) — kept on the
 // same 'vol_norm' storage key so nobody's existing setting gets reset.
@@ -294,7 +303,7 @@ export const setCustomEQ = (c) => safe(async () => {
     await AsyncStorage.setItem('custom_eq', JSON.stringify(clean));
     await writeBackup({ custom_eq: clean });
 }, null);
-export const getLastSession = () => safe(() => AsyncStorage.getItem('last_session').then(v => v ? JSON.parse(v) : null), null);
+export const getLastSession = () => safe(() => AsyncStorage.getItem('last_session').then(v => v ? rebaseLastSession(JSON.parse(v), FileSystem.documentDirectory) : null), null);
 export const setLastSession = (d) => safe(() => AsyncStorage.setItem('last_session', JSON.stringify(d)), null);
 
 // Best-effort resilience for playlist order/covers looking inconsistent
@@ -685,8 +694,15 @@ export const getSongPillShadow = () => safe(() => AsyncStorage.getItem('song_pil
 export const setSongPillShadow = (v) => safe(() => AsyncStorage.setItem('song_pill_shadow', String(v)), null);
 // Which of the Player's four top-right buttons are shown (all on by default).
 // Only affects the Player screen; EQ and Queue stay reachable elsewhere.
-export const getPlayerBtn = (name) => safe(() => AsyncStorage.getItem(`player_btn_${name}`).then(v => v !== '0'), true);
+// Every button is shown unless turned off, except Picture in Picture, which is off until turned on.
+export const getPlayerBtn = (name) => (name === 'pip'
+    ? safe(() => AsyncStorage.getItem('player_btn_pip').then(v => v === '1'), false)
+    : safe(() => AsyncStorage.getItem(`player_btn_${name}`).then(v => v !== '0'), true));
 export const setPlayerBtn = (name, v) => safe(() => AsyncStorage.setItem(`player_btn_${name}`, v ? '1' : '0'), null);
+// What the Picture in Picture window shows.
+export const PIP_CONTENTS = ['lyrics', 'cover', 'both'];
+export const getPipContent = () => safe(() => AsyncStorage.getItem('pip_content').then(v => (PIP_CONTENTS.includes(v) ? v : 'lyrics')), 'lyrics');
+export const setPipContent = (v) => safe(() => AsyncStorage.setItem('pip_content', v), null);
 
 // Colored top bars on the three main screens (Playlists, All Songs, Settings).
 export const getTopBarColor = () => safe(() => AsyncStorage.getItem('top_bar_color').then(v => v !== 'false'), true);
@@ -828,6 +844,9 @@ export const setLyricsOffsetSec = (v) => safe(() => AsyncStorage.setItem('lyrics
 // empty line of space. 0 = off.
 export const getLyricsGapSec = () => safe(() => AsyncStorage.getItem('lyrics_gap_sec').then(v => v !== null ? parseFloat(v) : 0), 0);
 export const setLyricsGapSec = (v) => safe(() => AsyncStorage.setItem('lyrics_gap_sec', String(v)), null);
+// Lyric text size in points (the Player), in steps of 4.
+export const getLyricsSize = () => safe(() => AsyncStorage.getItem('lyrics_size').then(normalizeLyricSize), DEFAULT_LYRIC_SIZE);
+export const setLyricsSize = (v) => safe(() => AsyncStorage.setItem('lyrics_size', String(normalizeLyricSize(v))), null);
 // Small arrows at the left and right edge showing which line the lyrics are on.
 export const getLyricsArrows = () => safe(() => AsyncStorage.getItem('lyrics_arrows').then(v => v === '1'), false);
 export const setLyricsArrows = (v) => safe(() => AsyncStorage.setItem('lyrics_arrows', v ? '1' : '0'), null);
@@ -1785,7 +1804,7 @@ export const exportAllSettings = async () => {
     // them away, and import could never restore them.
     // Added this round: corners (Sharp/Default/Round) — a live appearance
     // setting, so it has to survive export/import like cover_shape does.
-    const keys = ['theme_id', 'base_color_id', 'base_color_id_pre_light', 'shuffle_mode', 'shuffle_on', 'crossfade', 'crossfade_enabled', 'crossfade_duration', 'crossfade_duration_eot', 'crossfade_duration_skip', 'skip_crossfade', 'vol_norm', 'between_track_norm', 'stats_range', 'silence_trim', 'audio_ramp', 'ramp_on_pause', 'custom_eq_presets', 'hidden_eq_presets', 'eq_preset_overrides', 'eq_builtin_preamps', 'eq_preset_order', 'custom_eq', 'song_eq', 'playlist_eq', 'eq_layering', 'preamp_db', 'eq:global', 'spatial_width', 'spatial_balance', 'mono_audio', 'show_premade_settings', 'show_play_count', 'show_song_covers', 'keep_priority_on_switch', 'artist_separator', 'lyrics_mode', 'lyrics_resync_sec', 'lyrics_offset_sec', 'lyrics_gap_sec', 'lyrics_arrows', 'lyrics_over_cover', 'cover_under_effect', 'prev_button_mode', 'restart_threshold_sec', 'album_from_folder', 'keep_screen_awake', 'status_bar', 'cover_shape', 'corners', 'cover_shadow', 'show_player_cover', 'last_session', 'show_playlist_track_count', 'show_playlist_titles', 'lyrics_scroll_locked', 'artist_display_join', 'dj_disc', 'dj_disc_auto', 'playback_rate', 'player_btn_sleep', 'player_btn_speed', 'player_btn_eq', 'player_btn_queue', 'player_btn_label', 'player_btn_back', 'top_bar_color', 'bottom_bar_color', 'bg_image_enabled', 'playlist_cover_shape', 'playlist_cover_shadow', 'playlist_cards', 'playlist_arrow', 'dj_disc_rpm', 'dj_disc_type', 'dj_disc_assist', 'dj_disc_touch', 'auto_show', 'viz_mode', 'player_viz_cover', 'player_viz_behind', 'use_volume_tags', 'settings_hidden_groups', 'player_outline', 'detail_outline', 'song_pill_shadow', 'mini_player_shadow', 'restart_threshold_unit', 'restart_threshold_pct', 'settings_mode', 'my_look', ...SIRI_KEYS.map(k => `siri_${k}`), ...UI_TOGGLE_NAMES.map(n => `ui_${n}`)];
+    const keys = ['theme_id', 'base_color_id', 'base_color_id_pre_light', 'shuffle_mode', 'shuffle_on', 'crossfade', 'crossfade_enabled', 'crossfade_duration', 'crossfade_duration_eot', 'crossfade_duration_skip', 'skip_crossfade', 'vol_norm', 'between_track_norm', 'stats_range', 'silence_trim', 'audio_ramp', 'ramp_on_pause', 'custom_eq_presets', 'hidden_eq_presets', 'eq_preset_overrides', 'eq_builtin_preamps', 'eq_preset_order', 'custom_eq', 'song_eq', 'playlist_eq', 'eq_layering', 'preamp_db', 'eq:global', 'spatial_width', 'spatial_balance', 'mono_audio', 'show_premade_settings', 'show_play_count', 'show_song_covers', 'keep_priority_on_switch', 'artist_separator', 'lyrics_mode', 'lyrics_resync_sec', 'lyrics_offset_sec', 'lyrics_gap_sec', 'lyrics_size', 'lyrics_arrows', 'lyrics_over_cover', 'cover_under_effect', 'prev_button_mode', 'restart_threshold_sec', 'album_from_folder', 'keep_screen_awake', 'status_bar', 'cover_shape', 'corners', 'cover_shadow', 'show_player_cover', 'last_session', 'show_playlist_track_count', 'show_playlist_titles', 'lyrics_scroll_locked', 'artist_display_join', 'dj_disc', 'dj_disc_auto', 'playback_rate', 'player_btn_sleep', 'player_btn_speed', 'player_btn_pip', 'pip_content', 'player_btn_eq', 'player_btn_queue', 'player_btn_label', 'player_btn_back', 'top_bar_color', 'bottom_bar_color', 'bg_image_enabled', 'playlist_cover_shape', 'playlist_cover_shadow', 'playlist_cards', 'playlist_arrow', 'dj_disc_rpm', 'dj_disc_type', 'dj_disc_assist', 'dj_disc_touch', 'auto_show', 'viz_mode', 'player_viz_cover', 'player_viz_behind', 'use_volume_tags', 'settings_hidden_groups', 'player_outline', 'detail_outline', 'song_pill_shadow', 'mini_player_shadow', 'restart_threshold_unit', 'restart_threshold_pct', 'settings_mode', 'my_look', ...SIRI_KEYS.map(k => `siri_${k}`), ...UI_TOGGLE_NAMES.map(n => `ui_${n}`)];
     const pairs = await AsyncStorage.multiGet(keys);
     const obj = {};
     pairs.forEach(([k, v]) => { if (v !== null) obj[k] = v; });
@@ -1857,7 +1876,7 @@ export const importAllSettings = async (jsonString) => {
     const obj = JSON.parse(jsonString);
     if (!obj || typeof obj !== 'object') throw new Error('Not a settings object');
 
-    const ONE_ZERO_KEYS = new Set(['dj_disc', 'dj_disc_auto', 'lyrics_arrows', 'lyrics_over_cover', 'player_btn_sleep', 'player_btn_speed', 'player_btn_eq', 'player_btn_queue', 'player_btn_label', 'player_btn_back', ...UI_TOGGLE_NAMES.map(n => `ui_${n}`)]);
+    const ONE_ZERO_KEYS = new Set(['dj_disc', 'dj_disc_auto', 'lyrics_arrows', 'lyrics_over_cover', 'player_btn_sleep', 'player_btn_speed', 'player_btn_pip', 'player_btn_eq', 'player_btn_queue', 'player_btn_label', 'player_btn_back', ...UI_TOGGLE_NAMES.map(n => `ui_${n}`)]);
     const BOOL_KEYS = new Set([
         'crossfade_enabled', 'vol_norm', 'between_track_norm', 'silence_trim',
         'ramp_on_pause', 'show_play_count', 'show_song_covers',
@@ -1881,6 +1900,7 @@ export const importAllSettings = async (jsonString) => {
         skip_crossfade: [0, 6], crossfade_duration: [0, 6], crossfade_duration_skip: [0, 6],
         audio_ramp: [0, 6],
         lyrics_resync_sec: [0, 6], lyrics_offset_sec: [-3, 3], lyrics_gap_sec: [0, 30],
+        lyrics_size: [16, 32],
         restart_threshold_sec: [0, 24],
         restart_threshold_pct: [0, 50],
         preamp_db: [-12, 12],
@@ -1905,7 +1925,7 @@ export const importAllSettings = async (jsonString) => {
         'theme_id', 'base_color_id', 'base_color_id_pre_light', 'shuffle_mode',
         'playlist_view_format', 'lyrics_mode',
         'prev_button_mode', 'restart_threshold_unit', 'cover_shape', 'corners', 'playlist_cover_shape',
-        'artist_display_join', 'dj_disc_rpm', 'dj_disc_type', 'auto_show', 'viz_mode', 'settings_mode', 'eq:global',
+        'artist_display_join', 'dj_disc_rpm', 'dj_disc_type', 'auto_show', 'viz_mode', 'settings_mode', 'eq:global', 'pip_content',
     ]);
     // EQ band range — imported from eq.js (EQ_MIN/EQ_MAX) so this can
     // never drift from what the sliders/native side actually support.

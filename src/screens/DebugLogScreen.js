@@ -6,6 +6,7 @@ import ScreenBackground from '../components/ScreenBackground';
 import { getDebugLogLines, clearDebugLog, subscribeDebugLog, getPreviousSession } from '../utils/debugLog';
 import { compactEntries, entryText, fmtClock } from '../utils/debugLogFormat';
 import { useCorners } from '../utils/corners';
+import AudioEngine from '../native/AudioEngine';
 
 // Only the newest entries are mounted (the whole buffer is still shared).
 const MAX_RENDER = 400;
@@ -150,6 +151,15 @@ export default function DebugLogScreen({ navigation }) {
                 </View>
             </View>
 
+            {/* Temporary PiP proof of concept for update 35, step 2. Remove in step 9. */}
+            <View style={[s.shareRow, { marginTop: 8 }]}>
+                <TouchableOpacity style={[s.shareBtn, s.shareBtnOutline, { borderRadius: corner('button', 14), borderColor: theme.accent }]} onPress={() => { AudioEngine.pipStart().then(r => console.log('[PIP] start state', r)).catch(e => console.log('[PIP] start failed', e?.message || String(e))); }} activeOpacity={0.8}>
+                    <Text style={[s.shareBtnText, { color: theme.accent }]}>Start PiP</Text>
+                </TouchableOpacity>
+                <TouchableOpacity style={[s.shareBtn, s.shareBtnOutline, { borderRadius: corner('button', 14), borderColor: theme.accent }]} onPress={() => { AudioEngine.pipStop().then(r => console.log('[PIP] stop state', r)).catch(e => console.log('[PIP] stop failed', e?.message || String(e))); }} activeOpacity={0.8}>
+                    <Text style={[s.shareBtnText, { color: theme.accent }]}>Stop PiP</Text>
+                </TouchableOpacity>
+            </View>
             <View style={[s.shareRow, { marginBottom: insets.bottom + 12 }]}>
                 <TouchableOpacity style={[s.shareBtn, s.shareBtnOutline, { borderRadius: corner('button', 14), borderColor: theme.accent }]} onPress={() => share(120000)} activeOpacity={0.8}>
                     <Text style={[s.shareBtnText, { color: theme.accent }]}>Last 2 min</Text>

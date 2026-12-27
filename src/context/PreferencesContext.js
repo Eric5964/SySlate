@@ -26,7 +26,7 @@ import {
     getPlayerBtn, setPlayerBtn,
     getLyricsResyncSec, setLyricsResyncSec as persistLyricsResyncSec,
     getLyricsOffsetSec, setLyricsOffsetSec as persistLyricsOffsetSec,
-    getLyricsGapSec, setLyricsGapSec as persistLyricsGapSec,
+    getLyricsGapSec, setLyricsGapSec as persistLyricsGapSec, getLyricsSize, setLyricsSize as persistLyricsSize, getPipContent, setPipContent as persistPipContent,
     getLyricsArrows, setLyricsArrows as persistLyricsArrows,
     getLyricsOverCover, setLyricsOverCover as persistLyricsOverCover,
     getCoverUnderEffect, setCoverUnderEffect as persistCoverUnderEffect,
@@ -96,10 +96,12 @@ const Ctx = createContext({
     playerOutline: false, setPlayerOutline: () => { },
     detailOutline: false, setDetailOutline: () => { },
     songPillShadow: false, setSongPillShadow: () => { },
-    playerBtns: { sleep: true, speed: true, eq: true, queue: true, label: true, back: true }, setPlayerBtnShown: () => { },
+    playerBtns: { sleep: true, speed: true, pip: false, eq: true, queue: true, label: true, back: true }, setPlayerBtnShown: () => { },
+    pipContent: 'lyrics', setPipContent: () => { },
     lyricsResyncSec: 2, setLyricsResyncSec: () => { },
     lyricsOffsetSec: 0, setLyricsOffsetSec: () => { },
     lyricsGapSec: 0, setLyricsGapSec: () => { },
+    lyricsSize: 24, setLyricsSize: () => { },
     lyricsArrows: false, setLyricsArrows: () => { },
     lyricsOverCover: false, setLyricsOverCover: () => { },
     coverUnderEffect: 'dim', setCoverUnderEffect: () => { },
@@ -174,7 +176,9 @@ export function PreferencesProvider({ children }) {
     const [playerOutline, setPlayerOutlineState] = useState(false);
     const [detailOutline, setDetailOutlineState] = useState(false);
     const [songPillShadow, setSongPillShadowState] = useState(false);
-    const [playerBtns, setPlayerBtns] = useState({ sleep: true, speed: true, eq: true, queue: true, label: true, back: true });
+    const [playerBtns, setPlayerBtns] = useState({ sleep: true, speed: true, pip: false, eq: true, queue: true, label: true, back: true });
+    const [pipContent, setPipContentState] = useState('lyrics');
+    const setPipContent = useCallback((v) => { setPipContentState(v); persistPipContent(v); }, []);
     const setPlayerBtnShown = useCallback((name, v) => {
         setPlayerBtns(prev => ({ ...prev, [name]: v }));
         setPlayerBtn(name, v);
@@ -182,6 +186,7 @@ export function PreferencesProvider({ children }) {
     const [lyricsResyncSec, setLyricsResyncSecState] = useState(2);
     const [lyricsOffsetSec, setLyricsOffsetSecState] = useState(0);
     const [lyricsGapSec, setLyricsGapSecState] = useState(0);
+    const [lyricsSize, setLyricsSizeState] = useState(24);
     const [lyricsArrows, setLyricsArrowsState] = useState(false);
     const [lyricsOverCover, setLyricsOverCoverState] = useState(false);
     const [coverUnderEffect, setCoverUnderEffectState] = useState('dim');
@@ -257,10 +262,12 @@ export function PreferencesProvider({ children }) {
         getPlayerOutline().then(setPlayerOutlineState);
         getDetailOutline().then(setDetailOutlineState);
         getSongPillShadow().then(setSongPillShadowState);
-        ['sleep', 'speed', 'eq', 'queue', 'label', 'back'].forEach(n => getPlayerBtn(n).then(v => setPlayerBtns(prev => ({ ...prev, [n]: v }))));
+        getPipContent().then(setPipContentState);
+        ['sleep', 'speed', 'pip', 'eq', 'queue', 'label', 'back'].forEach(n => getPlayerBtn(n).then(v => setPlayerBtns(prev => ({ ...prev, [n]: v }))));
         getLyricsResyncSec().then(setLyricsResyncSecState);
         getLyricsOffsetSec().then(setLyricsOffsetSecState);
         getLyricsGapSec().then(setLyricsGapSecState);
+        getLyricsSize().then(setLyricsSizeState);
         getLyricsArrows().then(setLyricsArrowsState);
         getLyricsOverCover().then(setLyricsOverCoverState);
         getCoverUnderEffect().then(setCoverUnderEffectState);
@@ -398,6 +405,7 @@ export function PreferencesProvider({ children }) {
         persistLyricsResyncSec(v);
     }, []);
     const setLyricsGapSec = useCallback((v) => { setLyricsGapSecState(v); persistLyricsGapSec(v); }, []);
+    const setLyricsSize = useCallback((v) => { setLyricsSizeState(v); persistLyricsSize(v); }, []);
     const setLyricsArrows = useCallback((v) => { setLyricsArrowsState(v); persistLyricsArrows(v); }, []);
     const setLyricsOverCover = useCallback((v) => { setLyricsOverCoverState(v); persistLyricsOverCover(v); }, []);
     const setCoverUnderEffect = useCallback((v) => { const next = v === 'auto' ? 'dim' : v; setCoverUnderEffectState(next); persistCoverUnderEffect(next); }, []);
@@ -527,10 +535,11 @@ export function PreferencesProvider({ children }) {
         djDiscType, setDjDiscType, djDiscAssist, setDjDiscAssist,
         djDiscRpm, setDjDiscRpm, discRpmValue: djDiscRpm === '0' ? 100 / 3 : (DISC_RPMS[djDiscRpm] || 100 / 3),
         playerOutline, setPlayerOutline, detailOutline, setDetailOutline, songPillShadow, setSongPillShadow,
-        playerBtns, setPlayerBtnShown,
+        playerBtns, setPlayerBtnShown, pipContent, setPipContent,
         lyricsResyncSec, setLyricsResyncSec,
         lyricsOffsetSec, setLyricsOffsetSec,
         lyricsGapSec, setLyricsGapSec,
+        lyricsSize, setLyricsSize,
         lyricsArrows, setLyricsArrows,
         lyricsOverCover, setLyricsOverCover,
         coverUnderEffect, setCoverUnderEffect,
@@ -563,8 +572,8 @@ export function PreferencesProvider({ children }) {
         playlistArrow, setPlaylistArrow,
         ui, setUiShown,
     }), [
-        showPlayCount, showSongCovers, artistSeparator, lyricsMode, lyricsOn, djDisc, autoShow, playerRotation, vizMode, playerVizCover, playerVizBehind, djDiscTouch, discSpinOn, autoShowLyrics, autoShowDisc, miniPlayerShadow, useVolumeTags, djDiscType, djDiscAssist, djDiscRpm, playerOutline, detailOutline, songPillShadow, playerBtns,
-        lyricsResyncSec, lyricsOffsetSec, lyricsGapSec, lyricsArrows, lyricsOverCover, coverUnderEffect, keepScreenAwake, siri, statusBar, coverShape, corners, showPlayerCover, coverShadow,
+        showPlayCount, showSongCovers, artistSeparator, lyricsMode, lyricsOn, djDisc, autoShow, playerRotation, vizMode, playerVizCover, playerVizBehind, djDiscTouch, discSpinOn, autoShowLyrics, autoShowDisc, miniPlayerShadow, useVolumeTags, djDiscType, djDiscAssist, djDiscRpm, playerOutline, detailOutline, songPillShadow, playerBtns, pipContent,
+        lyricsResyncSec, lyricsOffsetSec, lyricsGapSec, lyricsSize, lyricsArrows, lyricsOverCover, coverUnderEffect, keepScreenAwake, siri, statusBar, coverShape, corners, showPlayerCover, coverShadow,
         backgroundImageEnabled, backgroundImageUri,
         crossfadeEnabled, crossfadeDuration, crossfadeDurationEndOfTrack, withinTrackNorm, preAmp, spatialWidth, spatialBalance, monoAudio, betweenTrackNorm, silenceTrim,
         showPlaylistTrackCount, showPlaylistTitles, lyricsScrollLocked, artistDisplayJoin,

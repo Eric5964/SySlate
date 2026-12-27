@@ -334,8 +334,10 @@ export default function AllSongsScreen() {
                     viewabilityConfig={viewCfg}
                     extraData={vizExtra}
                     keyExtractor={songKey}
-                    contentContainerStyle={{ paddingTop: topBarColor ? TOP_FADE : hdrH, paddingBottom: 150 }}
+                    contentContainerStyle={{ paddingTop: topBarColor ? TOP_FADE : hdrH, paddingBottom: 168 }}
                     scrollIndicatorInsets={topBarColor ? undefined : { top: hdrH }}
+                    automaticallyAdjustKeyboardInsets
+                    keyboardShouldPersistTaps="handled"
                     // A smaller first window and a narrower render window keep
                     // the initial mount and each scroll batch cheaper. Rows
                     // are a uniform height, so this does not

@@ -25,6 +25,7 @@ let lastSeekAt = 0;
 export const Event = {
     PlaybackState: 'PlaybackState',
     PlaybackTrackChanged: 'PlaybackTrackChanged',
+    PipState: 'PipState',
     // The output the sound goes to changed (a car or headphones connected, ...). Burst-prone: look again after a moment.
     OutputRouteChanged: 'OutputRouteChanged',
     PlaybackProgressUpdated: 'PlaybackProgressUpdated',
@@ -98,6 +99,12 @@ const AudioEngine = {
     ackSiriPending: (id, result) => (NativeAudioEngine.ackSiriPending ? NativeAudioEngine.ackSiriPending(id, result || 'ok') : Promise.resolve(null)),
     runSiriPlayback: (command) => (NativeAudioEngine.runSiriPlayback ? NativeAudioEngine.runSiriPlayback(command) : Promise.resolve(null)),
     getAppIcon: () => (NativeAudioEngine.getAppIcon ? NativeAudioEngine.getAppIcon() : Promise.resolve(null)),
+    // Picture in Picture (see services/pip.js). An older build has none of these.
+    pipSupported: () => !!NativeAudioEngine.pipStart,
+    pipStart: () => (NativeAudioEngine.pipStart ? NativeAudioEngine.pipStart() : Promise.resolve(false)),
+    pipStop: () => (NativeAudioEngine.pipStop ? NativeAudioEngine.pipStop() : Promise.resolve(null)),
+    pipSetOptions: (options) => (NativeAudioEngine.pipSetOptions ? NativeAudioEngine.pipSetOptions(options) : Promise.resolve(null)),
+    pipSetSongs: (songs) => (NativeAudioEngine.pipSetSongs ? NativeAudioEngine.pipSetSongs(songs) : Promise.resolve(null)),
     setAppIcon: (name) => (NativeAudioEngine.setAppIcon ? NativeAudioEngine.setAppIcon(name || '') : Promise.reject(new Error('Needs a new build.'))),
     updateOptions: (options = {}) => NativeAudioEngine.updateOptions(options),
 
@@ -246,6 +253,7 @@ export default AudioEngine;
 const xfEstimate = { on: false, sec: 0 };
 let lastPlaybackState = State.None;
 let lastProgress = null;   // { position, duration, buffered, id, qid, at }
+let lastTrackChange = null;   // newest PlaybackTrackChanged { position, duration, id, qid, at }
 let lastGoodReading = null;   // newest reading with a real duration, any song
 // Small "recent state per song" maps below: each queue item adds an entry and nothing removed them, so a long session
 // kept every song it had ever played. They only matter for the last few songs, so the oldest entry goes past 200.
@@ -255,6 +263,8 @@ const boundedMap = (max = 200) => {
     m.set = (k, v) => { if (!m.has(k) && m.size >= max) m.delete(m.keys().next().value); return set(k, v); };
     return m;
 };
+const lastGoodByKey = boundedMap();  // slot/id key -> last real reading for that song
+const songKey = (id, qid) => qid ? `q:${qid}` : (id ? `i:${id}` : '');
 const zeroHolds = boundedMap();  // song key -> first unconfirmed 0:00 reading
 // A 0:00 that already sat through its hold (in smoothReading) is real: matchProgress must not hold it a second time.
 const zeroAccepted = boundedMap();  // song key -> time the hold ended
@@ -332,6 +342,7 @@ try {
         if (announcedLength.size > 16) announcedLength.clear();
         announcedLength.set(songKey(e.id, qid), { duration: e.duration, at: now });
         lastProgress = r;
+        lastTrackChange = r;
         lastGoodReading = r;
         lastGoodByKey.set(songKey(e.id, qid), { position: r.position, duration: r.duration, at: now, id: e.id, qid });
         zeroHolds.delete(songKey(e.id, qid));
@@ -339,11 +350,12 @@ try {
     emitter.addListener(Event.PlaybackProgressUpdated, (p) => {
         if (!p) return;
         const s = smoothReading(withRightLength(p));
-        if (s && s.duration > 0) {
+        const real = !!(s && s.duration > 0 && !s.stale && !s.held && !s.estimated && !s.foreign);
+        if (real) {
             lastProgress = { ...s, at: Date.now() };
             // Also the song's own last known spot. These messages keep coming while the app is in the background, when the
             // screens do not ask; without this, a song that changed back there opened at its start and then jumped.
-            if (s.id && !s.stale && !s.held && s.position > 0.05) {
+            if (s.id && s.position > 0.05) {
                 lastGoodByKey.set(songKey(s.id, s.qid || undefined), { position: s.position, duration: s.duration, at: Date.now(), id: s.id, qid: s.qid || undefined });
             }
         }
@@ -354,15 +366,22 @@ try {
 // The newest position reading the engine pushed (about every quarter second), with the time it arrived. The progress bar
 // uses it to start a new song's bar at its real spot at once (a crossfade flips the song halfway through).
 export function peekLastProgress() { return lastProgress; }
+// The newest PlaybackTrackChanged message (the song change's own position), kept apart from
+// lastProgress because later progress messages overwrite that one.
+export function peekLastTrackChange() { return lastTrackChange; }
+// The newest real reading remembered for a song (used to place a song that changed while away).
+export function peekLastGoodReading(id, qid) {
+    if (qid) { const q = lastGoodByKey.get(`q:${qid}`); if (q) return q; }
+    if (id) { const d = lastGoodByKey.get(`i:${id}`); if (d) return d; }
+    return null;
+}
 
 const CROSSFADE_ESTIMATE_MAX_MS = 6000;
 // Per-showing state, keyed by song id: two consumers (Player, mini player, lyrics) call matchProgress for the same
 // song, and an old consumer can briefly still name the previous song. One shared object used to be reset backwards by
 // whichever call came last, which restarted the crossfade estimate and the stale-confirmation window.
 const displaySince = boundedMap();   // id -> { at, startAt }
-const lastGoodByKey = boundedMap();  // slot/id key -> last real reading for that song
 const foreignByKey = boundedMap();   // slot/id key -> { key, since } for readings naming another song
-const songKey = (id, qid) => qid ? `q:${qid}` : (id ? `i:${id}` : '');
 const displayFor = (id, now) => {
     let d = displaySince.get(id);
     if (!d) {
@@ -494,7 +513,9 @@ export function matchProgress(p, expectQid, fallbackDuration = 0, expectId) {
 
     const result = { ...p, at: p.at ?? nowMs };
     if (duration !== p.duration) { result.duration = duration; result.buffered = duration; }
-    if (key && duration > 0) {
+    const real = !p.held && !p.stale && !p.estimated && !p.foreign
+        && !result.held && !result.stale && !result.estimated && !result.foreign;
+    if (key && duration > 0 && real) {
         lastGoodByKey.set(key, { position: result.position, duration, at: nowMs, id: result.id || expectId, qid: result.qid || expectQid });
     }
     return result;
@@ -546,7 +567,9 @@ export function useProgress(updateInterval = 1000) {
                 // the position instead of comparing against a reading that can be half a second old.
                 const at = s && s.held ? now : Math.round((askedAt + now) / 2);
                 const stamped = s ? { ...s, at } : s;
-                if (stamped && stamped.duration > 0) lastProgress = { ...stamped };
+                const real = !!(stamped && stamped.duration > 0
+                    && !stamped.stale && !stamped.held && !stamped.estimated && !stamped.foreign);
+                if (real) lastProgress = { ...stamped };
                 // While the restored song is still loading the engine can
                 // answer 0/0. Do not replace a known position and duration
                 // for the same song with that; the quick follow-up ticks pick
@@ -559,7 +582,8 @@ export function useProgress(updateInterval = 1000) {
                 // A real reading for the restored song is what the seed was standing in for: retire it now.
                 // Do not retire it on a held 0:00 — that is the restored position being carried across a loading gap.
                 const seed = getProgressSeed();
-                if (seed && s && s.duration > 0 && s.id && !s.stale && !s.held) setProgressSeed(null, 'real engine reading');
+                if (seed && s && s.duration > 0 && s.id && !s.stale && !s.held && !s.estimated && !s.foreign
+                    && sameSong(seed, s)) setProgressSeed(null, 'real engine reading');
             }).catch(() => { });
         };
         tick();

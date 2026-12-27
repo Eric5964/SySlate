@@ -373,7 +373,7 @@ export default function SettingsScreen() {
             setImportFile({ name: a.name || 'settings file', text });
         } catch (e) { Alert.alert('Could not read the file', String(e?.message ?? e)); }
     };
-    const { showPlayCount, setShowPlayCount, showSongCovers, setShowSongCovers, artistSeparator, setArtistSeparator, lyricsOn, setLyricsOn, djDisc, setDjDisc, autoShow, setAutoShow, playerRotation, setPlayerRotation, vizMode, setVizMode, playerVizCover, setPlayerVizCover, playerVizBehind, setPlayerVizBehind, djDiscTouch, setDjDiscTouch, setMiniPlayerShadow, useVolumeTags, setUseVolumeTags, shadowsRaw, djDiscRpm, setDjDiscRpm, djDiscType, setDjDiscType, djDiscAssist, setDjDiscAssist, playerOutline, setPlayerOutline, detailOutline, setDetailOutline, setSongPillShadow, playerBtns, setPlayerBtnShown, lyricsResyncSec, setLyricsResyncSec, lyricsOffsetSec, setLyricsOffsetSec, lyricsGapSec, setLyricsGapSec, lyricsArrows, setLyricsArrows, lyricsOverCover, setLyricsOverCover, coverUnderEffect, setCoverUnderEffect, keepScreenAwake, setKeepScreenAwake, siri, setSiri, statusBar, setStatusBar, corners, setCorners, showPlayerCover, setShowPlayerCover, setCoverShadow, backgroundImageEnabled, setBackgroundImageEnabled, backgroundImageUri, setBackgroundImageUri, crossfadeEnabled, setCrossfadeEnabled, crossfadeDuration, setCrossfadeDuration, crossfadeDurationEndOfTrack, setCrossfadeDurationEndOfTrack, withinTrackNorm, setWithinTrackNorm, betweenTrackNorm, setBetweenTrackNorm, silenceTrim, setSilenceTrim, preAmp, spatialWidth, setSpatialWidth, spatialBalance, setSpatialBalance, monoAudio, setMonoAudio, showPlaylistTrackCount, setShowPlaylistTrackCount, showPlaylistTitles, setShowPlaylistTitles, lyricsScrollLocked, setLyricsScrollLocked, artistDisplayJoin, setArtistDisplayJoin, topBarColor, setTopBarColor, bottomBarColor, setBottomBarColor, setPlaylistCoverShadow, playlistCards, setPlaylistCards, playlistArrow, setPlaylistArrow, ui, setUiShown } = usePreferences();
+    const { showPlayCount, setShowPlayCount, showSongCovers, setShowSongCovers, artistSeparator, setArtistSeparator, lyricsOn, setLyricsOn, djDisc, setDjDisc, autoShow, setAutoShow, playerRotation, setPlayerRotation, vizMode, setVizMode, playerVizCover, setPlayerVizCover, playerVizBehind, setPlayerVizBehind, djDiscTouch, setDjDiscTouch, setMiniPlayerShadow, useVolumeTags, setUseVolumeTags, shadowsRaw, djDiscRpm, setDjDiscRpm, djDiscType, setDjDiscType, djDiscAssist, setDjDiscAssist, playerOutline, setPlayerOutline, detailOutline, setDetailOutline, setSongPillShadow, playerBtns, setPlayerBtnShown, pipContent, setPipContent, lyricsResyncSec, setLyricsResyncSec, lyricsOffsetSec, setLyricsOffsetSec, lyricsGapSec, setLyricsGapSec, lyricsSize, setLyricsSize, lyricsArrows, setLyricsArrows, lyricsOverCover, setLyricsOverCover, coverUnderEffect, setCoverUnderEffect, keepScreenAwake, setKeepScreenAwake, siri, setSiri, statusBar, setStatusBar, corners, setCorners, showPlayerCover, setShowPlayerCover, setCoverShadow, backgroundImageEnabled, setBackgroundImageEnabled, backgroundImageUri, setBackgroundImageUri, crossfadeEnabled, setCrossfadeEnabled, crossfadeDuration, setCrossfadeDuration, crossfadeDurationEndOfTrack, setCrossfadeDurationEndOfTrack, withinTrackNorm, setWithinTrackNorm, betweenTrackNorm, setBetweenTrackNorm, silenceTrim, setSilenceTrim, preAmp, spatialWidth, setSpatialWidth, spatialBalance, setSpatialBalance, monoAudio, setMonoAudio, showPlaylistTrackCount, setShowPlaylistTrackCount, showPlaylistTitles, setShowPlaylistTitles, lyricsScrollLocked, setLyricsScrollLocked, artistDisplayJoin, setArtistDisplayJoin, topBarColor, setTopBarColor, bottomBarColor, setBottomBarColor, setPlaylistCoverShadow, playlistCards, setPlaylistCards, playlistArrow, setPlaylistArrow, ui, setUiShown } = usePreferences();
     const topPad = useTopPad();
     const [hdrH, onHdrLayout] = useMeasuredHeight(topPad + 48 + TOP_FADE);
 
@@ -436,9 +436,44 @@ export default function SettingsScreen() {
     const [floorH, setFloorH] = useState(0);
     const pageY = useRef(0);
     const pageH = useRef(0);
-    const bottomInView = () => (pageY.current > 0 ? pageY.current + pageH.current : 0);
+    // automaticallyAdjustKeyboardInsets adds the keyboard overlap as native contentInset; the held-height floor is content
+    // height, so it must leave that overlap out or holding a setting while typing would add a keyboard-sized blank tail.
+    const keyboardInsetRef = useRef(0);
+    const keyboardSeqRef = useRef(0);
+    const bottomInView = () => (pageY.current > 0 ? Math.max(0, pageY.current + pageH.current - keyboardInsetRef.current) : 0);
     const holdPlace = () => setFloorH(bottomInView());
+    const held = (fn) => (v) => { holdPlace(); fn(v); };   // for switches that are not built by the shared row
     const relaxFloor = () => setFloorH(f => (f ? Math.min(f, bottomInView()) : 0));
+    useEffect(() => {
+        if (Platform.OS !== 'ios') return undefined;
+        let alive = true;
+        const measureInset = (e) => {
+            const screenY = e?.endCoordinates?.screenY;
+            if (typeof screenY !== 'number') return;
+            const seq = ++keyboardSeqRef.current;
+            const apply = (bottom) => {
+                if (!alive || seq !== keyboardSeqRef.current) return;
+                keyboardInsetRef.current = Math.max(0, bottom - screenY);
+            };
+            const node = scrollRef.current;
+            if (node && typeof node.measureInWindow === 'function') {
+                node.measureInWindow((x, y, w, h) => apply(y + h));
+            } else {
+                apply(pageH.current);
+            }
+        };
+        const hide = () => {
+            keyboardSeqRef.current++;
+            keyboardInsetRef.current = 0;
+            setFloorH(f => (f ? Math.max(f, pageY.current > 0 ? pageY.current + pageH.current : 0) : 0));
+        };
+        const subs = [
+            Keyboard.addListener('keyboardWillChangeFrame', measureInset),
+            Keyboard.addListener('keyboardWillShow', measureInset),
+            Keyboard.addListener('keyboardWillHide', hide),
+        ];
+        return () => { alive = false; subs.forEach(sub => sub.remove()); };
+    }, []);
     const [hiddenGroups, setHiddenGroupsState] = useState([]);
     useEffect(() => { getHiddenGroups().then(setHiddenGroupsState); }, []);
     useEffect(() => { setFloorH(0); }, [q]);
@@ -468,6 +503,8 @@ export default function SettingsScreen() {
     useEffect(() => { setLyricsOffsetLocal(lyricsOffsetSec); }, [lyricsOffsetSec]);
     const [lyricsGapLocal, setLyricsGapLocal] = useState(lyricsGapSec);
     useEffect(() => { setLyricsGapLocal(lyricsGapSec); }, [lyricsGapSec]);
+    const [lyricsSizeLocal, setLyricsSizeLocal] = useState(lyricsSize);
+    useEffect(() => { setLyricsSizeLocal(lyricsSize); }, [lyricsSize]);
     // Crossfade Duration was the one slider in this screen calling the real
     // (persisting + native-bridge) setter directly from onValueChange,
     // instead of mirroring locally like every other slider here and only
@@ -1015,13 +1052,14 @@ export default function SettingsScreen() {
         playlistsScreen: () => ['pl_layout', 'pl_reload'].forEach(n => setUiShown(n, true)),
         allSongsScreen: () => ['as_eq', 'as_queue'].forEach(n => setUiShown(n, true)),
         playlistScreen: () => { ['pd_back', 'pd_search', 'pd_eq', 'pd_queue', 'pd_cover', 'pd_play', 'pd_shuffle', 'pd_hours'].forEach(n => setUiShown(n, true)); setDetailOutline(false); },
-        playerButtons: () => ['sleep', 'speed', 'eq', 'queue', 'back', 'label'].forEach(n => setPlayerBtnShown(n, true)),
+        playerButtons: () => { ['sleep', 'speed', 'eq', 'queue', 'back', 'label'].forEach(n => setPlayerBtnShown(n, true)); setPlayerBtnShown('pip', false); setPipContent('lyrics'); },
         playerCover: () => {
             setShowPlayerCover(true); setCoverShadow(true); setPlayerOutline(false);
             setPlayerVizCover(false); setPlayerVizBehind(false);
             setAutoShow('cover'); setLyricsOn(true); setDjDisc(false); setDjDiscTouch(true); setDjDiscRpm('33'); setDjDiscType('vinyl'); setDjDiscAssist(true);
             setLyricsResyncLocal(2); setLyricsResyncSec(2);
             setLyricsOffsetLocal(0); setLyricsOffsetSec(0);
+            setLyricsSizeLocal(24); setLyricsSize(24);
             setLyricsGapLocal(0); setLyricsGapSec(0); setLyricsArrows(false); setLyricsOverCover(false); setCoverUnderEffect('dim');
             setLyricsScrollLocked(false);
         },
@@ -1053,7 +1091,7 @@ export default function SettingsScreen() {
     const askGroupReset = (key, title) => Alert.alert(
         `Reset ${title}?`,
         `${GROUP_RESET_NOTE[key]} Nothing outside ${title} changes.`,
-        [{ text: 'Cancel', style: 'cancel' }, { text: 'Reset', style: 'destructive', onPress: groupResetters[key] }]
+        [{ text: 'Cancel', style: 'cancel' }, { text: 'Reset', style: 'destructive', onPress: held(() => groupResetters[key]()) }]
     );
     // One button for all of the above. Asks twice, because it is a lot to undo.
     const resetEverything = () => {
@@ -1068,7 +1106,7 @@ export default function SettingsScreen() {
                         'Your music, playlists, cover pictures, EQ presets, colors, background and play counts are not touched. This cannot be undone.',
                         [
                             { text: 'Cancel', style: 'cancel' },
-                            { text: 'Yes, reset all', style: 'destructive', onPress: () => Object.values(resetters).forEach(fn => fn()) },
+                            { text: 'Yes, reset all', style: 'destructive', onPress: held(() => Object.values(resetters).forEach(fn => fn())) },
                         ]
                     ),
                 },
@@ -1192,7 +1230,11 @@ export default function SettingsScreen() {
                 ref={scrollRef}
                 // Lets sliders know when the page is moving, so they do not
                 // grab the finger while it scrolls.
-                onScroll={(e) => { pageY.current = e.nativeEvent.contentOffset.y; noteScroll(pageY.current); }}
+                onScroll={(e) => {
+                    pageY.current = e.nativeEvent.contentOffset.y; noteScroll(pageY.current);
+                    // Back at the top (also by tapping the tab, which ends no drag): the held height is not needed.
+                    if (pageY.current <= 0) setFloorH(0);
+                }}
                 scrollEventThrottle={16}
                 onLayout={(e) => { pageH.current = e.nativeEvent.layout.height; }}
                 onScrollEndDrag={relaxFloor}
@@ -1210,6 +1252,8 @@ export default function SettingsScreen() {
                 style={topBarColor ? { marginTop: -TOP_FADE } : null}
                 contentContainerStyle={{ paddingTop: topBarColor ? TOP_FADE : hdrH, paddingBottom: 160, minHeight: floorH || undefined }}
                 scrollIndicatorInsets={topBarColor ? undefined : { top: hdrH }}
+                automaticallyAdjustKeyboardInsets
+                keyboardShouldPersistTaps="handled"
             >
                 <SettingsViewCtx.Provider value={{ mode, q }}>
                 <View style={s.modeBar}>
@@ -1323,7 +1367,7 @@ export default function SettingsScreen() {
                         </TouchableOpacity>
                         <View style={{ flex: 2, alignItems: 'center', justifyContent: 'center', marginHorizontal: 7 }}>
                             <View style={{ width: 64, height: 31 }}>
-                                <LiveSwitch value={showPremadeInSettings} onValueChange={togglePremadeInSettings}
+                                <LiveSwitch value={showPremadeInSettings} onValueChange={held(togglePremadeInSettings)}
                                     trackColor={{ false: '#222', true: theme.accent }} thumbColor="#fff" />
                             </View>
                             <Text style={{ color: base.textFaint, fontSize: 11, marginTop: 5, textAlign: 'center', alignSelf: 'stretch' }} numberOfLines={1} adjustsFontSizeToFit>Show premade</Text>
@@ -1364,7 +1408,7 @@ export default function SettingsScreen() {
                             <Text style={s.toggleLabel}>Specialized EQs</Text>
                             <Text style={s.toggleSub}>Own EQ per song or playlist. Song beats playlist. Off keeps them, unused.</Text>
                         </View>
-                        <LiveSwitch value={eqLayerOn} onValueChange={v => { setEqLayerOn(v); setEQLayering(v); }}
+                        <LiveSwitch value={eqLayerOn} onValueChange={held(v => { setEqLayerOn(v); setEQLayering(v); })}
                             trackColor={{ false: '#222', true: theme.accent }} thumbColor="#fff" />
                     </View>
                 </Section>
@@ -1398,7 +1442,7 @@ export default function SettingsScreen() {
                             <Text style={s.toggleLabel}>Crossfade</Text>
                             <Text style={s.toggleSub}>Overlap one song into the next</Text>
                         </View>
-                        <LiveSwitch value={crossfadeEnabled} onValueChange={setCrossfadeEnabled}
+                        <LiveSwitch value={crossfadeEnabled} onValueChange={held(setCrossfadeEnabled)}
                             trackColor={{ false: '#222', true: theme.accent }} thumbColor="#fff" />
                     </View>
                     {crossfadeEnabled ? (
@@ -1481,7 +1525,7 @@ export default function SettingsScreen() {
                             <Text style={s.toggleLabel}>Ramp on Pause</Text>
                             <Text style={s.toggleSub}>Fade out on pause</Text>
                         </View>
-                        <LiveSwitch value={rampPause} onValueChange={v => { setRampPause(v); setRampOnPause(v); }}
+                        <LiveSwitch value={rampPause} onValueChange={held(v => { setRampPause(v); setRampOnPause(v); })}
                             trackColor={{ false: '#222', true: theme.accent }} thumbColor="#fff" />
                     </View>
                     <View style={[s.toggleRow, { borderTopWidth: 1, borderTopColor: base.border }]}>
@@ -1489,7 +1533,7 @@ export default function SettingsScreen() {
                             <Text style={s.toggleLabel}>Trim Silence</Text>
                             <Text style={s.toggleSub}>Skip silent starts and ends</Text>
                         </View>
-                        <LiveSwitch value={silenceTrim} onValueChange={setSilenceTrim}
+                        <LiveSwitch value={silenceTrim} onValueChange={held(setSilenceTrim)}
                             trackColor={{ false: '#222', true: theme.accent }} thumbColor="#fff" />
                     </View>
                 </Section>
@@ -1507,7 +1551,7 @@ export default function SettingsScreen() {
                             <Text style={s.toggleLabel}>Keep Priority Queue When Switching Playlists</Text>
                             <Text style={s.toggleSub}>Keep the queue when switching playlists</Text>
                         </View>
-                        <LiveSwitch value={keepPriority} onValueChange={v => { setKeepPriority(v); setKeepPriorityOnPlaylistSwitch(v); }}
+                        <LiveSwitch value={keepPriority} onValueChange={held(v => { setKeepPriority(v); setKeepPriorityOnPlaylistSwitch(v); })}
                             trackColor={{ false: '#222', true: theme.accent }} thumbColor="#fff" />
                     </View>
                     </SubGroup>
@@ -1631,12 +1675,20 @@ export default function SettingsScreen() {
                     {chipsFor([
                         { id: 'sleep', label: 'Sleep', on: !!playerBtns.sleep, set: () => setPlayerBtnShown('sleep', !playerBtns.sleep) },
                         { id: 'speed', label: 'Speed', on: !!playerBtns.speed, set: () => setPlayerBtnShown('speed', !playerBtns.speed) },
+                        { id: 'pip', label: 'PiP', on: !!playerBtns.pip, set: () => { holdPlace(); setPlayerBtnShown('pip', !playerBtns.pip); } },
                         { id: 'eq', label: 'EQ', on: !!playerBtns.eq, set: () => setPlayerBtnShown('eq', !playerBtns.eq) },
                         { id: 'queue', label: 'Queue', on: !!playerBtns.queue, set: () => setPlayerBtnShown('queue', !playerBtns.queue) },
                         { id: 'back', label: 'Down arrow', on: !!playerBtns.back, set: () => setPlayerBtnShown('back', !playerBtns.back) },
                         { id: 'label', label: 'Playlist name', on: !!playerBtns.label, set: () => setPlayerBtnShown('label', !playerBtns.label) },
                     ])}
                     <Text style={s.chipNote}>Buttons at the top of the Player.</Text>
+                    {playerBtns.pip && (<>
+                    <View style={s.settingHeader}>
+                        <Text style={s.toggleLabel}>PiP shows</Text>
+                        <Text style={s.toggleSub}>The floating window opened by the PiP button</Text>
+                    </View>
+                    {chipRow([{ id: 'lyrics', label: 'Lyrics' }, { id: 'cover', label: 'Cover' }, { id: 'both', label: 'Both' }], (id) => pipContent === id, setPipContent)}
+                    </>)}
                     <SubGroup title="Views">
                     <View style={s.settingHeader}>
                         <Text style={s.toggleLabel}>Opens On</Text>
@@ -1651,7 +1703,17 @@ export default function SettingsScreen() {
                     {toggle('Cover', 'Album art in the Player', showPlayerCover, setShowPlayerCover, true)}
                     {toggle('Lyrics', 'Synced lyrics when available', lyricsOn, setLyricsOn)}
                     {lyricsOn && (<>
-                    <Text style={[s.sliderSub, { paddingTop: 6 }]}>Sync Offset</Text>
+                    <Text style={[s.sliderSub, { paddingTop: 6 }]}>Lyric Size</Text>
+                    <Text style={s.sliderNote}>
+                        Text size of lyrics in the Player
+                    </Text>
+                    <Text style={[s.sliderVal, { color: theme.accent }]}>{lyricsSizeLocal} pt</Text>
+                    <PureSlider guardScroll style={s.slider} minimumValue={16} maximumValue={32} step={4} value={lyricsSizeLocal}
+                        onValueChange={setLyricsSizeLocal}
+                        onSlidingComplete={v => { setLyricsSizeLocal(v); setLyricsSize(v); }}
+                        minimumTrackTintColor={theme.accent} thumbTintColor={theme.accent} />
+                    <View style={s.sliderEnds}><Text style={s.sliderEnd}>16</Text><Text style={s.sliderEnd}>32</Text></View>
+                    <Text style={[s.sliderSub, { paddingTop: 14 }]}>Sync Offset</Text>
                     <Text style={s.sliderNote}>
                         Positive shows lines sooner
                     </Text>
@@ -1662,7 +1724,7 @@ export default function SettingsScreen() {
                         onValueChange={setLyricsOffsetLocal}
                         onSlidingComplete={v => { setLyricsOffsetLocal(v); setLyricsOffsetSec(v); }}
                         minimumTrackTintColor={theme.accent} thumbTintColor={theme.accent} />
-                    <View style={s.sliderEnds}><Text style={s.sliderEnd}>-3s</Text><Text style={s.sliderEnd}>+3s</Text></View>
+                    <View style={s.sliderEnds}><Text style={s.sliderEnd}>-2s</Text><Text style={s.sliderEnd}>+2s</Text></View>
                     <Text style={[s.sliderSub, { paddingTop: 14 }]}>Blank Line Gap</Text>
                     <Text style={s.sliderNote}>
                         Blank lyric gaps this long get their own line
@@ -1774,7 +1836,7 @@ export default function SettingsScreen() {
                             <Text style={s.toggleLabel}>Keep Screen Awake</Text>
                             <Text style={s.toggleSub}>Screen stays on</Text>
                         </View>
-                        <LiveSwitch value={keepScreenAwake} onValueChange={setKeepScreenAwake}
+                        <LiveSwitch value={keepScreenAwake} onValueChange={held(setKeepScreenAwake)}
                             trackColor={{ false: '#222', true: theme.accent }} thumbColor="#fff" />
                     </View>
                     </SubGroup>
@@ -1813,7 +1875,7 @@ export default function SettingsScreen() {
                             <Text style={s.toggleLabel}>Light Mode</Text>
                             <Text style={s.toggleSub}>Light background</Text>
                         </View>
-                        <LiveSwitch value={isLight} onValueChange={toggleLightMode}
+                        <LiveSwitch value={isLight} onValueChange={held(toggleLightMode)}
                             trackColor={{ false: '#222', true: theme.accent }} thumbColor="#fff" />
                     </View>
                     {/* Real bug found here: this whole grid used to be
@@ -1840,10 +1902,10 @@ export default function SettingsScreen() {
                             <Text style={s.toggleLabel}>Use Background Image</Text>
                             <Text style={s.toggleSub}>Use an image</Text>
                         </View>
-                        <LiveSwitch value={backgroundImageEnabled} onValueChange={v => {
+                        <LiveSwitch value={backgroundImageEnabled} onValueChange={held(v => {
                             if (v && !backgroundImageUri) { pickBackgroundImage(); return; }
                             setBackgroundImageEnabled(v);
-                        }}
+                        })}
                             trackColor={{ false: '#222', true: theme.accent }} thumbColor="#fff" />
                     </View>
                     <View style={{ flexDirection: 'row', paddingHorizontal: 24, paddingTop: 0, paddingBottom: 16, gap: 10 }}>
@@ -1882,7 +1944,7 @@ export default function SettingsScreen() {
 
                 <GroupHeader title="Syncing" hidden={isHidden('sync')} onToggleHidden={() => toggleGroupHidden('sync')} />
                 {!isHidden('sync') && (<>
-                <Section title="Syncing" simple>
+                <Section title="Syncing">
                     <SyncSection />
                 </Section>
                 </>)}
@@ -1981,7 +2043,7 @@ export default function SettingsScreen() {
                             <Text style={s.toggleLabel}>Use Folder Name for Album</Text>
                             <Text style={s.toggleSub}>Instead of the Album tag</Text>
                         </View>
-                        <LiveSwitch value={albumFromFolder} onValueChange={v => { setAlbumFromFolderState(v); setAlbumFromFolder(v); }}
+                        <LiveSwitch value={albumFromFolder} onValueChange={held(v => { setAlbumFromFolderState(v); setAlbumFromFolder(v); })}
                             trackColor={{ false: '#222', true: theme.accent }} thumbColor="#fff" />
                     </View>
                     </SubGroup>

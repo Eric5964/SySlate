@@ -33,3 +33,22 @@ export function mixHex(a, b, t) {
         return `#${ch(x.r, y.r)}${ch(x.g, y.g)}${ch(x.b, y.b)}`;
     } catch { return a; }
 }
+
+// Note: the swipe-down-to-close gesture is now handled entirely by
+// React Navigation's built-in modal transition (see App.js — gestureEnabled +
+// TransitionPresets.ModalSlideFromBottomIOS) instead of a hand-rolled
+// PanResponder here. That hand-rolled version was fighting with the
+// navigator's own transition (causing the blank-flash-then-double-swipe bug)
+// and, being JS-thread-only, never felt as smooth as the library's own
+// gesture-handler-backed implementation.
+// A gray/neutral accent (white, silver, gray) is nearly the same color as the
+// dim gray the non-playing lyric lines use, so the current line couldn't be
+// told apart. For those accents the current line uses the full-strength text
+// color and the rest drop to the faintest gray, so the contrast is always there.
+export function isNeutralColor(hex) {
+    const m = /^#?([0-9a-f]{6})$/i.exec((hex || '').trim());
+    if (!m) return false;
+    const n = parseInt(m[1], 16);
+    const r = (n >> 16) & 255, g = (n >> 8) & 255, b = n & 255;
+    return Math.max(r, g, b) - Math.min(r, g, b) < 28;
+}

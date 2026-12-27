@@ -133,6 +133,17 @@ export function TrashIcon({ size = 20, color = '#fff', style }) {
     );
 }
 
+// A screen with a small window in its corner.
+export function PipIcon({ size = 22, color = '#fff', style }) {
+    const line = Math.max(2, Math.round(size * 0.09));
+    const height = Math.round(size * 0.78);
+    return (
+        <View style={[{ width: size, height, borderWidth: line, borderRadius: 3, borderColor: color }, style]}>
+            <View style={{ position: 'absolute', right: line, bottom: line, width: Math.round(size * 0.4), height: Math.round(size * 0.27), borderRadius: 1, backgroundColor: color }} />
+        </View>
+    );
+}
+
 export function MoonIcon({ size = 20, color = '#fff', style }) {
     // Was two overlapping circles with a translucent black "cutout" —
     // the only icon in this file relying on background showing through a

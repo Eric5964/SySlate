@@ -61,6 +61,7 @@ import { pruneListArt } from './hooks/useListArt';
 import DebugLogScreen from './screens/DebugLogScreen';
 import StatsScreen from './screens/StatsScreen';
 import MiniPlayer from './components/MiniPlayer';
+import PipBridge from './components/PipBridge';
 import LaunchSplash from './components/LaunchSplash';
 import { PersistentBackgroundImage } from './components/ScreenBackground';
 import { preloadArtCache } from './utils/embeddedArt';
@@ -743,6 +744,7 @@ function AppInner() {
             <LibraryContext.Provider value={libraryContextValue}>
                 <PlaybackProvider engineReady={playerReady} onRestored={handleRestored} onRestoreStart={handleRestoreStart}>
                     <SyncProvider>
+                    <PipBridge />
                     <SiriBridge ready={restoreDone} />
                     <NavigationContainer theme={NAV_THEME}>
                         {/* transparent, not base.bg — a stack screen's card
@@ -779,6 +781,7 @@ function AppInner() {
                                     cardStyleInterpolator: playerLandscapeSlide(route.params?.landscapeDeg),
                                     transitionSpec: playerLandscapeSpec,
                                     gestureEnabled: false,
+                                    detachPreviousScreen: false,   // shows behind while the Player is dragged away
                                     gestureResponseDistance: winH,
                                 } : {
                                     ...TransitionPresets.ModalSlideFromBottomIOS,

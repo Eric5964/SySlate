@@ -7,11 +7,11 @@ let nextBaseId = 1;
 const layouts = new Map();
 const MAX_LAYOUTS = 32;
 
-export function lyricsLayoutKey(base, gapSec, cover, padH) {
+export function lyricsLayoutKey(base, gapSec, cover, padH, size = 24) {
     if (!base) return null;
     let id = baseIds.get(base);
     if (!id) { id = nextBaseId++; baseIds.set(base, id); }
-    return `${id}|${gapSec}|${cover}|${padH}`;
+    return `${id}|${gapSec}|${cover}|${padH}|${size}`;
 }
 
 export function getCachedLyricsLayout(key, count) {
@@ -45,7 +45,7 @@ export function saveLyricsRowLayout(key, count, i, y, h) {
 // Where the list must be scrolled to put the active line in the middle of the
 // box. Mirrors the placement branches in PlayerScreen's lyrics effect; returns
 // null when the needed row has not been measured yet.
-export function lyricsRowTarget({ data, ys, hs, activeLine, rawActiveLine, cover, lh, half }) {
+export function lyricsRowTarget({ data, ys, hs, activeLine, rawActiveLine, cover, lh, half, margin = 0 }) {
     if (!data || !data.length || !ys) return null;
     if (activeLine === -3) {
         let prev = rawActiveLine - 1;
@@ -68,7 +68,9 @@ export function lyricsRowTarget({ data, ys, hs, activeLine, rawActiveLine, cover
         const firstIdx = Math.max(0, data.findIndex(l => l.text));
         const firstY = ys[firstIdx];
         if (firstY === undefined) return null;
-        return Math.max(0, firstY + half - cover * 0.5);
+        // The list has half a row of extra top padding so the first line waits half a row
+        // below the lit spot; before the first line the target stays at that pre-roll.
+        return Math.max(0, firstY + half - cover * 0.5 - (half + margin));
     }
     const y = ys[activeLine];
     if (y === undefined) return null;

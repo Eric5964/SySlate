@@ -205,6 +205,8 @@ jobs:
           retention-days: 14
 
       - name: Create Release
+        # Only main releases: a hand-run build of another branch must not publish or push to main.
+        if: github.ref == 'refs/heads/main'
         uses: softprops/action-gh-release@v2
         with:
           tag_name: v${{ github.run_number }}
@@ -215,6 +217,8 @@ jobs:
 
       # Runs in the same job on purpose: releases created with GITHUB_TOKEN do not trigger another workflow.
       - name: Update AltStore/SideStore source feed
+        # Only main releases: a hand-run build of another branch must not publish or push to main.
+        if: github.ref == 'refs/heads/main'
         env:
           TAG_NAME: v${{ github.run_number }}
         run: |
