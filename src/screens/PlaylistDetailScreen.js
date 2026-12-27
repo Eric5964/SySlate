@@ -346,6 +346,9 @@ export default function PlaylistDetailScreen() {
                 // can be tapped); rows start under the bar's fade.
                 contentContainerStyle={{ flexGrow: 1 }}
                 scrollIndicatorInsets={topBarColor ? undefined : { top: hdrH }}
+                automaticallyAdjustKeyboardInsets
+                keyboardShouldPersistTaps="handled"
+                keyboardDismissMode="on-drag"
                 // A smaller first window and a narrower render window keep
                 // the initial mount and each scroll batch cheaper. Rows are
                 // a uniform height, so this does not make

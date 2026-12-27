@@ -3,19 +3,18 @@ import { View, Image, Animated, Easing, StyleSheet, useWindowDimensions } from '
 import AudioEngine from '../native/AudioEngine';
 import { getAppIconColors } from '../utils/appIcons';
 import { mixHex } from '../utils/color';
-import { TURN_MS, easeTurn, settleMs, ringPose, RING_DEGREES } from '../utils/splashMotion';
+import { TURN_MS, easeTurn, settleMs, ORBIT } from '../utils/splashMotion';
 import STARS, { ART_SIZE } from '../utils/starsImage';
 
 const LAUNCH_BG = '#0a0a0a';
 const FADE_OUT_MS = 220;
 const BANDS = 32;
-const RING_RADIUS = 146;   // of the 512 artwork; the stars sit 126 to 175 from the middle on the icon
 
 // Full-screen launch cover: plain native-launch black first, then the chosen
 // icon's top-to-bottom colors and stars fade in, and the stars turn while the app
-// loads (see splashMotion). When visible turns false the stars finish their turn,
-// settle into the icon's layout, and the cover fades out and unmounts.
-export default function LaunchSplash({ visible }) {
+// loads (see splashMotion). When visible turns false the stars finish their turn
+// back to the icon layout, and the cover fades out and unmounts.
+function LaunchSplash({ visible }) {
     const { width } = useWindowDimensions();
     const [mounted, setMounted] = useState(true);
     const [iconName, setIconName] = useState(null);
@@ -23,7 +22,6 @@ export default function LaunchSplash({ visible }) {
     const starsOpacity = useRef(new Animated.Value(0)).current;
     const fade = useRef(new Animated.Value(1)).current;
     const spin = useRef(new Animated.Value(0)).current;   // in turns
-    const settle = useRef(new Animated.Value(0)).current; // 0 = shared circle, 1 = icon layout
     const revealed = useRef(false);
 
     useEffect(() => {
@@ -55,17 +53,36 @@ export default function LaunchSplash({ visible }) {
     useEffect(() => {
         if (!mounted) return undefined;
         spin.setValue(0);
+        console.log('[SPLASH] spin start');
         const loop = Animated.loop(Animated.timing(spin, { toValue: 1, duration: TURN_MS, easing: easeTurn, useNativeDriver: true }));
         loop.start();
-        return () => loop.stop();
+        return () => { console.log('[SPLASH] spin stop'); loop.stop(); };
     }, [mounted, spin]);
+
+    // Temporary diagnosis for stars freezing while loading: a JS timer that reports blocked gaps over 300 ms.
+    useEffect(() => {
+        if (!mounted) return undefined;
+        let last = Date.now();
+        const id = setInterval(() => {
+            const now = Date.now();
+            const gap = now - last;
+            if (gap > 300) console.log(`[SPLASH] JS timer gap ${gap} ms`);
+            last = now;
+        }, 100);
+        return () => clearInterval(id);
+    }, [mounted]);
+
+    useEffect(() => {
+        if (!mounted) return undefined;
+        console.log(`[SPLASH] mount width=${width}`);
+        return () => console.log('[SPLASH] unmount');
+    }, [mounted]); // eslint-disable-line react-hooks/exhaustive-deps
 
     useEffect(() => {
         fade.stopAnimation();
         if (visible) {
             setMounted(true);
             fade.setValue(1);
-            settle.setValue(0);
             return undefined;
         }
         let cancelled = false;
@@ -76,16 +93,16 @@ export default function LaunchSplash({ visible }) {
             if (cancelled) return;
             const turns = value % 1;
             const ms = settleMs(turns);
+            console.log(`[SPLASH] spin finish turns=${turns.toFixed(3)} ms=${ms}`);
             spin.setValue(turns);
             anim = Animated.parallel([
                 Animated.timing(spin, { toValue: 1, duration: ms, easing: Easing.out(Easing.sin), useNativeDriver: true }),
-                Animated.timing(settle, { toValue: 1, duration: ms, easing: Easing.inOut(Easing.quad), useNativeDriver: true }),
                 Animated.timing(fade, { toValue: 0, duration: FADE_OUT_MS, delay: ms - 120, easing: Easing.out(Easing.quad), useNativeDriver: true }),
             ]);
             anim.start(({ finished }) => { if (finished) setMounted(false); });
         });
         return () => { cancelled = true; clearTimeout(giveUp); if (anim) anim.stop(); };
-    }, [visible, fade, spin, settle]);
+    }, [visible, fade, spin]);
 
     const rotate = useMemo(() => spin.interpolate({ inputRange: [0, 1], outputRange: ['0deg', '360deg'] }), [spin]);
 
@@ -93,6 +110,7 @@ export default function LaunchSplash({ visible }) {
 
     const starsSize = Math.round(width * 0.45);
     const unit = starsSize / ART_SIZE;
+    const middle = starsSize / 2;
     return (
         <Animated.View
             pointerEvents={visible ? 'auto' : 'none'}
@@ -105,35 +123,27 @@ export default function LaunchSplash({ visible }) {
                 ))}
             </Animated.View>
             <View pointerEvents="none" style={s.center}>
-                <Animated.View style={{ opacity: starsOpacity, transform: [{ rotate }] }}>
-                    <View style={{ width: starsSize, height: starsSize }}>
-                        {STARS.map((star, i) => {
-                            const pose = ringPose(star.cx, star.cy, ART_SIZE, RING_RADIUS, RING_DEGREES[i]);
-                            const to = (from, end) => settle.interpolate({ inputRange: [0, 1], outputRange: [from, end] });
-                            return (
-                                // The layer carries the star round the middle; the star turns back by as much, so only its place changes.
-                                <Animated.View key={i} style={[StyleSheet.absoluteFill, { transform: [{ rotate: to(`${pose.turn}deg`, '0deg') }] }]}>
-                                    <Animated.Image
-                                        source={{ uri: star.uri }}
-                                        style={{
-                                            position: 'absolute', left: star.x * unit, top: star.y * unit,
-                                            width: star.w * unit, height: star.h * unit,
-                                            transform: [
-                                                { translateX: to(pose.x * unit, 0) },
-                                                { translateY: to(pose.y * unit, 0) },
-                                                { rotate: to(`${-pose.turn}deg`, '0deg') },
-                                            ],
-                                        }}
-                                    />
-                                </Animated.View>
-                            );
-                        })}
-                    </View>
+                <Animated.View style={{ width: starsSize, height: starsSize, opacity: starsOpacity, transform: [{ rotate }] }}>
+                    {STARS.map((star, i) => (
+                        <Image
+                            key={i}
+                            source={{ uri: star.uri }}
+                            style={{
+                                position: 'absolute',
+                                left: middle + (star.x - ORBIT.x) * unit,
+                                top: middle + (star.y - ORBIT.y) * unit,
+                                width: star.w * unit,
+                                height: star.h * unit,
+                            }}
+                        />
+                    ))}
                 </Animated.View>
             </View>
         </Animated.View>
     );
 }
+
+export default React.memo(LaunchSplash);
 
 const s = StyleSheet.create({
     root: { position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, backgroundColor: LAUNCH_BG },

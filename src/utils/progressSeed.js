@@ -6,7 +6,7 @@ let seed = null;
 const fmtNum = (v) => (Number.isFinite(v) ? v.toFixed(2) : '0.00');
 export const setProgressSeed = (s, why = '') => {
     const prev = seed;
-    seed = s;
+    seed = s ? { ...s, at: Number.isFinite(s.at) ? s.at : Date.now() } : null;
     if (s) {
         console.log(`[BAR] seed set: ${s.id} pos=${fmtNum(s.position)} dur=${fmtNum(s.duration)}${why ? ' (' + why + ')' : ''}`);
     } else if (prev) {

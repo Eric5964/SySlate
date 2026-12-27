@@ -300,6 +300,17 @@ class AudioEngine: RCTEventEmitter {
     private var progressTimer: Timer?
     private var progressIntervalSeconds: Double = 1.0
 
+    // Temporary diagnosis for splash stars freezing while reading song info: a background timer pings the main queue
+    // and reports replies slower than 300 ms. The engine's method queue is the main queue, so a stall here freezes
+    // everything on screen, native animations included.
+    private let mainPingQueue = DispatchQueue(label: "syslate.splash.ping", qos: .utility)
+    private let mainPingLock = NSLock()
+    private var mainPingPending = false
+    private var mainPingTimer: DispatchSourceTimer?
+
+    // Made the first time Picture in Picture is asked for.
+    private var pipController: PipController?
+
     // Seconds into the file where the CURRENTLY scheduled segment begins —
     // 0 for a normal track start, non-zero after a seek. AVAudioPlayerNode's
     // own playerTime resets to 0 relative to whatever segment is currently
@@ -318,8 +329,13 @@ class AudioEngine: RCTEventEmitter {
         didSet {
             lastLivePositionSeconds = segmentStartOffsetSeconds
             lastLivePositionAt = Date()
+            lastLiveIsReading = false
         }
     }
+    // False while lastLivePositionSeconds is only a segment origin (after a load or seek). An origin must not be
+    // carried forward by the clock: Play after a seek while paused counted up to 1.5 s of the pause as played, and
+    // the crossfade timer armed from that fired early and cut the end of the song.
+    private var lastLiveIsReading = false
     // Last position read from the node while it was really rendering, and when.
     // The node briefly reports no render time after an interruption, a pause or
     // a restart of the engine. Reading the segment ORIGIN then (e.g. 67s after a
@@ -435,6 +451,8 @@ class AudioEngine: RCTEventEmitter {
             // In-app debug log viewer (no Xcode/console access on a
             // sideloaded/GH-Actions build) — see debugLog()'s own comment.
             "DebugLog",
+            // The Picture in Picture window opened, closed or could not open.
+            "PipState",
             // Physical device orientation. The app is portrait-only; the
             // Player draws its own content sideways instead of rotating the
             // interface. See beginDeviceOrientationTrackingIfNeeded().
@@ -660,6 +678,41 @@ class AudioEngine: RCTEventEmitter {
         // take effect until the next pause and play; with it already in place a
         // slider only changes numbers and works at once.
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { [weak self] in self?.installSpatialUnit() }
+        startMainPingMonitor()
+    }
+
+    private func startMainPingMonitor() {
+        guard mainPingTimer == nil else { return }
+        let timer = DispatchSource.makeTimerSource(queue: mainPingQueue)
+        timer.schedule(deadline: .now() + 0.1, repeating: .milliseconds(100))
+        // Only for the first 90 seconds: the freeze being looked for is on the loading screen, and a timer that wakes
+        // ten times a second must not run for the life of the app.
+        var ticks = 0
+        timer.setEventHandler { [weak self, weak timer] in
+            guard let self = self else { return }
+            ticks += 1
+            if ticks > 900 { timer?.cancel(); return }
+            self.mainPingLock.lock()
+            if self.mainPingPending {
+                self.mainPingLock.unlock()
+                return
+            }
+            self.mainPingPending = true
+            self.mainPingLock.unlock()
+            let sentAt = DispatchTime.now().uptimeNanoseconds
+            DispatchQueue.main.async { [weak self] in
+                guard let self = self else { return }
+                let ms = Double(DispatchTime.now().uptimeNanoseconds - sentAt) / 1_000_000.0
+                self.mainPingLock.lock()
+                self.mainPingPending = false
+                self.mainPingLock.unlock()
+                if ms > 300 {
+                    self.debugLog(String(format: "[SPLASH] main queue ping reply %.0f ms", ms))
+                }
+            }
+        }
+        mainPingTimer = timer
+        timer.resume()
     }
 
     // MARK: - Playback snapshot (where the user left off)
@@ -2435,7 +2488,7 @@ class AudioEngine: RCTEventEmitter {
             // snapshot is now kept until the node is truly rendering.
             if let frozen = frozenPositionSeconds { return frozen }
             if let lp = lastLivePositionSeconds {
-                if state == .playing {
+                if state == .playing && lastLiveIsReading {
                     // Still playing: carry on from the last real reading (capped, so
                     // a long gap cannot run the position away).
                     return lp + min(Date().timeIntervalSince(lastLivePositionAt), 1.5) * Double(playbackRate)
@@ -2448,6 +2501,7 @@ class AudioEngine: RCTEventEmitter {
         let live = segmentStartOffsetSeconds + Double(playerTime.sampleTime) / liveRate
         lastLivePositionSeconds = live
         lastLivePositionAt = Date()
+        lastLiveIsReading = true
         if state == .playing { frozenPositionSeconds = nil }
         return live
     }
@@ -2874,6 +2928,8 @@ class AudioEngine: RCTEventEmitter {
             fireIn = 0.05
             useDuration = max(0.3, remaining / speed - 0.4)
         }
+        // Play holds the node back for a moment (longer on Bluetooth). The song does not move until it starts.
+        fireIn += nodeStartPlannedAt.map { max(0, $0.timeIntervalSinceNow) } ?? 0
         crossfadeLeadDurationSeconds = useDuration
         debugLog(String(format: "[XFADE] lead-in armed: fires in %.2fs, length %.2fs (audibleEnd=%.2fs, trailingCut=%.2fs)", fireIn, useDuration, audibleEnd, currentTrailingCutSeconds))
         let timer = Timer.scheduledTimer(withTimeInterval: fireIn, repeats: false) { [weak self] _ in
@@ -3632,6 +3688,7 @@ class AudioEngine: RCTEventEmitter {
                 }
                 self.lastLivePositionSeconds = incomingNow
                 self.lastLivePositionAt = Date()
+                self.lastLiveIsReading = true
                 self.debugLog(String(format: "[XFADE] done: outgoing pos=%.2f audibleEnd=%.2f (diff %.2f), incoming pos=%.2f", outgoingPos, audibleEnd, audibleEnd - outgoingPos, incomingNow))
                 self.crossfadeIncomingFile = nil
                 self.crossfadeIncomingTrack = nil
@@ -4187,6 +4244,7 @@ class AudioEngine: RCTEventEmitter {
         }
         lastLivePositionSeconds = incomingNow
         lastLivePositionAt = Date()
+        lastLiveIsReading = true
 
         if let incomingTrack = crossfadeIncomingTrack {
             activeNodeTrack = incomingTrack
@@ -5233,6 +5291,7 @@ class AudioEngine: RCTEventEmitter {
                     self.frozenPositionSeconds = nil
                     self.lastLivePositionSeconds = finalSec
                     self.lastLivePositionAt = Date()
+                    self.lastLiveIsReading = true
                     let sr = max(8000.0, Double(self.scratchFormat?.sampleRate ?? 44100))
                     let gr: Float = 0.002
                     let tau = 1.0 / (Double(gr) * sr)   // time constant of the disc's fade-out, seconds
@@ -5352,6 +5411,7 @@ class AudioEngine: RCTEventEmitter {
                     self.frozenPositionSeconds = finalSec
                     self.lastLivePositionSeconds = finalSec
                     self.lastLivePositionAt = Date()
+                    self.lastLiveIsReading = true
                     self.activeNode.volume = restoreVol
                     if self.engine.isRunning { self.engine.pause(); self.markOutputCold() }   // hardware stopped: the next play is a cold start
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) { [weak self] in
@@ -7196,6 +7256,53 @@ extension AudioEngine {
                 if let error = error { reject("E_ICON", error.localizedDescription, error) } else { resolve(nil) }
             }
         }
+    }
+
+    // MARK: - Picture in Picture (see PipController.swift)
+
+    private func pip() -> PipController {
+        if let existing = pipController { return existing }
+        let made = PipController { [weak self] message in self?.debugLog(message) }
+        made.now = { [weak self] in self?.pipNow() }
+        made.setPlaying = { [weak self] play in self?.handleRemotePlayPause(wantsPlay: play) }
+        made.stateChanged = { [weak self] active, error in
+            self?.sendEvent(withName: "PipState", body: ["active": active, "error": error ?? ""])
+        }
+        pipController = made
+        return made
+    }
+
+    // The song and spot the window shows: the same ones as the in-app display, including the halfway switch of a crossfade.
+    private func pipNow() -> PipNow? {
+        let who = progressTrackIdentity()
+        if who.id.isEmpty { return nil }
+        let track = queue.first(where: { $0.id == who.id && ($0.qid ?? "") == who.qid }) ?? activeNodeTrack
+        return PipNow(id: who.id,
+                      title: track?.title ?? "",
+                      artist: artistOverrideById[who.id] ?? track?.artist ?? "",
+                      artwork: track?.artwork ?? artworkOverrideById[who.id],
+                      position: currentPositionSeconds(),
+                      playing: displayedAsPaused.map { !$0 } ?? (state == .playing))
+    }
+
+    @objc(pipStart:rejecter:)
+    func pipStart(_ resolve: @escaping RCTPromiseResolveBlock, rejecter reject: @escaping RCTPromiseRejectBlock) {
+        DispatchQueue.main.async { resolve(self.pip().start()) }
+    }
+
+    @objc(pipStop:rejecter:)
+    func pipStop(_ resolve: @escaping RCTPromiseResolveBlock, rejecter reject: @escaping RCTPromiseRejectBlock) {
+        DispatchQueue.main.async { self.pipController?.stop(); resolve(true) }
+    }
+
+    @objc(pipSetOptions:resolver:rejecter:)
+    func pipSetOptions(_ options: NSDictionary, resolver resolve: @escaping RCTPromiseResolveBlock, rejecter reject: @escaping RCTPromiseRejectBlock) {
+        DispatchQueue.main.async { self.pip().setOptions(options); resolve(true) }
+    }
+
+    @objc(pipSetSongs:resolver:rejecter:)
+    func pipSetSongs(_ songs: NSArray, resolver resolve: @escaping RCTPromiseResolveBlock, rejecter reject: @escaping RCTPromiseRejectBlock) {
+        DispatchQueue.main.async { self.pip().setSongs(songs); resolve(true) }
     }
 
     /// The JavaScript side asks for the waiting command (and clears it only after running it) when it starts, when it

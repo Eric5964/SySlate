@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 
 const src = readFileSync(new URL('../src/utils/splashMotion.js', import.meta.url), 'utf8');
+const starsSrc = readFileSync(new URL('../src/utils/starsImage.js', import.meta.url), 'utf8');
 const { easeTurn } = await import(`data:text/javascript,${encodeURIComponent(src)}`);
 
 test('each turn of the splash stars is whole, never goes back, and is slowest at the icon position', () => {
@@ -15,15 +16,28 @@ test('each turn of the splash stars is whole, never goes back, and is slowest at
     assert.ok(Math.abs(speed(0.001) - speed(0.999)) < 1e-3);   // no jump from one turn to the next
 });
 
-test('the stars are spread round one circle while loading, and finish a turn in bounded time', async () => {
-    const { ringPose, settleMs, RING_DEGREES } = await import(`data:text/javascript,${encodeURIComponent(src)}`);
-    [[197, 91], [285, 108], [361, 187], [354, 347]].forEach(([cx, cy], i) => {
-        const p = ringPose(cx, cy, 512, 146, RING_DEGREES[i]);
-        const x = cx + p.x - 256;
-        const y = cy + p.y - 256;
-        assert.ok(Math.abs(Math.hypot(x, y) - 146) < 1e-9);
-        const deg = (Math.atan2(y, x) * 180) / Math.PI + p.turn;
-        assert.ok(Math.abs(((deg - RING_DEGREES[i] + 540) % 360) - 180) < 1e-9);
+test('the stars orbit rigidly around the icon circle and finish a turn in bounded time', async () => {
+    const motion = await import(`data:text/javascript,${encodeURIComponent(src)}`);
+    const { ORBIT, settleMs } = motion;
+    const { default: STARS } = await import(`data:text/javascript,${encodeURIComponent(starsSrc)}`);
+    assert.equal(motion.ringPose, undefined);
+    assert.equal(motion.RING_DEGREES, undefined);
+    const expectedAngles = [-94.0, -63.5, -25.7, 30.9];
+    STARS.forEach((star, i) => {
+        const x = star.cx - ORBIT.x;
+        const y = star.cy - ORBIT.y;
+        assert.ok(Math.abs(Math.hypot(x, y) - ORBIT.radius) < 0.5);
+        const deg = (Math.atan2(y, x) * 180) / Math.PI;
+        assert.ok(Math.abs(deg - expectedAngles[i]) < 0.1);
     });
+    // Spacing is the icon's own; turning the group never changes it.
+    const gap = (a, b) => Math.hypot(a.cx - b.cx, a.cy - b.cy);
+    const before = gap(STARS[0], STARS[3]);
+    const rad = (-37 * Math.PI) / 180;
+    const turned = STARS.map(s => {
+        const x = s.cx - ORBIT.x, y = s.cy - ORBIT.y;
+        return { cx: ORBIT.x + x * Math.cos(rad) - y * Math.sin(rad), cy: ORBIT.y + x * Math.sin(rad) + y * Math.cos(rad) };
+    });
+    assert.ok(Math.abs(gap(turned[0], turned[3]) - before) < 1e-9);
     for (let turns = 0; turns <= 1; turns += 0.05) assert.ok(settleMs(turns) >= 450 && settleMs(turns) <= 700);
 });

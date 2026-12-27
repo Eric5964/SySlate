@@ -2,11 +2,10 @@ import React, { useEffect, useLayoutEffect, useState, useRef, useCallback, useMe
 import { View, Text, TouchableOpacity, StyleSheet, Animated, Easing, AppState, useWindowDimensions, PanResponder, StatusBar, PixelRatio } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { playerArtUri, getCachedArtFast, subscribeArtReady } from '../utils/embeddedArt';
-import { getProgressSeed } from '../utils/progressSeed';
 import StableArt from '../components/StableArt';
 import MaskedView from '@react-native-masked-view/masked-view';
 import { LinearGradient } from 'expo-linear-gradient';
-import AudioEngine, { useProgress, usePlaybackState, matchProgress, peekLastProgress, peekDisplayFlip, noteSongShown, State } from '../native/AudioEngine';
+import AudioEngine, { useProgress, usePlaybackState, matchProgress, noteSongShown, State } from '../native/AudioEngine';
 import { useNavigation, useRoute } from '@react-navigation/native';
 import { TransitionPresets } from '@react-navigation/stack';
 import { liteMotion } from '../utils/liteMotion';
@@ -16,10 +15,14 @@ import { usePreferences } from '../context/PreferencesContext';
 import ArtistText from '../components/ArtistText';
 import { getLyrics, activeLyricIndex, peekLyrics, forgetBackgroundMisses } from '../utils/lyrics';
 import { steadyPosition, lyricsStartAtTop } from '../utils/playheadRules';
+import { lyricMetrics } from '../utils/lyricSize';
+import { isNeutralColor } from '../utils/color';
+import { withGapRows } from '../utils/pipData';
+import { togglePip, subscribePip, isPipActive, pipSupported } from '../services/pip';
 import { lyricsLayoutKey, getCachedLyricsLayout, saveLyricsRowLayout, lyricsRowTarget } from '../utils/lyricsLayout';
 import { useTheme } from '../context/ThemeContext';
 import { skipWithRamp, playWithRamp, pauseWithRamp, isTransitionLocked } from '../services/PlaybackService';
-import { PlayIcon, PauseIcon, SkipNextIcon, SkipPrevIcon, ShuffleIcon, LoopIcon, MenuBarsIcon, MoonIcon } from '../components/Icons';
+import { PlayIcon, PauseIcon, SkipNextIcon, SkipPrevIcon, ShuffleIcon, LoopIcon, MenuBarsIcon, MoonIcon, PipIcon } from '../components/Icons';
 import SleepTimerSheet from '../components/SleepTimerSheet';
 import { PanGestureHandler, TapGestureHandler, State as GHState } from 'react-native-gesture-handler';
 import EQModal from '../components/EQModal';
@@ -40,22 +43,27 @@ import { useCardAnimation } from '@react-navigation/stack';
 import { PlayerFrameContext } from '../context/PlayerFrameContext';
 import { logWake, msSinceActive } from '../utils/wakeWindow';
 import useBarTiming from '../hooks/useBarTiming';
+import { samePlayheadSong } from '../utils/playhead';
+
+const qidOf = (s) => (s && s.qid !== undefined && s.qid !== null && s.qid !== ''
+    ? s.qid : (s && s._qid !== undefined && s._qid !== null && s._qid !== '' ? s._qid : undefined));
+// A reading from getProgress carries an empty id/qid while loading; any identity it does carry
+// (id and queue slot) must match the song on screen.
+const matchesSong = (target, r) => {
+    if (!target || !r) return false;
+    const tq = qidOf(target);
+    if (!target.id && !tq) return true;
+    if (!r.id && !r.qid) return true;
+    return samePlayheadSong(
+        { id: target.id || undefined, qid: tq },
+        { id: r.id || undefined, qid: r.qid || undefined },
+    );
+};
 
 // Player view fades (disc, cover, lyrics, visualizer): one soft cross-fade, both directions together.
 const VIEW_FADE_MS = 350;
 
 const CONTENT_MAX = 640;
-// Lyric text follows the phone's Text Size setting like any other text (it was switched to a fixed 24 pt in the last round,
-// which made it larger for anyone on a smaller text size). The geometry below is built on fixed-height rows, so the font and
-// the row height are scaled together here, once, instead of letting each Text scale on its own.
-const LYR_SCALE = Math.min(1.3, Math.max(0.85, PixelRatio.getFontScale()));
-const LYR_FS = Math.round(24 * LYR_SCALE * 10) / 10;
-const LYR_LH = Math.round(34 * LYR_SCALE);   // one line's row height
-const LYR_HALF = LYR_LH / 2;                 // where an active line's middle rests
-const LYR_MARGIN = 7;                        // a row's vertical margin
-const LYR_ARROW_FS = Math.round(29 * LYR_SCALE);   // lit-line arrows, scaled with the lyrics text
-const LYR_ARROW_LH = Math.round(43 * LYR_SCALE);
-
 // Opening/closing the Player while it is drawn sideways: slide along the
 // screen's logical bottom, which is a physical side edge. '90deg' comes from
 // and leaves through the physical LEFT, '-90deg' through the physical RIGHT.
@@ -75,60 +83,23 @@ const playerSlideLite = ({ current, inverted, layouts: { screen } }) => ({
     },
 });
 
-// The elapsed time. The player is only asked for its position every half
-// second, so the seconds used to run up to half a second behind the lock
-// screen's. This carries the last reading forward in real time (in its own
-// small component, so the whole screen is not redrawn for it) and never lets
-// the number step backwards when the next reading arrives.
-const LiveTime = React.memo(function LiveTime({ position, duration, playing, rate, style }) {
-    const basis = useRef({ position, at: Date.now() });
-    const shown = useRef(position);
+// The elapsed time, read from the one playhead (the same position the bar and the lyrics use).
+// In its own small component so only this text re-renders on its 200 ms tick while playing.
+const LiveTime = React.memo(function LiveTime({ getPosition, playing, style }) {
     const [, tick] = useState(0);
-    // `playing` is part of this on purpose: while paused the position prop
-    // stops changing, so without it the basis stayed frozen at the last
-    // movement and the first render after resuming counted every paused
-    // minute as playback, the clock snapped to the end of the song for the
-    // half second until the next reading arrived.
-    useEffect(() => { basis.current = { position, at: Date.now() }; }, [position, playing]);
     useEffect(() => {
         if (!playing) return undefined;
         // Nobody sees the clock while the app is in the background (screen off): skip the re-render, the next tick after waking catches up.
         const t = setInterval(() => { if (AppState.currentState !== 'background') tick(x => x + 1); }, 200);
         return () => clearInterval(t);
     }, [playing]);
-    let p = position;
-    if (playing) {
-        p = basis.current.position + ((Date.now() - basis.current.at) / 1000) * (rate || 1);
-        if (duration > 0) p = Math.min(p, duration);
-        if (p < shown.current && shown.current - p < 1.2 && position >= shown.current - 1.5) p = shown.current;
-    }
-    shown.current = p;
-    return <Text style={style}>{fmt(p)}</Text>;
+    return <Text style={style}>{fmt(getPosition ? getPosition() : 0)}</Text>;
 });
 
 function fmt(sec) {
     // A position a hair below zero (a song just starting) used to print as "-1:-1".
     if (!sec || isNaN(sec) || sec < 0) return '0:00';
     return `${Math.floor(sec / 60)}:${String(Math.floor(sec % 60)).padStart(2, '0')}`;
-}
-
-// Note: the swipe-down-to-close gesture is now handled entirely by
-// React Navigation's built-in modal transition (see App.js — gestureEnabled +
-// TransitionPresets.ModalSlideFromBottomIOS) instead of a hand-rolled
-// PanResponder here. That hand-rolled version was fighting with the
-// navigator's own transition (causing the blank-flash-then-double-swipe bug)
-// and, being JS-thread-only, never felt as smooth as the library's own
-// gesture-handler-backed implementation.
-// A gray/neutral accent (white, silver, gray) is nearly the same color as the
-// dim gray the non-playing lyric lines use, so the current line couldn't be
-// told apart. For those accents the current line uses the full-strength text
-// color and the rest drop to the faintest gray, so the contrast is always there.
-function isNeutralColor(hex) {
-    const m = /^#?([0-9a-f]{6})$/i.exec((hex || '').trim());
-    if (!m) return false;
-    const n = parseInt(m[1], 16);
-    const r = (n >> 16) & 255, g = (n >> 8) & 255, b = n & 255;
-    return Math.max(r, g, b) - Math.min(r, g, b) < 28;
 }
 
 // The lyrics box fades its top and bottom edges by MASKING the text, not by painting
@@ -148,11 +119,18 @@ function LyricsFadeMask({ height }) {
     return <LinearGradient colors={colors} locations={locations} style={{ flex: 1 }} />;
 }
 
-const LYRIC_CARRY_MAX_SEC = 1.0;   // readings come every 0.5 s; never run further than this past one
-
 export default function PlayerScreen() {
     const navigation = useNavigation();
     const route = useRoute();
+    // Lyric geometry for the chosen size. Lyric text also follows the phone's Text Size setting; the rows are fixed
+    // height, so the font and row height are scaled together here instead of letting each Text scale on its own.
+    const { lyricsSize } = usePreferences();
+    const [pipOpen, setPipOpen] = useState(isPipActive);
+    useEffect(() => { setPipOpen(isPipActive()); return subscribePip(setPipOpen); }, []);
+    const {
+        fs: LYR_FS, lh: LYR_LH, half: LYR_HALF, margin: LYR_MARGIN, halfRow: LYR_HALF_ROW,
+        arrowFs: LYR_ARROW_FS, arrowLh: LYR_ARROW_LH,
+    } = lyricMetrics(lyricsSize, PixelRatio.getFontScale());
     const { playlist } = route.params ?? {};
     const { theme, base } = useTheme();
     const insets = useSafeAreaInsets();
@@ -240,36 +218,6 @@ export default function PlayerScreen() {
     // the original), and a change from one copy to the other has to count as a song change for the bar, or the bar stayed full
     // for up to half a second and then jumped back.
     const slotKey = currentTrack?._qid ?? currentTrack?.id;
-    const prevTrackIdRef = useRef(slotKey);
-    const [justSwitched, setJustSwitched] = useState(false);
-    // Where the new song really is right after a change (a crossfade flips the
-    // display halfway, so it is already a few seconds in), so the time and bar
-    // start there instead of at 0:00 and jumping.
-    const [switchProg, setSwitchProg] = useState({ position: 0, duration: 0 });
-    // True while switchProg holds an ESTIMATE (no reading for the new song yet).
-    // The time text then keeps using switchProg after justSwitched ends, so it
-    // cannot sit at 0:00 while the bar is already a crossfade in. It is dropped
-    // as soon as the engine has a reading that describes this song.
-    const [switchEstimated, setSwitchEstimated] = useState(false);
-    useEffect(() => {
-        if (prevTrackIdRef.current === slotKey) return;
-        prevTrackIdRef.current = slotKey;
-        // A restored paused session already knows the new song's position.
-        // Start the time text and bar there instead of at 0:00.
-        const seed = getProgressSeed();
-        const seeded = !!(seed && seed.id === currentTrack?.id && seed.duration > 0 && (!seed.qid || !currentTrack?._qid || seed.qid === currentTrack._qid));
-        setSwitchProg(seeded ? { position: seed.position, duration: seed.duration } : { position: 0, duration: 0 });
-        setSwitchEstimated(false);
-        setJustSwitched(true);
-        const t = setTimeout(() => setJustSwitched(false), 400);
-        return () => clearTimeout(t);
-    }, [slotKey]);
-    // Hand the time back to the live reading once it can describe this song
-    // (a real reading, or the crossfade clock estimate matchProgress makes).
-    useEffect(() => {
-        if (!switchEstimated) return;
-        if (progress.duration > 0 && (!progress.stale || progress.estimated)) setSwitchEstimated(false);
-    }, [switchEstimated, progress.stale, progress.estimated, progress.duration]);
     const playbackState = usePlaybackState();
     const isPlaying = playbackState.state === State.Playing;
 
@@ -377,6 +325,7 @@ export default function PlayerScreen() {
         if (frameRotated) {
             setPlayerOptions({
                 gestureEnabled: false,
+                detachPreviousScreen: false,
                 cardStyleInterpolator: playerLandscapeSlide(frameDeg),
                 transitionSpec: playerLandscapeSpec,
             }, 'frameRotation landscape');
@@ -384,6 +333,7 @@ export default function PlayerScreen() {
         }
         setPlayerOptions({
             ...TransitionPresets.ModalSlideFromBottomIOS,
+            detachPreviousScreen: true,
             cardStyleInterpolator: liteMotion.on
                 ? playerSlideLite
                 : TransitionPresets.ModalSlideFromBottomIOS.cardStyleInterpolator,
@@ -502,55 +452,30 @@ export default function PlayerScreen() {
     const P_HRef = useRef(P_H);
     P_HRef.current = P_H;
 
-    // One continuous animation running at the song's actual real-time rate,
-    // shared with the mini player's bar through useBarTiming (start, drift, wake).
-    const barProgressRef = useRef(progress);
-    barProgressRef.current = progress;
+    // One playhead (step 3): the bar's native animation starts from its position and corrects to it,
+    // and the time label and lyrics read the same position.
     const bar = useBarTiming({
         label: 'main',
-        initial: progress.duration > 0 ? progress.position / progress.duration : 0,
+        initial: 0,
         isPlaying,
         playbackRate,
         trackKey: slotKey,
         trackId: currentTrack?.id,
-        getKnownPct: () => {
-            const p = barProgressRef.current;
-            return p && p.duration > 0 ? Math.max(0, Math.min(1, p.position / p.duration)) : null;
-        },
+        song: currentTrack,
+        fallbackDuration: currentTrack?.duration || knownDur,
     });
     const animPct = bar.value;
-    const animPctValueRef = bar.valueRef;
-    const animRunRef = bar.animRef;
-    const barPctNow = bar.pctNow;
     const stopAnim = bar.stop;
-
-    // `durOverride`: the song's real length when the caller knows it better than `progress` (right after a song
-    // change `progress` can still hold the old song's length, which made the bar run too fast until the next poll).
-    const startRealTimeAnim = (fromPct, grace = false, durOverride = 0, force = false, reason = null) => {
-        if (scrubHoldRef.current && !force) return;   // the finger owns the bar until its release is committed
-        const dur = durOverride > 0 ? durOverride : progress.duration;
-        return bar.start(fromPct, {
-            grace, duration: dur, playing: isPlaying, speed: playbackRate || 1,
-            trackKey: slotKey, reason,
-        });
-    };
+    const playheadSnap = bar.snapshot();
+    const playheadPos = playheadSnap.position;
+    const playheadDur = playheadSnap.duration;
 
     // A layout swap (portrait <-> rotated frame) or a width change gives the
-    // bar a new native view / a new pixel scale. The old native animation can
-    // stop with the old view, which left the bar frozen at whatever value it
-    // had. Re-anchor it from its own clock (playing) or from the engine's real
-    // position (idle) so the new view carries on from exactly where it was.
+    // bar a new native view / a new pixel scale. Re-anchor from the playhead
+    // (or the engine's real position when paused) so the new view carries on.
     const reanchorBar = (fromEngineIfIdle = false) => {
         if (scrubHoldRef.current) return;
-        if (!isPlaying && fromEngineIfIdle) {
-            AudioEngine.getProgress().then(p => {
-                if (!(p?.duration > 0) || p.position > p.duration) return;
-                if (currentTrack?.id && p.id && p.id !== currentTrack.id) return;
-                startRealTimeAnim(Math.min(1, Math.max(0, p.position / p.duration)), false, p.duration, true, 'reanchor-engine');
-            }).catch(() => { });
-            return;
-        }
-        startRealTimeAnim(barPctNow(), false, 0, true, 'reanchor');
+        bar.reanchor('reanchor', fromEngineIfIdle);
     };
 
     // After a frame swap the bar has just been laid out in its new place.
@@ -569,16 +494,38 @@ export default function PlayerScreen() {
     // resumes. It never races to catch up.
     const scratchBarRef = useRef(false);
     const scratchTrackRef = useRef(null);
+    const scratchWatchdogRef = useRef(null);
+    const discWatchActiveRef = useRef(false);
     const handleScratchStart = () => {
         scratchBarRef.current = true;
         scratchTrackRef.current = slotKey;
+        clearTimeout(discResyncTimer.current);
+        discResyncTimer.current = null;
+        bar.setHold(true);
         stopAnim();
         syncPausedUntil.current = Number.MAX_SAFE_INTEGER;
+        clearTimeout(scratchWatchdogRef.current);
+        // If the touch ends before the disc hold takes effect and no native hand-over arrives,
+        // this releases the bar instead of leaving it held forever.
+        scratchWatchdogRef.current = setTimeout(() => {
+            scratchWatchdogRef.current = null;
+            if (!scratchBarRef.current || discHeldRef.current || discWatchActiveRef.current) return;
+            scratchBarRef.current = false;
+            syncPausedUntil.current = Date.now() + 250;
+            bar.setHold(false);
+            reanchorBar(true);
+        }, 1500);
     };
     const handleScratchProgress = (seconds) => {
         if (!scratchBarRef.current) return;
-        const dur = progress.duration > 0 ? progress.duration : knownDur;
+        const dur = playheadDur > 0 ? playheadDur : (bar.durationNow() || progress.duration || knownDur);
         if (!(dur > 0) || !Number.isFinite(seconds)) return;
+        const now = Date.now();
+        // The time label and lyrics follow the same spot while the scratch moves.
+        bar.feed({
+            id: currentTrack?.id, qid: currentTrack?._qid,
+            position: Math.max(0, Math.min(dur, seconds)), duration: dur, at: now,
+        }, { now, allowBack: true, source: 'scratch' });
         const pct = Math.max(0, Math.min(1, seconds / dur));
         bar.place(pct);
     };
@@ -590,24 +537,19 @@ export default function PlayerScreen() {
         if (!scratchBarRef.current) return;
         scratchBarRef.current = false;
         clearTimeout(discResyncTimer.current);
-        syncPausedUntil.current = 0;
-        if (scratchTrackRef.current !== slotKey) return;   // the song-change path owns the bar now
-        const dur = progress.duration > 0 ? progress.duration : knownDur;
-        if (!(dur > 0) || !(finalSec >= 0)) { reanchorBar(true); return; }
-        const target = Math.max(0, Math.min(1, finalSec / dur));
-        const diffSec = Math.abs(target - animPctValueRef.current) * dur;
-        if (diffSec < 0.25) {
-            startRealTimeAnim(target, false, dur, true, 'scratch');
-            return;
+        clearTimeout(scratchWatchdogRef.current);
+        scratchWatchdogRef.current = null;
+        if (scratchTrackRef.current !== slotKey) {
+            syncPausedUntil.current = 0;
+            bar.setHold(false);
+            return;   // the song-change path owns the bar now
         }
-        stopAnim();
-        const anim = Animated.timing(animPct, { toValue: target, duration: 150, easing: Easing.out(Easing.quad), useNativeDriver: true });
-        animRunRef.current = anim;
-        anim.start(({ finished }) => {
-            if (!finished) return;
-            animRunRef.current = null;
-            startRealTimeAnim(target, false, dur, true, 'scratch');
-        });
+        syncPausedUntil.current = Date.now() + 250;
+        const dur = playheadDur > 0 ? playheadDur : (bar.durationNow() || progress.duration || knownDur);
+        if (!(dur > 0) || !(finalSec >= 0)) { bar.setHold(false); reanchorBar(true); return; }
+        // The playhead moves to the hand-over spot, the bar snaps or glides there, and
+        // real time resumes from the playhead.
+        bar.settleTo(finalSec, { at: Date.now(), reason: 'scratch' });
     };
 
     const measureProgress = () => {
@@ -645,7 +587,7 @@ export default function PlayerScreen() {
         if (commit) scrubHoldRef.current = false;
         // Already committed this gesture (the safety timer, or the tap handler): a second commit leaves the bar alone
         // (it used to stop the bar at the touch spot until the next poll).
-        if (commit && committedRef.current) { console.log('[SEEK-DEBUG] commit ignored: already committed this gesture'); if (pendingSeekRatioRef.current === null) setDragRatio(null); return; }
+        if (commit && committedRef.current) { console.log('[SEEK-DEBUG] commit ignored: already committed this gesture'); bar.setHold(false); if (pendingSeekRatioRef.current === null) setDragRatio(null); return; }
         // A release or a safety timer that lands on the spot the last seek went to is a repeat. It used to run the lines
         // below first (hold the time text, STOP the bar, move it to the touch spot) and only then notice it was a
         // repeat, so every release left the bar stopped at the spot, 0:00 when released at the start, until the next
@@ -657,6 +599,7 @@ export default function PlayerScreen() {
                 console.log('[SEEK-DEBUG] commit skipped: same spot as the seek just made', { src });
                 committedRef.current = true;
                 clearTimeout(stuckSafetyTimer.current);
+                bar.setHold(false);
                 if (pendingSeekRatioRef.current === null) setDragRatio(null);
                 return;
             }
@@ -664,6 +607,7 @@ export default function PlayerScreen() {
         lastTouchPoint.current = { x: absoluteX, y: absoluteY };
         const ratio = touchToRatio(absoluteX, absoluteY);
         scrubHoldRef.current = !commit;
+        if (!commit) bar.setHold(true);
         setDragRatio(ratio);
         bar.place(ratio);
 
@@ -698,18 +642,17 @@ export default function PlayerScreen() {
         // longer corresponds to whatever's playing now, so drop the seek
         // instead of applying it to the wrong track.
         const nowTrackId = currentTrack?._qid ?? currentTrack?.id ?? null;
-        if (nowTrackId !== gestureTrackIdRef.current) { console.log('[SEEK-DEBUG] commit dropped: track id mismatch', { nowTrackId, gesture: gestureTrackIdRef.current }); setDragRatio(null); return; }
-        // Only a seek that is really going to be made moves the bar (a dropped one used to leave it at the dragged spot).
-        startRealTimeAnim(ratio, false, 0, false, 'scrub');
+        if (nowTrackId !== gestureTrackIdRef.current) { console.log('[SEEK-DEBUG] commit dropped: track id mismatch', { nowTrackId, gesture: gestureTrackIdRef.current }); bar.setHold(false); setDragRatio(null); return; }
+        // Right after a song change (a crossfade's midpoint, a skip) a reading can still hold the OLD song's length for a
+        // moment; a tap then landed at the right spot on the bar but was turned into seconds of the wrong song, and the bar
+        // jumped back a moment later. When the reading is far from the song's own length, the song's length wins.
+        const targetRatio = ratio;
+        const playheadNow = bar.snapshot();
+        let duration = playheadNow.duration > 0 ? playheadNow.duration : (progress.duration || 0);
+        const ownDur = playheadNow.duration > 0 ? playheadNow.duration : (currentTrack?.duration || knownDur);
+        if (ownDur > 0 && (!(duration > 0) || Math.abs(duration - ownDur) / ownDur > 0.15)) duration = ownDur;
 
-        if (progress.duration > 0) {
-            const targetRatio = ratio;
-            // Right after a song change (a crossfade's midpoint, a skip) the reading can still be the OLD song's length for a
-            // moment; a tap then landed at the right spot on the bar but was turned into seconds of the wrong song, and the bar
-            // jumped back a moment later. When the reading is far from the song's own length, the song's length wins.
-            let duration = progress.duration;
-            const ownDur = currentTrack?.duration;
-            if (ownDur > 0 && Math.abs(duration - ownDur) / ownDur > 0.15) duration = ((justSwitched || switchEstimated) && switchProg.duration > 0) ? switchProg.duration : ownDur;
+        if (duration > 0) {
             // Moved ahead of everything below (was only guarding the final
             // seekTo call) — now also guards the isTransitionLocked()
             // interrupt-cleanup just below. Best working theory for BOTH
@@ -730,10 +673,15 @@ export default function PlayerScreen() {
             const now = Date.now();
             if (Math.abs(targetRatio - lastNativeSeekRef.current.ratio) < 0.005 && lastNativeSeekRef.current.id === nowTrackId && now - lastNativeSeekRef.current.at < 4000) {
                 console.log('[SEEK-DEBUG] commit skipped: same spot as the seek just made', { src });
+                bar.setHold(false);
                 if (pendingSeekRatioRef.current === null) setDragRatio(null);   // otherwise the time text stayed frozen at this spot
                 return;
             }
             lastNativeSeekRef.current = { ratio: targetRatio, at: now, id: nowTrackId };
+            // The playhead (bar, time label and lyrics) moves to the seek target now; stale readings from the old
+            // spot are ignored by the playhead until native lands.
+            bar.noteSeek(targetRatio * duration, now);
+            setDragRatio(null);
             { const ls = { id: nowTrackId, pos: targetRatio * duration, at: now }; setLyricSeek(ls); setTimeout(() => { if (lyricSeekRef.current === ls) setLyricSeek(null); }, 1000); }
             latestSeekRatioRef.current = targetRatio;
             // A seek can land the active lyric line anywhere — see
@@ -802,11 +750,13 @@ export default function PlayerScreen() {
                     if (!waited) {
                         waited = true;
                         console.log('[SEEK-DEBUG] seek waits: first half of a crossfade', { targetRatio });
+                        bar.setHold(true);
                         bar.place(targetRatio);
                     }
                     await new Promise(r => setTimeout(r, 100));
                     if (latestSeekRatioRef.current !== targetRatio || nowTrackIdRef.current !== nowTrackId) {
                         console.log('[SEEK-DEBUG] waiting seek dropped: another seek or a song change came first', { targetRatio });
+                        bar.setHold(false);
                         return;
                     }
                 }
@@ -816,7 +766,7 @@ export default function PlayerScreen() {
                     clearDragTimer.current = setTimeout(() => { pendingSeekRatioRef.current = null; setDragRatio(null); }, 2500);
                     const ls2 = { id: nowTrackId, pos: targetRatio * duration, at: Date.now() };
                     setLyricSeek(ls2); setTimeout(() => { if (lyricSeekRef.current === ls2) setLyricSeek(null); }, 1000);
-                    startRealTimeAnim(targetRatio, true, duration, false, 'scrub-wait');
+                    bar.noteSeek(targetRatio * duration, Date.now());
                 }
                 try {
                     await AudioEngine.seekTo(targetRatio * duration);
@@ -849,6 +799,7 @@ export default function PlayerScreen() {
             console.log('[SEEK-DEBUG] commit skipped: no duration known yet');
             // No known duration to seek within — nothing was actually
             // asked of native, so there's nothing to wait on converging.
+            bar.setHold(false);
             clearDragTimer.current = setTimeout(() => setDragRatio(null), 300);
         }
     };
@@ -1031,7 +982,7 @@ export default function PlayerScreen() {
     const [, setArtRevision] = useState(0);
     useEffect(() => subscribeArtReady(() => setArtRevision(v => v + 1)), []);
     const artwork = playerArtUri(currentTrack?.artwork || (artFallback && artFallback.id === currentTrack?.id ? artFallback.uri : undefined));
-    const pct = justSwitched ? (switchProg.duration > 0 ? Math.min(1, switchProg.position / switchProg.duration) : 0) : (progress.duration > 0 ? progress.position / progress.duration : 0);
+    const pct = playheadSnap.pct;
 
     // Lyrics: 'off' never even attempts a .lrc lookup (no wasted file I/O
     // for anyone who doesn't use this). 'manual' and 'auto' both look up
@@ -1051,35 +1002,10 @@ export default function PlayerScreen() {
     const nowIdRef = useRef(nowId);
     nowIdRef.current = nowId;
     const lyricsBase = lyricsRaw.id === nowId ? lyricsRaw.data : (peekLyrics(nowId) ?? null);
-    // With a Blank Line Gap set, the lyrics start on a blank line (when the intro is at least a gap long) and end on one
-    // (after the last line), the same kind of empty row a long wordless stretch gets, so the first and last lines sit one row
-    // away from where the active line rests instead of right on it. The end one starts when the last line has had
-    // a full gap's worth of time (or at the file's own trailing empty timestamp, if it has one). Off = untouched.
-    const lyricsData = useMemo(() => {
-        if (!lyricsBase || !lyricsBase.length || !(lyricsGapSec > 0)) return lyricsBase;
-        const firstText = lyricsBase.findIndex(l => l.text);
-        if (firstText < 0) return lyricsBase;
-        let lastText = lyricsBase.length - 1;
-        while (lastText > firstText && !lyricsBase[lastText].text) lastText--;
-        const body = lyricsBase.slice(firstText, lastText + 1);
-        const trailing = lyricsBase[lastText + 1];
-        // The end row starts a full gap after the last line (a file's own trailing empty timestamp counts only if it is later).
-        const endTime = Math.max(trailing ? trailing.time : 0, lyricsBase[lastText].time + lyricsGapSec);
-        // The last entry only exists so the end row counts as a gap row (a gap row needs an entry after it); it is
-        // never reached, so the view stays on the end row until the song ends.
-        // The start follows the same rule as any other gap: the stretch from 0 s to the first line must be at least the
-        // gap long to get its own blank row (then the song opens on that row, first line one row below). A shorter
-        // intro has no blank row and the first line sits where the active line sits.
-        const startBlank = body[0].time >= lyricsGapSec ? [{ time: -1000, text: '' }] : [];
-        return [
-            ...startBlank,
-            ...body,
-            { time: endTime, text: '' },
-            { time: 1e9, text: '' },
-        ];
-    }, [lyricsBase, lyricsGapSec]);
+    // Blank rows for a long intro, long wordless stretches and the end (see utils/pipData.js).
+    const lyricsData = useMemo(() => withGapRows(lyricsBase, lyricsGapSec), [lyricsBase, lyricsGapSec]);
     const lyricsPadH = (frameRotated && lyricsArrows) ? 30 : 6;
-    const lyricsLayoutCacheKey = lyricsLayoutKey(lyricsBase, lyricsGapSec, COVER, lyricsPadH);
+    const lyricsLayoutCacheKey = lyricsLayoutKey(lyricsBase, lyricsGapSec, COVER, lyricsPadH, lyricsSize);
     const cachedLyricsLayout = getCachedLyricsLayout(lyricsLayoutCacheKey, lyricsData?.length || 0);
     const showingLyrics = showingRaw.id === nowId ? showingRaw.on : (autoShowLyrics && !!peekLyrics(nowId));
     // When this song became the current one. A view change that comes right after it (a song with lyrics follows one
@@ -1187,70 +1113,10 @@ export default function PlayerScreen() {
     // resolving — seeding from that instead of a hardcoded zero closes the
     // gap for that common case instead of always eating one avoidable
     // async round trip's worth of wrong-content flash.
-    const [lyricsProgress, setLyricsProgress] = useState(() => (progress.duration > 0 ? progress : { position: 0, duration: 0 }));
-    const progressKnown = progress.duration > 0;
-    useEffect(() => {
-        if (!showingLyrics || (isPlaying && progressKnown)) return;
-        // Was a single one-shot getProgress() call, not a repeating poll —
-        // fine as long as (isPlaying && progressKnown) flips true shortly
-        // after (useProgress's own poll catches up) and this effect stops
-        // being the source of truth. But if progressKnown never becomes
-        // true for a given track (useProgress's poll firing but duration
-        // never validated — a metadata thing worth its own look, but not
-        // reproducible from here), this fallback was never called again
-        // either, since none of its dependencies change while stuck in
-        // that state — lyricsProgress just froze at whatever position it
-        // caught on that first, one-time fetch. That's the "sometimes
-        // doesn't follow the song, stays at start" report: whatever
-        // position happened to be current at that single fetch (often
-        // near the very start) is what the lyrics view was stuck showing
-        // forever. Polling here too, same as useProgress's own interval,
-        // means lyrics keep tracking regardless of whether the primary
-        // progress source ever recovers.
-        let cancelled = false;
-        const tick = () => {
-            AudioEngine.getProgress().then(p => { if (!cancelled) setLyricsProgress(p); }).catch(() => { });
-        };
-        tick();
-        const id = setInterval(() => { if (AppState.currentState !== 'background') tick(); }, 500);
-        return () => { cancelled = true; clearInterval(id); };
-    }, [showingLyrics, isPlaying, progressKnown, currentTrack?.id]);
-
-    // Prefer useProgress's own live value once it's actually populated;
-    // otherwise (paused, or playing but not populated yet) fall back to the
-    // one-shot read above.
-    // The fallback reading comes straight from native, so it can still describe the song that was
-    // playing before (right after a crossfade changes songs, native keeps answering for the old one
-    // for a moment): it is matched to the song shown like `progress` is. Unmatched, the new song's
-    // lyrics were placed on the old song's position (near the end), then slid back to the top.
-    const lyricsProgressMatched = useMemo(
-        () => matchProgress(lyricsProgress, currentTrack?._qid, currentTrack?.duration || knownDur, currentTrack?.id),
-        [lyricsProgress, currentTrack?._qid, currentTrack?.duration, currentTrack?.id, knownDur]
-    );
-    // The lyrics follow the same reading as the progress bar, playing or paused (it is refreshed every second even
-    // while paused). They used a separate one-shot reading while paused, which could be old: pausing near the end of a
-    // song put the lyrics on an earlier part of the song than the bar showed. The separate reading is only for when
-    // the bar's reading has no duration yet.
-    let effectiveLyricsProgress = progressKnown ? progress : lyricsProgressMatched;
-    // The last real position of this song. While paused, the one-shot reading can come back empty or tagged as
-    // another song's (seen after the app has been in the background); the lyrics then lost their place and jumped
-    // to the start. The song cannot have moved while paused, so the last real position is still right.
-    const lastGoodLyrics = useRef({ id: null, position: 0, duration: 0 });
-    if (effectiveLyricsProgress.duration > 0 && !effectiveLyricsProgress.stale) {
-        lastGoodLyrics.current = { id: currentTrack?.id, position: effectiveLyricsProgress.position, duration: effectiveLyricsProgress.duration };
-    } else if (!isPlaying && currentTrack?.id && lastGoodLyrics.current.id === currentTrack.id && lastGoodLyrics.current.duration > 0) {
-        effectiveLyricsProgress = lastGoodLyrics.current;
-    }
-
-    // Same "is progress real yet" gate used elsewhere in this file (pct,
-    // animPct, etc.) — position:0/duration:0 before the first real poll
-    // lands. Without this, activeLine briefly computed against position 0
-    // regardless of where the song actually is, so the lyrics view jumped
-    // to the very first line and then jumped again once the real position
-    // arrived a moment later — the reported "not synced when the player is
-    // just opened".
+    // Lyrics read the same playhead as the bar and the time label. The playhead
+    // already holds the position steady (no backward steps, pause, away, wake).
     const lyricSeekActive = !!(lyricSeek && lyricSeek.id === (currentTrack?._qid ?? currentTrack?.id ?? null));
-    // The position the lyrics are placed by: small steps backwards are ignored (see playheadRules). A seek, a scratch or
+    // Small backward steps are ignored for the lit line (see playheadRules). A seek, a scratch or
     // another song starts over.
     const lyricHeldRef = useRef(null);
     const steadyLyricPos = (pos) => {
@@ -1261,118 +1127,43 @@ export default function PlayerScreen() {
     };
     const baseActiveLine = lyricSeekActive && lyricsData
         ? activeLyricIndex(lyricsData, lyricSeek.pos + lyricsOffsetSec)
-        : (lyricsData && effectiveLyricsProgress.duration > 0) ? activeLyricIndex(lyricsData, steadyLyricPos(effectiveLyricsProgress.position) + lyricsOffsetSec) : -1;
+        : (lyricsData && playheadDur > 0) ? activeLyricIndex(lyricsData, steadyLyricPos(playheadPos) + lyricsOffsetSec) : -1;
 
-    // The position only arrives every 500 ms, so a line used to switch up to half a
-    // second late (and only on a poll). While the lyrics are showing and the song is
-    // playing, the position is carried forward with the clock between polls and the
-    // line is picked from that, so lines change on time, to the millisecond of the file.
-    //
-    // The carried-forward position must never run on stale data. It used to keep counting from the
-    // last reading even while paused, so pressing Play after a pause made the lyrics jump ahead by
-    // the whole pause (a second, or a minute) until the next reading arrived. Now: the sample is
-    // restarted whenever play/pause flips, it only carries forward after a reading that actually
-    // moved since playing began, and it never carries more than LYRIC_CARRY_MAX_SEC past a reading.
-    const nativeLyricSample = useRef({ pos: 0, at: 0, id: null });
-    const lyricSample = useRef({ pos: 0, at: 0, moving: false });
-    const lyricPlayingRef = useRef(isPlaying);
-    useEffect(() => {
-        const prev = lyricSample.current;
-        const flipped = lyricPlayingRef.current !== isPlaying;
-        lyricPlayingRef.current = isPlaying;
-        // A reading from before a pause or a resume is not carried forward: that jumped a line ahead and back again.
-        if (flipped) nativeLyricSample.current = { pos: 0, at: 0, id: null };
-        const pos = effectiveLyricsProgress.position;
-        const moved = !flipped && isPlaying && Math.abs(pos - prev.pos) > 0.001;
-        // Same position as before while playing = no new information: keep the older, honest stamp.
-        if (!flipped && isPlaying && !moved && prev.at > 0) return;
-        lyricSample.current = { pos, at: Date.now(), moving: moved || (isPlaying && prev.moving && !flipped) };
-    }, [effectiveLyricsProgress.position, effectiveLyricsProgress.duration, currentTrack?.id, isPlaying]);
-    // The lyrics' OWN clock source. While playing, native is asked for the position every 250 ms and the answer is stamped
-    // at the middle of the round trip. The lines used to run off `progress`, which has been matched, smoothed, held and
-    // estimated on its way (and stamped when React got round to the effect, which after a rotation is late): that is where
-    // the lyrics drifted away from the song and snapped back later. Answers for another song, and answers that took long
-    // (a stalled JS thread would make the stamp wrong), are thrown away.
-    // After waking, the live line waits (up to 400 ms) for the first fresh reading instead of working the line out from
-    // a reading that is minutes old; the polls and the live line below do not run while the app is in the background.
-    const lyricWakeWaitRef = useRef(0);
-    const lyricTickRef = useRef(null);   // the live line's own step, so a fresh reading can be used at once
-    const lyricTrackRef = useRef({ id: null, qid: null });
-    lyricTrackRef.current = { id: currentTrack?.id ?? null, qid: currentTrack?._qid ?? null };
-    // Takes the engine's latest progress message for this song, if it is recent. These messages keep coming while the
-    // app is in the background, so it is there the moment the app is back, with no wait for a new reading.
-    const seedLyricSample = () => {
-        const me = lyricTrackRef.current;
-        const lp = peekLastProgress();
-        if (!me.id || !lp || lp.id !== me.id || (me.qid && lp.qid && lp.qid !== me.qid) || !(Date.now() - lp.at < 2500)) return false;
-        nativeLyricSample.current = { pos: lp.position, at: lp.at, id: me.id };
-        lyricWakeWaitRef.current = 0;
-        return true;
-    };
-    useEffect(() => {
-        if (!showingLyrics || !isPlaying) return undefined;
-        let cancelled = false;
-        const poll = () => {
-            const t0 = Date.now();
-            AudioEngine.getProgress().then(p => {
-                if (cancelled || !p || !(p.duration > 0)) return;
-                const t1 = Date.now();
-                if (t1 - t0 > 350) return;
-                const me = lyricTrackRef.current;
-                if (!me.id || !p.id || p.id !== me.id) return;
-                if (me.qid && p.qid && p.qid !== me.qid) return;
-                nativeLyricSample.current = { pos: p.position, at: (t0 + t1) / 2, id: me.id };
-                const waited = lyricWakeWaitRef.current;
-                lyricWakeWaitRef.current = 0;
-                if (waited) lyricTickRef.current?.();
-            }).catch(() => { });
-        };
-        poll();
-        const id = setInterval(() => { if (AppState.currentState !== 'background') poll(); }, 250);
-        const wakeSub = AppState.addEventListener('change', (st) => {
-            if (st === 'background') return;
-            // Right at once, like the bar. The line is placed after every listener has run, so it arrives as a jump.
-            if (seedLyricSample()) setTimeout(() => lyricTickRef.current?.(), 0);
-            else lyricWakeWaitRef.current = Date.now() + 400;
-            poll();
-        });
-        return () => { cancelled = true; clearInterval(id); wakeSub.remove(); };
-    }, [showingLyrics, isPlaying, currentTrack?.id, currentTrack?._qid]);
+    // While the lyrics are showing and the song is playing, the lit line is read from the
+    // playhead every 60 ms, so it changes on time and follows seeks, pauses and wake with it.
     const [liveLine, setLiveLine] = useState(null);
+    const barRef = useRef(bar);
+    barRef.current = bar;
     const steadyLyricPosRef = useRef(steadyLyricPos);
     steadyLyricPosRef.current = steadyLyricPos;
-    const lyricsLive = !!(showingLyrics && isPlaying && lyricsData && effectiveLyricsProgress.duration > 0);
+    const lyricsLive = !!(showingLyrics && isPlaying && lyricsData && playheadDur > 0);
     useEffect(() => {
         if (!lyricsLive) { setLiveLine(null); return undefined; }
-        const rate = playbackRate || 1;
         const tick = () => {
-            if (lyricWakeWaitRef.current && Date.now() < lyricWakeWaitRef.current) return;
+            if (AppState.currentState === 'background') return;
             const hold = lyricSeekRef.current;
-            const ns = nativeLyricSample.current;
-            const nativeFresh = ns.id && ns.id === lyricTrackRef.current.id && Date.now() - ns.at < 2500;
-            const smp = (hold && hold.id === (currentTrack?._qid ?? currentTrack?.id ?? null)) ? { pos: hold.pos, at: hold.at, moving: true }
-                : nativeFresh ? { pos: ns.pos, at: ns.at, moving: true }
-                : lyricSample.current;
-            const carry = smp.moving ? Math.min(Math.max(0, (Date.now() - smp.at) / 1000), LYRIC_CARRY_MAX_SEC) : 0;
-            let pos = smp.pos + carry * rate;
-            // Readings come a little late, so a fresh one can sit slightly behind the position already carried forward.
-            if (!hold) pos = steadyLyricPosRef.current(pos);
+            const snap = barRef.current.snapshot();
+            if (!(snap.duration > 0)) return;
+            let pos;
+            if (hold && hold.id === (currentTrack?._qid ?? currentTrack?.id ?? null)) pos = hold.pos;
+            else pos = steadyLyricPosRef.current(snap.position);
             const idx = activeLyricIndex(lyricsData, pos + lyricsOffsetSec);
             setLiveLine(prev => ((prev && prev.d === lyricsData && prev.i === idx) ? prev : { d: lyricsData, i: idx }));
         };
-        lyricTickRef.current = tick;
         tick();
-        // In the background the line is moved along once a second (as the bar is), so the screen is already right
-        // when the app comes back into view.
+        // In the background keep the lit line on the playhead's parked value once a second.
         let lastAway = 0;
         const id = setInterval(() => {
             if (AppState.currentState !== 'background') { tick(); return; }
             if (Date.now() - lastAway < 1000) return;
             lastAway = Date.now();
-            if (seedLyricSample()) tick();
+            const snap = barRef.current.snapshot();
+            if (!(snap.duration > 0)) return;
+            const idx = activeLyricIndex(lyricsData, steadyLyricPosRef.current(snap.position) + lyricsOffsetSec);
+            setLiveLine(prev => ((prev && prev.d === lyricsData && prev.i === idx) ? prev : { d: lyricsData, i: idx }));
         }, 60);
-        return () => { lyricTickRef.current = null; clearInterval(id); };
-    }, [lyricsLive, lyricsData, lyricsOffsetSec, playbackRate]);
+        return () => clearInterval(id);
+    }, [lyricsLive, lyricsData, lyricsOffsetSec, playbackRate, currentTrack?._qid, currentTrack?.id]);
     // The live line only counts for the lyrics it was worked out on: right after a song change it
     // still held the old song's line number for a moment, which was then used on the new lyrics.
     const rawActiveLine = (lyricsLive && liveLine && liveLine.d === lyricsData) ? liveLine.i : baseActiveLine;
@@ -1390,10 +1181,10 @@ export default function PlayerScreen() {
     const initialLyricsPlacementRef = useRef(undefined);
     if (initialLyricsPlacementRef.current === undefined) {
         let placement = null;
-        if (showingLyrics && lyricsData?.length && cachedLyricsLayout && effectiveLyricsProgress.duration > 0) {
+        if (showingLyrics && lyricsData?.length && cachedLyricsLayout && playheadDur > 0) {
             const target = lyricsRowTarget({
                 data: lyricsData, ys: cachedLyricsLayout.ys, hs: cachedLyricsLayout.hs,
-                activeLine, rawActiveLine, cover: COVER, lh: LYR_LH, half: LYR_HALF,
+                activeLine, rawActiveLine, cover: COVER, lh: LYR_LH, half: LYR_HALF, margin: LYR_MARGIN,
             });
             if (target !== null) placement = { target };
         }
@@ -1535,6 +1326,34 @@ export default function PlayerScreen() {
             ? { x: -dy, y: dx }
             : { x: dy, y: -dx }
     );
+    // Sideways Player: the card follows the finger down (logical) and out through the side it came in from, as the
+    // portrait one does with the navigator's own gesture. That gesture is not used here because it would take the
+    // lyrics list's scrolling, which runs along the same physical axis.
+    const landscapeDismiss = useRef(new Animated.Value(0)).current;   // physical x
+    const landscapeClosingRef = useRef(false);
+    const exitSign = () => (frameDegRef.current === '-90deg' ? 1 : -1);   // physical side the Player leaves through
+    const settleLandscapeBack = () => {
+        if (landscapeClosingRef.current) return;
+        Animated.spring(landscapeDismiss, { toValue: 0, useNativeDriver: true, speed: 20, bounciness: 0 }).start();
+    };
+    const finishLandscapeClose = (travelled, speed) => {
+        landscapeClosingRef.current = true;
+        const remaining = Math.max(0, P_WRef.current - travelled);
+        const duration = Math.max(120, Math.min(280, Math.round(remaining / Math.max(1.2, speed))));
+        Animated.timing(landscapeDismiss, { toValue: exitSign() * P_WRef.current, duration, easing: Easing.out(Easing.quad), useNativeDriver: true })
+            .start(() => {
+                // It is already off screen: leave without the card sliding out a second time.
+                navigation.setOptions({ animationEnabled: false });
+                requestAnimationFrame(() => navigation.goBack());
+            });
+    };
+    const settleLandscapeBackRef = useRef(settleLandscapeBack);
+    settleLandscapeBackRef.current = settleLandscapeBack;
+    const finishLandscapeCloseRef = useRef(finishLandscapeClose);
+    finishLandscapeCloseRef.current = finishLandscapeClose;
+    useEffect(() => {
+        if (!landscapeClosingRef.current) landscapeDismiss.setValue(0);
+    }, [frameRotated, frameDeg, landscapeDismiss]);
     const rotatedDismissPan = useRef(PanResponder.create({
         onStartShouldSetPanResponder: () => false,
         onStartShouldSetPanResponderCapture: (e) => {
@@ -1553,7 +1372,7 @@ export default function PlayerScreen() {
         onMoveShouldSetPanResponderCapture: (_e, g) => {
             if (!frameRotatedRef.current) return false;
             const s = rotatedDismissStart.current;
-            if (!s.ok || sheetsOpenRef.current) return false;
+            if (!s.ok || sheetsOpenRef.current || landscapeClosingRef.current) return false;
             // The progress bar owns its scrub, a pressed button owns its tap,
             // and the disc owns drags that start on it (scratching).
             if (s.inProgress || holdActiveRef.current) return false;
@@ -1569,17 +1388,26 @@ export default function PlayerScreen() {
         // having lost the touch, never reports that the drag ended, so the mode stayed on and the list stopped following the
         // lit line. The list's drag is over the moment this pan owns the touch.
         onPanResponderGrant: () => {
+            landscapeDismiss.stopAnimation();
             if (lyricsResyncTimer.current) { clearTimeout(lyricsResyncTimer.current); lyricsResyncTimer.current = null; }
             setLyricsManualScroll(false);
         },
-        onPanResponderTerminationRequest: () => true,
+        onPanResponderMove: (_e, g) => {
+            if (!frameRotatedRef.current || landscapeClosingRef.current) return;
+            const l = mapLogicalDelta(g.dx || 0, g.dy || 0);
+            landscapeDismiss.setValue(Math.max(0, l.y) * exitSign());
+        },
+        onPanResponderTerminationRequest: () => false,
         onPanResponderRelease: (_e, g) => {
-            if (!frameRotatedRef.current || !rotatedDismissStart.current.ok) return;
             const l = mapLogicalDelta(g.dx || 0, g.dy || 0);
             const v = mapLogicalDelta(g.vx || 0, g.vy || 0);
-            if (l.y > 96 || (l.y > 28 && v.y > 0.45)) navigation.goBack();
+            // Same thresholds as before; a flick back up cancels.
+            const close = frameRotatedRef.current && rotatedDismissStart.current.ok
+                && v.y > -0.3 && (l.y > 96 || (l.y > 28 && v.y > 0.45));
+            if (close) finishLandscapeCloseRef.current(Math.max(0, l.y), Math.max(0, v.y));
+            else settleLandscapeBackRef.current();
         },
-        onPanResponderTerminate: () => { },
+        onPanResponderTerminate: () => settleLandscapeBackRef.current(),
     })).current;
     const applyDismissZone = useCallback(() => {
         const d = controlsYRef.current;   // swipe-down works from anywhere above the controls (the disc box excepted, see DJDisc)
@@ -1851,7 +1679,7 @@ export default function PlayerScreen() {
         // Off screen, or just back on it, there is nothing to animate: everything goes straight to where it belongs.
         // A button pressed by hand right after returning still gets its fade.
         const instantly = AppState.currentState !== 'active' ||
-            (Date.now() < lyricsWakeSnapRef.current && manualViewChangeAtRef.current < lyricsWakeSnapRef.current - 1500);
+            (lyricsWakeSnapRef.current && manualViewChangeAtRef.current < lyricsWakeAtRef.current);
         if (instantly) {
             coverFade.setValue(coverOn ? 1 : 0);
             if (coverOn) { coverDim.setValue(dimOn ? 1 : 0); coverBlur.setValue(blurOn ? 1 : 0); }
@@ -1912,31 +1740,28 @@ export default function PlayerScreen() {
     const scrollLyrics = (y, animated) => {
         const target = Math.max(0, y);
         if (animated && Math.abs(target - lyricsOffsetRef.current) < 0.5) return;
-        lyricsLastScrollRef.current = { from: lyricsOffsetRef.current, to: target, at: Date.now(), animated: !!animated, state: AppState.currentState };
+        lyricsLastScrollRef.current = { from: lyricsOffsetRef.current, to: target, at: Date.now(), animated: !!animated, state: AppState.currentState, songId: nowTrackIdRef.current };
         lyricsOffsetRef.current = target;
         lyricsScrollRef.current?.scrollTo({ y: target, animated: !!animated });
     };
     const lyricsBgAtRef = useRef(0);         // when the app last went to the background
-    const lyricsWakeSnapRef = useRef(0);     // until then (just back in the app) everything is put in place at once
+    const lyricsWakeSnapRef = useRef(false); // first placement after returning must not travel
+    const lyricsWakeAtRef = useRef(0);       // when that return happened
+    const lyricsWakeCycleRef = useRef(0);    // background timestamp already armed for wake
     const lyricsActiveAtRef = useRef(0);     // when the app last became active
-    const instantNow = () => AppState.currentState !== 'active' || Date.now() < lyricsWakeSnapRef.current;
+    const instantNow = () => AppState.currentState === 'background' || lyricsWakeSnapRef.current;
     const lyricsSwapSnapRef = useRef(false); // set by a portrait/landscape swap: the next placing must not glide
     // One rule for how a line is moved to. "jump" = opening, a seek, a new song, a wake.
-    const lyricsGlide = (target, skipAnimation) => {
-        if (lyricsSwapSnapRef.current) return false;
-        if (Date.now() < lyricsWakeSnapRef.current) return false;   // coming back: be on the line, do not travel to it
-        if (AppState.currentState === 'background') return false;   // nobody is watching, and a glide here can get lost
-        if (!skipAnimation) return true;
+    const lyricsGlide = (target, skipAnimation, measured = true) => {
         const move = Math.abs(target - lyricsOffsetRef.current);
-        const onScreen = lyricsPlacedRef.current;
-        if (onScreen && move <= LYR_LH * 3) return true;
-        if (onScreen && move > 1) {
-            const now = Date.now();
-            const lastSeek = AudioEngine.getLastSeekAt ? AudioEngine.getLastSeekAt() : 0;
-            if (now - lastSeek > 1000 && now - trackChangedAtRef.current > 1000) {
-                console.log(`[LYRICS] snapped while on screen: ${Math.round(move)} pt, app=${AppState.currentState}`);
-            }
-        }
+        const placed = lyricsPlacedRef.current;
+        let reason = null;
+        if (lyricsSwapSnapRef.current) reason = 'swap';
+        else if (lyricsWakeSnapRef.current) reason = 'wake';
+        else if (AppState.currentState === 'background') reason = 'background';
+        else if (skipAnimation && !(placed && move <= LYR_LH * 3)) reason = placed ? 'far jump' : 'not placed';
+        if (!reason) return true;
+        console.log(`[LYRICS] snap reason=${reason} measured=${measured ? 'yes' : 'no'} move=${Math.round(move)}pt placed=${placed ? 'yes' : 'no'} app=${AppState.currentState}`);
         return false;
     };
     const lyricsRowYRef = useRef(null);
@@ -2039,7 +1864,7 @@ export default function PlayerScreen() {
         if (showingLyrics && lyricsPlacedRef.current) {
             if (lyricsShownAnimRef.current) { lyricsShownAnimRef.current.stop(); lyricsShownAnimRef.current = null; }
             lyricsShown.setValue(0);
-            if (Date.now() - trackChangedAtRef.current < 4000 && lyricsData && lyricsData.length && lyricsStartAtTop(effectiveLyricsProgress.duration, rawActiveLine) && !instantNow()) {
+            if (Date.now() - trackChangedAtRef.current < 4000 && lyricsData && lyricsData.length && lyricsStartAtTop(playheadDur, rawActiveLine) && !instantNow()) {
                 // A new song: its lines are shown at once (a 60 ms fade) on the spot a song's first line rests on, which is
                 // where every song starts; waiting for each row to be measured and for the first position reading kept
                 // the box empty for a second or more. The first real positioning then snaps if the song is further on.
@@ -2104,11 +1929,11 @@ export default function PlayerScreen() {
         // The list is rebuilt, so a drag in progress is over: back to following the song (see onScrollBeginDrag).
         if (lyricsResyncTimer.current) { clearTimeout(lyricsResyncTimer.current); lyricsResyncTimer.current = null; }
         setLyricsManualScroll(false);
-    }, [frameRotated, frameW, frameH]);
+    }, [frameRotated, frameW, frameH, lyricsSize]);
     useEffect(() => {
         lyricsJustJumpedRef.current = true;
         setLyricsLayoutVersion(v => v + 1);
-    }, [frameRotated, frameW, frameH]);
+    }, [frameRotated, frameW, frameH, lyricsSize]);
     // Manual scroll support: dragging the lyrics view pauses auto-sync;
     // after `lyricsResyncSec` idle seconds (Settings → Lyrics), it resumes
     // and snaps back to the currently-playing line.
@@ -2217,7 +2042,7 @@ export default function PlayerScreen() {
             // Lines that arrive within moments of a song change (read late) are shown at once as well, at the top.
             // Not when the song is already further in (it changed while the app was away): that showed the first line, then
             // jumped. Those wait to be put on the right line and then fade in.
-            if (Date.now() - trackChangedAtRef.current < 4000 && lyricsData && lyricsData.length && lyricsStartAtTop(effectiveLyricsProgress.duration, rawActiveLine) && !instantNow()) {
+            if (Date.now() - trackChangedAtRef.current < 4000 && lyricsData && lyricsData.length && lyricsStartAtTop(playheadDur, rawActiveLine) && !instantNow()) {
                 lyricsJustJumpedRef.current = true;
                 // With the old lines still held as a picture the new ones fade in over them; without one the layer's own fade does it.
                 if (lyricsGhostRef.current && !instantNow()) {
@@ -2263,7 +2088,15 @@ export default function PlayerScreen() {
             const wasAway = lyricsBgAtRef.current > lyricsActiveAtRef.current;
             if (st !== 'active' && !(st === 'inactive' && wasAway)) return;
             if (st === 'active') lyricsActiveAtRef.current = Date.now();
-            if (wasAway) lyricsWakeSnapRef.current = Date.now() + 1500;
+            if (wasAway && lyricsWakeCycleRef.current !== lyricsBgAtRef.current) {
+                lyricsWakeCycleRef.current = lyricsBgAtRef.current;
+                lyricsWakeAtRef.current = Date.now();
+                lyricsWakeSnapRef.current = true;
+                setLyricsLayoutVersion(v => v + 1);
+                // Only the first placement may skip its travel. With nothing to place (no lyrics), let go of it.
+                const armedAt = lyricsWakeAtRef.current;
+                setTimeout(() => { if (lyricsWakeAtRef.current === armedAt) lyricsWakeSnapRef.current = false; }, 1200);
+            }
             // The view animations did not run while the app was asleep: every layer goes straight to the look its
             // current view and setting call for.
             viewAnimRef.current?.stop();
@@ -2276,9 +2109,8 @@ export default function PlayerScreen() {
             vizFade.setValue(rest.viz);
             const missed = forgetBackgroundMisses();
             if (missed.has(nowIdRef.current)) setLyricsRetryTick(t => t + 1);
-            // The live line and the polls were not running while away: wait for the first fresh reading, and treat the
-            // first move of the lit line as a jump (a far one snaps, a near one still glides, see the scroll effect).
-            lyricWakeWaitRef.current = Date.now() + 400;
+            // The live line was not running while away: treat the first move of the lit line as a jump (a far one
+            // snaps, a near one still glides, see the scroll effect).
             lyricsJustJumpedRef.current = true;
             // A cross-fade that was started as the screen went off never ran: the old lines held as a picture would still be up.
             if (lyricsGhostRef.current && !lyricsPendingRef.current) clearGhost();
@@ -2313,9 +2145,46 @@ export default function PlayerScreen() {
         id = setTimeout(check, 250);
         return () => { if (id) clearTimeout(id); };
     }, [showingLyrics, lyricsPlaced]);
+    // One placement from the current line target. A short time after returning, the first placement
+    // does not travel (the lyrics were already there while the app was away); after that normal
+    // gliding applies. If a line changed less than 300 ms before the return, native scrollTo cannot
+    // resume halfway, so place on the previous line and start the one normal glide from there.
+    const placeLyrics = ({ target, skipAnimation, measured = true, mark = true, lineAgeAtWake = null }) => {
+        const last = lyricsLastScrollRef.current;
+        const trackId = nowTrackIdRef.current;
+        if (lyricsWakeSnapRef.current && lyricsPlacedRef.current && !lyricsManualScroll
+            && lineAgeAtWake !== null && lineAgeAtWake >= 0 && lineAgeAtWake < 0.3
+            && last && typeof last.to === 'number' && last.songId === trackId
+            && Math.abs(last.to - target) > 0.5) {
+            const prevTarget = last.to;
+            lyricsWakeSnapRef.current = false;
+            lyricsSwapSnapRef.current = false;
+            lyricsJustJumpedRef.current = false;
+            scrollLyrics(prevTarget, false);
+            console.log(`[LYRICS] wake: line changed ${Math.round(lineAgeAtWake * 1000)} ms before return, placing on previous line then gliding`);
+            requestAnimationFrame(() => {
+                if (!lyricsScrollRef.current || nowTrackIdRef.current !== trackId) return;
+                scrollLyrics(target, true);
+            });
+            if (mark) {
+                wasShowingLyricsRef.current = true;
+                markLyricsPlaced();
+            }
+            return;
+        }
+        scrollLyrics(target, lyricsGlide(target, skipAnimation, measured));
+        lyricsSwapSnapRef.current = false;
+        lyricsWakeSnapRef.current = false;
+        if (mark) {
+            wasShowingLyricsRef.current = true;
+            lyricsJustJumpedRef.current = false;
+            markLyricsPlaced();
+        }
+    };
     useEffect(() => {
         if (!showingLyrics) {
             wasShowingLyricsRef.current = false;
+            lyricsWakeSnapRef.current = false;
             // Every time the lyrics view is opened again it starts hidden until placed.
             if (lyricsPlacedRef.current) { lyricsPlacedRef.current = false; setLyricsPlaced(false); }
             lyricsWaitSince.current = Date.now();
@@ -2371,24 +2240,18 @@ export default function PlayerScreen() {
             else if (hasNext) target = yNext + LYR_HALF;
             else return;
             const gapY = Math.max(0, target - (COVER) * 0.5);
-            scrollLyrics(gapY, lyricsGlide(gapY, skipAnimation));
-            lyricsSwapSnapRef.current = false;
-            if (effectiveLyricsProgress.duration > 0) {
-                wasShowingLyricsRef.current = true;
-                lyricsJustJumpedRef.current = false;
-                markLyricsPlaced();
-            }
+            placeLyrics({ target: gapY, skipAnimation, measured: true, mark: playheadDur > 0 });
             return;
         }
         if (activeLine < 0) {
-            console.log(`[LYRICS] no line lit: raw=${rawActiveLine} position=${(effectiveLyricsProgress.position || 0).toFixed(1)}s of ${(effectiveLyricsProgress.duration || 0).toFixed(1)}s, playing=${isPlaying}, first timed line at ${lyricsData?.[0]?.time ?? 'n/a'}s`);
+            console.log(`[LYRICS] no line lit: raw=${rawActiveLine} position=${(playheadPos || 0).toFixed(1)}s of ${(playheadDur || 0).toFixed(1)}s, playing=${isPlaying}, first timed line at ${lyricsData?.[0]?.time ?? 'n/a'}s`);
             if (lyricsManualScroll) return;
             // Real gap in the fix above (the y===undefined guard's twin
             // case, missed on the first pass): activeLine is forced to -1
             // for TWO different reasons — genuinely before the song's
             // first timed line (duration>0, a real, stable state worth
             // consuming the flags for), or simply because
-            // effectiveLyricsProgress.duration isn't known yet right after
+            // the playhead's duration isn't known yet right after
             // opening (progress hasn't polled). That second case looked
             // identical to the first here, so the very first run — before
             // real position data ever arrived — was scrolling to 0 (fine,
@@ -2403,7 +2266,7 @@ export default function PlayerScreen() {
             // A song that has only just started (this Player was open when it changed) is at its start, where the list
             // already is (the first line sits on the middle at offset 0): it is shown at once instead of waiting for the
             // first position reading, which used to keep the lyrics hidden for the first second or more.
-            const isRealPosition = effectiveLyricsProgress.duration > 0 || effectiveLyricsProgress.position > 0 || (trackChangedAtRef.current > 0 && Date.now() - trackChangedAtRef.current < 3000);
+            const isRealPosition = playheadDur > 0 || playheadPos > 0 || (trackChangedAtRef.current > 0 && Date.now() - trackChangedAtRef.current < 3000);
             // Before the first line: sit exactly where the first line will sit once it is the
             // active one, so when it lights up nothing has to move. (Used to scroll to 0, which
             // is only the same spot when the first row happens to be near the top.) The first
@@ -2411,14 +2274,8 @@ export default function PlayerScreen() {
             const firstIdx = Math.max(0, (lyricsData || []).findIndex(l => l.text));   // an empty first timestamp has no row
             const firstY = lyricsRowYRef.current.get(firstIdx);
             if (firstY === undefined && lyricsData?.length) return;
-            const preRollY = firstY === undefined ? 0 : Math.max(0, firstY + LYR_HALF - (COVER) * 0.5);
-            scrollLyrics(preRollY, lyricsGlide(preRollY, skipAnimation));
-            lyricsSwapSnapRef.current = false;
-            if (isRealPosition) {
-                wasShowingLyricsRef.current = true;
-                lyricsJustJumpedRef.current = false;
-                markLyricsPlaced();
-            }
+            const preRollY = firstY === undefined ? 0 : Math.max(0, firstY + LYR_HALF - (COVER) * 0.5 - LYR_HALF_ROW);
+            placeLyrics({ target: preRollY, skipAnimation, measured: firstY !== undefined, mark: isRealPosition });
             return;
         }
         if (lyricsManualScroll) return;
@@ -2447,12 +2304,13 @@ export default function PlayerScreen() {
         // matching how the cover fills that box symmetrically, which is the
         // actual ask ("symmetrical around the song cover").
         const lineY = Math.max(0, y + LYR_HALF - (COVER) * 0.5);
+        const lineTime = lyricsData?.[activeLine]?.time;
+        const rate = playbackRate > 0 ? playbackRate : 1;
+        const lineAgeAtWake = (lyricsWakeSnapRef.current && Number.isFinite(lineTime))
+            ? (playheadPos + lyricsOffsetSec - lineTime) / rate - Math.max(0, Date.now() - lyricsWakeAtRef.current) / 1000
+            : null;
         // A jump snaps because the right line could be anywhere; see lyricsGlide for when it glides anyway.
-        scrollLyrics(lineY, lyricsGlide(lineY, skipAnimation));
-        lyricsSwapSnapRef.current = false;
-        wasShowingLyricsRef.current = true;
-        lyricsJustJumpedRef.current = false;
-        markLyricsPlaced();
+        placeLyrics({ target: lineY, skipAnimation, measured: true, lineAgeAtWake });
     }, [activeLine, rawActiveLine, showingLyrics, lyricsManualScroll, lyricsLayoutVersion]);
 
     // Re-sync only when needed: on mount, on play/pause toggling, on a track
@@ -2461,214 +2319,103 @@ export default function PlayerScreen() {
     // else, the animation just keeps running uninterrupted at real-time speed
     // — no restart, no stutter.
     const lastSyncedTrackIdRef = useRef(slotKey);
-    // True once a normal poll has fed the bar since the last song change (the fallback below must not undo it).
-    const barFedRef = useRef(false);
     const discResyncTimer = useRef(null);
-    // While a finger is on the disc the song's speed is the finger's, so the
-    // bar's own timer would be wrong: it follows the real position instead
-    // (quick readings), and takes over again a moment after the finger lifts.
     const syncPausedUntil = useRef(0);
+    // Disc scratch: the bar and the playhead follow the engine's real time position (readings
+    // can move backwards while scratching) until the hand-over (handleScratchEnd) settles them.
     useEffect(() => {
-        if (!discHeld) return;
+        if (!discHeld) return undefined;
+        discWatchActiveRef.current = true;
+        bar.setHold(true);
         stopAnim();
         syncPausedUntil.current = Number.MAX_SAFE_INTEGER;
         let cancelled = false;
         const songId = currentTrack?.id;
-        const follow = () => AudioEngine.getProgress().then((p) => {
-            if (cancelled || !(p?.duration > 0)) return;
-            if (songId && p.id && p.id !== songId) return;   // a reading for the other song
-            const r = Math.max(0, Math.min(1, p.position / p.duration));
-            bar.setStatic(r);
-        }).catch(() => { });
+        const qid = currentTrack?._qid;
+        const follow = () => {
+            if (cancelled || !scratchBarRef.current) return;
+            AudioEngine.getProgress().then((p) => {
+                if (cancelled || !scratchBarRef.current || !(p?.duration > 0)) return;
+                if (!matchesSong({ id: songId, qid }, p)) return;
+                const now = Date.now();
+                bar.feed({ id: p.id, qid: p.qid ?? qid, position: p.position, duration: p.duration, at: now }, {
+                    now, allowBack: true, source: 'disc',
+                });
+                const r = Math.max(0, Math.min(1, p.position / p.duration));
+                bar.setStatic(r);
+            }).catch(() => { });
+        };
         follow();
         const id = setInterval(follow, 90);
         return () => {
             cancelled = true;
             clearInterval(id);
-            // The bar stays held at the disc's last position until the native
-            // scratchEnd answers with the hand-over position (handleScratchEnd).
-            // The timer is only a fallback for a scratch that never reached
-            // native at all.
-            syncPausedUntil.current = Number.MAX_SAFE_INTEGER;
+            discWatchActiveRef.current = false;
+            clearTimeout(scratchWatchdogRef.current);
+            scratchWatchdogRef.current = null;
             clearTimeout(discResyncTimer.current);
-            discResyncTimer.current = setTimeout(() => {
-                if (discHeldRef.current || !scratchBarRef.current) return;
-                scratchBarRef.current = false;
-                syncPausedUntil.current = 0;
-                reanchorBar(true);
-            }, 1500);
+            if (scratchBarRef.current) {
+                // The timer is only a fallback for a scratch that never reached native at all.
+                syncPausedUntil.current = Number.MAX_SAFE_INTEGER;
+                discResyncTimer.current = setTimeout(() => {
+                    if (discHeldRef.current || !scratchBarRef.current) return;
+                    scratchBarRef.current = false;
+                    syncPausedUntil.current = Date.now() + 250;
+                    bar.setHold(false);
+                    reanchorBar(true);
+                }, 1500);
+            } else {
+                // The scratch already handed over (settleTo owns the bar). Wait a moment for the
+                // engine's progress to catch up before the main poll feeds the playhead again.
+                syncPausedUntil.current = Date.now() + 250;
+                bar.setHold(false);
+            }
         };
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [discHeld]);
+
+    // Polled readings keep the playhead and the bar in step and, while paused, settle the
+    // frozen bar on the engine's exact position.
     useEffect(() => {
-        if (dragRatio !== null || scrubHoldRef.current) return; // scrubbing owns the value right now
-        if (discHeld || Date.now() < syncPausedUntil.current) return; // the disc is being scratched (or just let go)
-        const trackChanged = lastSyncedTrackIdRef.current !== slotKey;
-        // A reading for the other song (around a crossfade's song change) says
-        // nothing about this one: leave the bar alone until a real one comes.
-        // (an estimated one still counts: a player opened right after a song change never saw the change itself,
-        // so ignoring it left the bar parked at 0 until the first real reading)
-        // A held reading carries the last real position across a native hiccup (crossfade handoff, wake): it is
-        // flagged stale so ordinary late readings stay ignored, but it must still feed the bar instead of leaving
-        // it parked at 0:00.
-        if (progress.stale && !progress.estimated && !progress.held && !trackChanged) return;
+        if (discHeld || Date.now() < syncPausedUntil.current) return;
         lastSyncedTrackIdRef.current = slotKey;
-        if (trackChanged) barFedRef.current = false;
-        // Same fix as MiniPlayer: always stop on pause regardless of drift,
-        // since a drift-gated check skips the stop() call whenever drift
-        // happens to be near-zero at the moment of pausing — which is the
-        // normal case, since pausing is immediate.
         if (!isPlaying) {
             stopAnim();
-            // A song change while paused (skip, restore, queue tap) must
-            // start the bar fresh too. `pct` is still the OLD song's value
-            // until the next poll, which left the bar parked at the old spot.
-            // Parked where the bar is, unless the real position is clearly
-            // somewhere else (the app was away and the song moved, e.g. after
-            // a Bluetooth connection): then it goes there.
-            const farOff = Math.abs(pct - animPctValueRef.current) * (progress.duration || 0) > 1;
-            const startPct = trackChanged ? 0 : (farOff ? pct : animPctValueRef.current);
-            bar.setStatic(startPct);
-            // `pct` can be up to 500ms old at the instant of a pause (lock
-            // screen, Control Center, headphones). Read the exact position
-            // so the frozen bar sits where playback really stopped.
-            // The answer must describe THIS song: right after a skip (paused, or woken from the background) the engine
-            // can still answer for the previous one, which parked the bar at the old song's spot. Asked again
-            // (12 times, 120 ms apart, like the mini player) until the answer names the shown song.
             const trackAtPause = slotKey;
             const idAtPause = currentTrack?.id;
+            const qidAtPause = currentTrack?._qid;
             let askedTimes = 0;
+            let stopped = false;
+            let retryTimer = null;
             const askExact = () => {
-                if (lastSyncedTrackIdRef.current !== trackAtPause) return;
-                const again = () => { if (++askedTimes < 12) setTimeout(askExact, 120); };   // same schedule as the song-change seeding below
+                if (stopped || lastSyncedTrackIdRef.current !== trackAtPause) return;
+                const again = () => {
+                    if (stopped || lastSyncedTrackIdRef.current !== trackAtPause) return;
+                    if (++askedTimes < 12) retryTimer = setTimeout(askExact, 120);
+                };
                 AudioEngine.getProgress().then(p => {
-                    if (lastSyncedTrackIdRef.current !== trackAtPause || !(p?.duration > 0)) { again(); return; }
-                    if (idAtPause && p.id && p.id !== idAtPause) { again(); return; }
-                    const exact = Math.max(0, Math.min(1, p.position / p.duration));
-                    bar.setStatic(exact);
+                    if (stopped || lastSyncedTrackIdRef.current !== trackAtPause || !(p?.duration > 0)) { again(); return; }
+                    if (!matchesSong({ id: idAtPause, qid: qidAtPause }, p)) { again(); return; }
+                    const now = Date.now();
+                    bar.feed({
+                        id: p.id || idAtPause, qid: p.qid || qidAtPause,
+                        position: p.position, duration: p.duration, at: now,
+                    }, { now, allowBack: true, source: 'paused', reason: 'sync' });
                 }).catch(again);
             };
             askExact();
-            bar.markState({ playing: false, speed: playbackRate || 1, trackKey: slotKey });
-            return;
+            return () => { stopped = true; clearTimeout(retryTimer); };
         }
-        if (trackChanged) {
-            bar.markState({ playing: true, speed: playbackRate || 1, trackKey: slotKey });
-            // Real bug found via screen recording during crossfade: a track
-            // change can land in a render where `pct` is a stale/mismatched
-            // value from a different song — `progress` (position/duration)
-            // comes from a separate 500ms poll and can lag one tick behind
-            // `currentTrack` updating, and during a crossfade specifically,
-            // native briefly reports the OUTGOING track's position paired
-            // with the INCOMING track's duration (see AudioEngine.swift's
-            // getProgress — currentIndex already points at the incoming
-            // track for the whole crossfade, while position still tracks
-            // the outgoing node until the handoff completes). Trusting
-            // `pct` here is what made the bar briefly jump to some unrelated
-            // high position right as the crossfade handed off, before
-            // snapping back down once a fresh poll landed. Resetting
-            // straight to 0 instead — a track change always starts the
-            // visual bar fresh anyway, same as `justSwitched` already does
-            // for the position text above — never shows that wrong
-            // intermediate value; the very next real poll corrects it via
-            // the ordinary drift check below, same as always.
-            console.log(`[BAR] track changed: bar reset to 0, last poll said ${(progress.position || 0).toFixed(1)}s of ${(progress.duration || 0).toFixed(1)}s`);
-            // The new song may already be a few seconds in (a crossfade flips the
-            // display halfway through). Ask for the real spot and start the bar
-            // THERE, instead of at 0 and then jumping. Only if no usable answer
-            // comes back quickly does the bar fall back to 0.
-            // The old song's bar is cleared at once (it used to keep running for up to a
-            // quarter second after a skip while the real spot was being asked for).
-            const trackAtChange = slotKey;
-            const idAtChange = currentTrack?.id;
-            let settled = false;
-            let zeroed = false;
-            // A restored paused session already knows this song's spot. Use it
-            // at once, before the engine, which may still answer 0/0 while the
-            // restored file is loading.
-            const seed = getProgressSeed();
-            if (seed && seed.duration > 0 && idAtChange && seed.id === idAtChange && (!seed.qid || !currentTrack?._qid || seed.qid === currentTrack._qid)) {
-                settled = true;
-                console.log(`[BAR] seeded from the restored session: ${seed.position.toFixed(2)}s`);
-                setSwitchProg({ position: seed.position, duration: seed.duration });
-                setSwitchEstimated(false);
-                startRealTimeAnim(Math.max(0, Math.min(1, seed.position / seed.duration)), true, seed.duration, false, 'track-seed');
-                return;
-            }
-            // The engine pushes a position about every quarter second, so the newest one already describes the new
-            // song (a crossfade announces it halfway through). Used right now, synchronously: the bar goes straight
-            // from the old song to the new song's real spot, without a stop at 0 and without waiting for a round trip.
-            const lp = peekLastProgress();
-            if (lp && lp.duration > 0 && idAtChange && lp.id === idAtChange && Date.now() - lp.at < 1200 && lp.position <= 40) {
-                const adv = isPlaying ? ((Date.now() - lp.at) / 1000) * (playbackRate || 1) : 0;
-                const pos = Math.min(lp.duration, lp.position + adv);
-                settled = true;
-                console.log(`[BAR] seeded from the engine's last reading: ${pos.toFixed(2)}s (reading ${Date.now() - lp.at}ms old)`);
-                setSwitchProg({ position: pos, duration: lp.duration });
-                setSwitchEstimated(false);
-                startRealTimeAnim(Math.max(0, Math.min(1, pos / lp.duration)), true, lp.duration, false, 'track-engine');
-                return;
-            }
-            // No reading for the new song yet. A crossfade announces the new song halfway through, so it is already about
-            // half a crossfade in (a song that ended by itself uses the end-of-track length). Start the bar THERE rather
-            // than at 0; the real position replaces it as soon as it arrives (a few tens of ms), and for a plain song start
-            // that is a move back of a fraction of a percent at most.
-            const wasNearEnd = animPctValueRef.current > 0.9;
-            // A song shown at the START of its transition (a tap, Play, Shuffle, the back-skip) is only as far in as the time
-            // since then, however long the crossfade is. The audio itself starts a moment after the tap, so a hair less.
-            const flip = peekDisplayFlip(idAtChange);
-            const estDur = currentTrack?.duration || progress.duration || 0;
-            const estSec = flip ? (isPlaying ? Math.min(3, Math.max(0, (Date.now() - flip.at) / 1000 - 0.08)) : 0) : 0;
-            const estPct = estDur > 0 ? Math.max(0, Math.min(1, estSec / estDur)) : 0;
-            console.log(`[BAR] no matching reading yet (last: ${lp ? `${lp.id === idAtChange ? 'same song' : 'other song'}, ${Date.now() - lp.at}ms old` : 'none'}); starting at ${estSec.toFixed(2)}s${flip ? ' (time since it was shown)' : ''}`);
-            bar.place(estPct);
-            setSwitchProg({ position: estSec, duration: estDur });
-            setSwitchEstimated(estDur > 0);
-            // The bar runs from the very first frame (it used to wait a quarter second at 0 before moving, which read as
-            // sticking at 0:00 after every skip). The real spot is asked for at once and replaces this.
-            if (isPlaying && estDur > 0) { zeroed = true; startRealTimeAnim(estPct, true, estDur, false, 'track-estimate'); }
-            // A song a crossfade announces by itself (halfway) is already about half a crossfade in. That is only a guess, and a
-            // wrong one flashed 0:01 before the real 0:00, so it is used only if the engine has not answered within 90 ms
-            // (it normally answers in about 30).
-            if (!flip && crossfadeEnabled && isPlaying && estDur > 0) {
-                const guessSec = Math.min(estDur, ((wasNearEnd ? crossfadeDurationEndOfTrack : crossfadeDuration) || 0) / 2);
-                setTimeout(() => {
-                    if (settled || barFedRef.current || lastSyncedTrackIdRef.current !== trackAtChange) return;
-                    setSwitchProg({ position: guessSec, duration: estDur });
-                    startRealTimeAnim(Math.max(0, Math.min(1, guessSec / estDur)), true, estDur, false, 'track-guess');
-                }, 90);
-            }
-            const toZero = () => { if (settled || zeroed || barFedRef.current || lastSyncedTrackIdRef.current !== trackAtChange) return; zeroed = true; startRealTimeAnim(estPct, true, estDur, false, 'track-estimate'); };
-            setTimeout(toZero, 250);
-            let attempts = 0;
-            const trySeed = () => {
-                if (settled || lastSyncedTrackIdRef.current !== trackAtChange) return;
-                const retry = () => { if (++attempts < 12) setTimeout(trySeed, 120); else toZero(); };
-                AudioEngine.getProgress().then(p => {
-                    if (settled || lastSyncedTrackIdRef.current !== trackAtChange) return;
-                    const usable = p?.duration > 0 && !(idAtChange && p.id && p.id !== idAtChange) && p.position <= p.duration && p.position <= 40;
-                    if (!usable) { retry(); return; }
-                    settled = true;
-                    setSwitchProg({ position: p.position, duration: p.duration });
-                    setSwitchEstimated(false);
-                    startRealTimeAnim(Math.max(0, Math.min(1, p.position / p.duration)), true, p.duration, false, 'track-poll');
-                }).catch(retry);
-            };
-            trySeed();
-            return;
-        }
-        // Drift is judged in SECONDS against an age-corrected reading (see useBarTiming). A single large gap, seek,
-        // rate change, play/pause or song change corrects at once; an ordinary out-of-tolerance reading needs two in a
-        // row, so one late poll cannot restart the native animation and show as a brief pause.
-        barFedRef.current = true;
         bar.check({
-            reading: { position: progress.position, duration: progress.duration, at: progress.at },
-            playing: true,
-            speed: playbackRate || 1,
-            trackKey: slotKey,
+            reading: {
+                position: progress.position, duration: progress.duration, at: progress.at,
+                id: progress.id, qid: progress.qid,
+                stale: progress.stale, estimated: progress.estimated, held: progress.held, foreign: progress.foreign,
+            },
+            now: Date.now(),
         });
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [progress.position, progress.duration, isPlaying, slotKey, playbackRate, discHeld]);
+    }, [progress.position, progress.duration, progress.at, progress.id, progress.qid, progress.stale, progress.estimated, progress.held, isPlaying, slotKey, playbackRate, discHeld]);
 
     // Safety net: a seek preview that nothing has cleared for 4 s is dropped,
     // so the time text and the bar can never stay frozen at a spot.
@@ -2681,15 +2428,15 @@ export default function PlayerScreen() {
     // A different song means any seek or drag overlay belonged to the old one.
     // Without this a seek to the very end that crossfades into the next song
     // left the bar parked at that spot (e.g. 1:39 of 1:40) on the new song.
-    const overlayTrackRef = useRef(currentTrack?.id);
+    const overlayTrackRef = useRef(slotKey);
     useEffect(() => {
-        if (overlayTrackRef.current === currentTrack?.id) return;
-        overlayTrackRef.current = currentTrack?.id;
+        if (overlayTrackRef.current === slotKey) return;
+        overlayTrackRef.current = slotKey;
         pendingSeekRatioRef.current = null;
         clearTimeout(clearDragTimer.current);
         clearTimeout(stuckSafetyTimer.current);
         setDragRatio(null);
-    }, [currentTrack?.id]);
+    }, [slotKey]);
 
     // Clears the post-seek drag overlay once the polled position actually
     // agrees with where we told native to seek to — see the commit branch
@@ -2707,7 +2454,7 @@ export default function PlayerScreen() {
     }, [Math.round(pct * 200)]);
 
     useEffect(() => {
-        return () => { stopAnim(); clearTimeout(stuckSafetyTimer.current); clearTimeout(clearDragTimer.current); clearTimeout(discResyncTimer.current); };
+        return () => { stopAnim(); clearTimeout(stuckSafetyTimer.current); clearTimeout(clearDragTimer.current); clearTimeout(discResyncTimer.current); clearTimeout(scratchWatchdogRef.current); };
     }, []);
 
     // Both move with transforms so they can run on the native side.
@@ -2820,6 +2567,9 @@ export default function PlayerScreen() {
                     {playerBtns.speed && <TouchableOpacity {...HOLD} onPress={() => setShowSpeed(true)} hitSlop={CELL_HIT} style={s.topCell}>
                         <Text style={[s.eqTag, { color: Math.abs(playbackRate - 1) > 0.001 ? theme.accent : offColor }]}>{formatSpeed(playbackRate)}</Text>
                     </TouchableOpacity>}
+                    {playerBtns.pip && pipSupported() && <TouchableOpacity {...HOLD} onPress={togglePip} hitSlop={CELL_HIT} style={s.topCell} accessibilityLabel="Picture in Picture">
+                        <PipIcon size={22} color={pipOpen ? theme.accent : offColor} />
+                    </TouchableOpacity>}
                     {playerBtns.eq && <TouchableOpacity {...HOLD} onPress={() => setShowEQ(true)} hitSlop={CELL_HIT} style={s.topCell}>
                         <Text style={[s.eqTag, { color: theme.accent }]}>EQ</Text>
                     </TouchableOpacity>}
@@ -2914,8 +2664,8 @@ export default function PlayerScreen() {
                                     visible={showingDisc}
                                     trackKey={currentTrack?._qid ?? currentTrack?.id}
                                     active={discActive}
-                                    position={progress.position}
-                                    duration={progress.duration}
+                                    position={playheadPos}
+                                    duration={playheadDur || progress.duration || knownDur}
                                     endGuard={scratchEndGuard}
                                     startGuard={scratchStartGuard}
                                     onTouching={setDiscTouching}
@@ -2963,7 +2713,7 @@ export default function PlayerScreen() {
                                     // Half the box above the first line and below the last one (in points: a percent padding is
                                     // a share of the WIDTH, which was 40 percent here, so the first line sat above the middle and
                                     // the view could never put it, or the last line, where every other line sits). 7 is a row's margin.
-                                    contentContainerStyle={[s.lyricsContent, { paddingTop: (COVER) * 0.5 - (LYR_HALF + LYR_MARGIN), paddingBottom: (COVER) * 0.5, paddingHorizontal: lyricsPadH }]}
+                                    contentContainerStyle={[s.lyricsContent, { paddingTop: (COVER) * 0.5 - (LYR_HALF + LYR_MARGIN) + LYR_HALF_ROW, paddingBottom: (COVER) * 0.5, paddingHorizontal: lyricsPadH }]}
                                     showsVerticalScrollIndicator={false}
                                     scrollEnabled={showingLyrics && !lyricsScrollLocked}
                                     onScroll={Animated.event(
@@ -3021,7 +2771,7 @@ export default function PlayerScreen() {
                                 </Animated.ScrollView>
                                 {lyricsGhost ? (
                                     <Animated.View pointerEvents="none" style={{ position: 'absolute', left: 0, right: 0, top: 0, bottom: 0, overflow: 'hidden', opacity: lyricsGhostOp }}>
-                                        <View style={{ transform: [{ translateY: -lyricsGhost.offset }], paddingTop: (COVER) * 0.5 - (LYR_HALF + LYR_MARGIN), paddingHorizontal: lyricsPadH }}>
+                                        <View style={{ transform: [{ translateY: -lyricsGhost.offset }], paddingTop: (COVER) * 0.5 - (LYR_HALF + LYR_MARGIN) + LYR_HALF_ROW, paddingHorizontal: lyricsPadH }}>
                                             {lyricsGhost.data.map((line, i, arr) => {
                                                 if (!line.text) {
                                                     const gap = lyricsGapSec > 0 && !!arr[i + 1] && (arr[i + 1].time - line.time) >= lyricsGapSec;
@@ -3058,8 +2808,8 @@ export default function PlayerScreen() {
                                     const leftInset = frameRotated ? 30 : 2;
                                     return (
                                         <>
-                                            <Text allowFontScaling={false} style={[s.lyricArrow, { left: leftInset, top, color }]}>{'\u25B8'}</Text>
-                                            <Text allowFontScaling={false} style={[s.lyricArrow, { right: frameRotated ? 30 : 2, top, color }]}>{'\u25C2'}</Text>
+                                            <Text allowFontScaling={false} style={[s.lyricArrow, { left: leftInset, top, color, fontSize: LYR_ARROW_FS, lineHeight: LYR_ARROW_LH }]}>{'\u25B8'}</Text>
+                                            <Text allowFontScaling={false} style={[s.lyricArrow, { right: frameRotated ? 30 : 2, top, color, fontSize: LYR_ARROW_FS, lineHeight: LYR_ARROW_LH }]}>{'\u25C2'}</Text>
                                         </>
                                     );
                                 })()}
@@ -3146,12 +2896,11 @@ export default function PlayerScreen() {
                         </TapGestureHandler>
                         <View style={s.times}>
                             {dragRatio !== null
-                                ? <Text style={[s.time, { color: base.textFaint }]}>{fmt(dragRatio * progress.duration)}</Text>
+                                ? <Text style={[s.time, { color: base.textFaint }]}>{fmt(dragRatio * (playheadDur || progress.duration || knownDur))}</Text>
                                 : <LiveTime
-                                    position={(justSwitched || switchEstimated) ? switchProg.position : progress.position}
-                                    duration={(justSwitched || switchEstimated) ? (switchProg.duration || knownDur) : progress.duration}
-                                    playing={isPlaying} rate={playbackRate} style={[s.time, { color: base.textFaint }]} />}
-                            <Text style={[s.time, { color: base.textFaint }]}>{fmt(((justSwitched || switchEstimated) ? switchProg.duration : progress.duration) || knownDur)}</Text>
+                                    getPosition={bar.positionNow}
+                                    playing={isPlaying} style={[s.time, { color: base.textFaint }]} />}
+                            <Text style={[s.time, { color: base.textFaint }]}>{fmt(playheadDur || knownDur)}</Text>
                         </View>
                     </View>
                 </View>
@@ -3225,6 +2974,7 @@ export default function PlayerScreen() {
     // The top edge is TOP_PAD, the same as the other screens' bars. It used the phone's status bar height + 6, which sat a few points lower on some phones.
     return (
         <PlayerFrameContext.Provider value={frameValue}>
+        <Animated.View style={{ flex: 1, transform: [{ translateX: landscapeDismiss }] }}>
         <ScreenBackground ownImage style={s.container} viewProps={{ onTouchEndCapture: releaseHoldOnLift, onTouchCancelCapture: releaseHoldOnLift }}>
             {/* The Player's own status-bar entry, so "Hide in Player" hides it
                 only while this screen is mounted. The App-level entry handles
@@ -3299,6 +3049,7 @@ export default function PlayerScreen() {
                 touches. */}
             <Animated.View pointerEvents="none" style={[StyleSheet.absoluteFill, { backgroundColor: base.bg, opacity: rotationVeil, zIndex: 200 }]} />
         </ScreenBackground>
+        </Animated.View>
         </PlayerFrameContext.Provider>
     );
 }
@@ -3363,7 +3114,7 @@ const s = StyleSheet.create({
     // same 800 weight always; active vs inactive is still clearly
     // distinguished by color/opacity alone (see the color/opacity props
     // where this style gets applied), just without the reflow.
-    lyricArrow: { position: 'absolute', top: 0, fontSize: LYR_ARROW_FS, lineHeight: LYR_ARROW_LH, fontWeight: '700' },
+    lyricArrow: { position: 'absolute', top: 0, fontWeight: '700' },
     lyricLine: { fontSize: 24, lineHeight: 34, fontWeight: '800', textAlign: 'center', marginVertical: 7 },
     // Two fixes here per direct feedback:
     // 1. "too bolded, just a normal bold ideally, noticeable but not over

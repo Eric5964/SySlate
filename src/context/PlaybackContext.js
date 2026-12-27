@@ -6,6 +6,7 @@ import { AppState, Image } from 'react-native';
 import AudioEngine, { Event, State, RepeatMode, noteDisplayFlipNow } from '../native/AudioEngine';
 import { getPresetById, clampEQBand, BUILT_IN_PRESETS } from '../utils/eq';
 import { getCustomPresets, getEQOverrides, getPreAmp, getBuiltinPreAmps, getSongEQ, setSongEQ, toStablePath, addListenedSeconds, getEQLayering, subscribeEQLayering, getPlaylistEQ, setPlaylistEQ } from '../utils/storage';
+import { rebasePath } from '../utils/sessionPaths';
 import { toNativeArrays, presetParamBands, clampPre } from '../utils/customEQ';
 import { buildQueue, modeNeedsCounts } from '../utils/shuffle';
 import { formatArtists, ARTIST_DISPLAY_MAX } from '../utils/artists';
@@ -29,7 +30,7 @@ import {
 import { extractEmbeddedArt, getCachedArt, getCachedArtFast, listArtUri, playerArtUri, subscribeArtUpdates } from '../utils/embeddedArt';
 import { prefetchCover } from '../utils/coverPrefetch';
 import { getLyrics } from '../utils/lyrics';
-import { setProgressSeed } from '../utils/progressSeed';
+import { getProgressSeed, setProgressSeed } from '../utils/progressSeed';
 import { setVizPending, clearVizPending } from '../utils/vizPending';
 import { logWake } from '../utils/wakeWindow';
 
@@ -2251,6 +2252,7 @@ export function PlaybackProvider({ children, engineReady = true, onRestored, onR
     // restore instead of the app restoring TrackPlayer directly and leaving
     // this context none the wiser.
     const restoreSession = useCallback(async (last) => {
+        let restoreSeedId = null;
         try {
             const queue = last?.playlist?.queue;
             if (!queue?.length || last.index === undefined) return;
@@ -2273,12 +2275,13 @@ export function PlaybackProvider({ children, engineReady = true, onRestored, onR
             try {
                 const snap = await AudioEngine.getSavedSnapshot();
                 if (snap?.id && Number.isFinite(snap.position)) {
+                    const snapId = rebasePath(snap.id, FileSystem.documentDirectory);   // may be from before an update
                     let found = snap.qid ? queue.findIndex(t => t._qid === snap.qid) : -1;
                     if (found === -1) {
                         // Same song id: take the occurrence closest to the JS-saved index.
                         let bestDist = Infinity;
                         queue.forEach((t, i) => {
-                            if (t.id !== snap.id) return;
+                            if (t.id !== snapId) return;
                             const d = Math.abs(i - last.index);
                             if (d < bestDist) { bestDist = d; found = i; }
                         });
@@ -2291,7 +2294,10 @@ export function PlaybackProvider({ children, engineReady = true, onRestored, onR
             // moment longer to load).
             try {
                 const cur0 = queue[last.index];
-                if (cur0 && cur0.duration > 0) setProgressSeed({ id: cur0.id, qid: cur0._qid, position: Math.max(0, last.position || 0), duration: cur0.duration }, 'session restore');
+                if (cur0 && cur0.duration > 0) {
+                    setProgressSeed({ id: cur0.id, qid: cur0._qid, position: Math.max(0, last.position || 0), duration: cur0.duration }, 'session restore');
+                    restoreSeedId = cur0.id;
+                }
                 if (cur0?.artwork) {
                     Image.prefetch(cur0.artwork).catch(() => { });
                     const thumb = listArtUri(cur0.artwork);
@@ -2301,6 +2307,16 @@ export function PlaybackProvider({ children, engineReady = true, onRestored, onR
             const mode = await getShuffleMode();
             const on = await getShuffleOnStorage();
             await primeNativeQueue(queue, last.index);
+            // The restored song gets a fresh slot id from priming; give the seed the same one
+            // so identity checks (id + slot) match the loaded track from its first frame.
+            if (restoreSeedId && primedQidRef.current) {
+                const sd = getProgressSeed();
+                if (sd && sd.id === restoreSeedId && sd.qid !== primedQidRef.current) {
+                    setProgressSeed({
+                        id: sd.id, qid: primedQidRef.current, position: sd.position, duration: sd.duration,
+                    }, 'restored slot');
+                }
+            }
             fillRestOfWindow();
             // Real bug found here (see AudioEngine.swift's new load()
             // method for the full story): nothing between here and the
