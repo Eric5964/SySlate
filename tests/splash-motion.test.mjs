@@ -18,7 +18,7 @@ test('each turn of the splash stars is whole, never goes back, and is slowest at
 
 test('the stars orbit rigidly around the icon circle and finish a turn in bounded time', async () => {
     const motion = await import(`data:text/javascript,${encodeURIComponent(src)}`);
-    const { ORBIT, settleMs } = motion;
+    const { ORBIT, TURN_MS, FADE_OUT_MS, fadeDelayMs } = motion;
     const { default: STARS } = await import(`data:text/javascript,${encodeURIComponent(starsSrc)}`);
     assert.equal(motion.ringPose, undefined);
     assert.equal(motion.RING_DEGREES, undefined);
@@ -39,5 +39,17 @@ test('the stars orbit rigidly around the icon circle and finish a turn in bounde
         return { cx: ORBIT.x + x * Math.cos(rad) - y * Math.sin(rad), cy: ORBIT.y + x * Math.sin(rad) + y * Math.cos(rad) };
     });
     assert.ok(Math.abs(gap(turned[0], turned[3]) - before) < 1e-9);
-    for (let turns = 0; turns <= 1; turns += 0.05) assert.ok(settleMs(turns) >= 450 && settleMs(turns) <= 700);
+    assert.equal(TURN_MS, 1200);
+    assert.equal(FADE_OUT_MS, 220);
+    for (let elapsed = 0; elapsed <= 3600; elapsed += 37) {
+        const delay = fadeDelayMs(elapsed);
+        assert.ok(delay >= 0 && delay < TURN_MS);
+        const end = elapsed + delay + FADE_OUT_MS;
+        assert.ok(end > elapsed);
+        assert.ok(Math.abs(end - Math.round(end / TURN_MS) * TURN_MS) < 1e-9);
+        assert.ok(end - elapsed <= 2 * TURN_MS);
+    }
+    assert.equal(fadeDelayMs(0), TURN_MS - FADE_OUT_MS);
+    assert.equal(fadeDelayMs(TURN_MS - FADE_OUT_MS), 0);
+    assert.equal(fadeDelayMs(TURN_MS - 10), TURN_MS + 10 - FADE_OUT_MS);
 });

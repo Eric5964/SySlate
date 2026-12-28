@@ -3,11 +3,10 @@ import { View, Image, Animated, Easing, StyleSheet, useWindowDimensions } from '
 import AudioEngine from '../native/AudioEngine';
 import { getAppIconColors } from '../utils/appIcons';
 import { mixHex } from '../utils/color';
-import { TURN_MS, easeTurn, settleMs, ORBIT } from '../utils/splashMotion';
+import { TURN_MS, FADE_OUT_MS, easeTurn, fadeDelayMs, ORBIT } from '../utils/splashMotion';
 import STARS, { ART_SIZE } from '../utils/starsImage';
 
 const LAUNCH_BG = '#0a0a0a';
-const FADE_OUT_MS = 220;
 const BANDS = 32;
 
 // Full-screen launch cover: plain native-launch black first, then the chosen
@@ -22,6 +21,7 @@ function LaunchSplash({ visible }) {
     const starsOpacity = useRef(new Animated.Value(0)).current;
     const fade = useRef(new Animated.Value(1)).current;
     const spin = useRef(new Animated.Value(0)).current;   // in turns
+    const loopStartedAt = useRef(0);
     const revealed = useRef(false);
 
     useEffect(() => {
@@ -55,6 +55,7 @@ function LaunchSplash({ visible }) {
         spin.setValue(0);
         console.log('[SPLASH] spin start');
         const loop = Animated.loop(Animated.timing(spin, { toValue: 1, duration: TURN_MS, easing: easeTurn, useNativeDriver: true }));
+        loopStartedAt.current = Date.now();
         loop.start();
         return () => { console.log('[SPLASH] spin stop'); loop.stop(); };
     }, [mounted, spin]);
@@ -88,19 +89,14 @@ function LaunchSplash({ visible }) {
         let cancelled = false;
         let anim = null;
         // Whatever happens to the animations, the cover must not stay over the app.
-        const giveUp = setTimeout(() => setMounted(false), 1500);
-        spin.stopAnimation((value) => {
-            if (cancelled) return;
-            const turns = value % 1;
-            const ms = settleMs(turns);
-            console.log(`[SPLASH] spin finish turns=${turns.toFixed(3)} ms=${ms}`);
-            spin.setValue(turns);
-            anim = Animated.parallel([
-                Animated.timing(spin, { toValue: 1, duration: ms, easing: Easing.out(Easing.sin), useNativeDriver: true }),
-                Animated.timing(fade, { toValue: 0, duration: FADE_OUT_MS, delay: ms - 120, easing: Easing.out(Easing.quad), useNativeDriver: true }),
-            ]);
-            anim.start(({ finished }) => { if (finished) setMounted(false); });
-        });
+        const giveUp = setTimeout(() => setMounted(false), TURN_MS + FADE_OUT_MS + 600);
+        // The spin loop is never stopped here: it stays native while JS is busy. The fade waits so that it ends
+        // on a full-turn boundary, when the stars are back in the icon shape.
+        const elapsed = loopStartedAt.current ? Date.now() - loopStartedAt.current : 0;
+        const delay = fadeDelayMs(elapsed);
+        console.log(`[SPLASH] fade start delay=${delay} elapsed=${elapsed}`);
+        anim = Animated.timing(fade, { toValue: 0, duration: FADE_OUT_MS, delay, easing: Easing.out(Easing.quad), useNativeDriver: true });
+        anim.start(({ finished }) => { if (finished) setMounted(false); });
         return () => { cancelled = true; clearTimeout(giveUp); if (anim) anim.stop(); };
     }, [visible, fade, spin]);
 

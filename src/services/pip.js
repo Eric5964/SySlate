@@ -12,7 +12,7 @@ import { withGapRows, pipLines, pipWindow } from '../utils/pipData';
 const REFRESH_MS = 2000;       // picks up queue changes and covers read late
 const OPEN_TIMEOUT_MS = 8000;  // give up if the window never reports either way
 
-let options = { mode: 'lyrics', bg: '#000000', lit: '#ffffff', dim: '#8c8c8c', lyricsOn: true, gapSec: 0, offsetSec: 0, separator: undefined, join: undefined };
+let options = { mode: 'lyrics', bg: '#000000', lit: '#ffffff', dim: '#8c8c8c', coverUnderEffect: 'dim', lyricsOn: true, gapSec: 0, offsetSec: 0, separator: undefined, join: undefined };
 let active = false;    // the window is open
 let wanted = false;    // asked for, not yet reported open
 let timer = null;
@@ -44,7 +44,7 @@ function stopFeeding() {
     lastSent = '';
 }
 
-const nativeOptions = () => ({ mode: options.mode, bg: options.bg, lit: options.lit, dim: options.dim });
+const nativeOptions = () => ({ mode: options.mode, bg: options.bg, lit: options.lit, dim: options.dim, coverUnderEffect: options.coverUnderEffect });
 
 async function songData(track) {
     let lines = [];

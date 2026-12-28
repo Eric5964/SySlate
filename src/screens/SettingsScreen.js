@@ -427,7 +427,6 @@ export default function SettingsScreen() {
     // Simple or Advanced view (kept saved) and the search box.
     const [mode, setModeState] = useState('simple');
     useEffect(() => { getSettingsMode().then(setModeState); }, []);
-    const changeMode = (m) => { setModeState(m); setSettingsMode(m); };
     const [query, setQuery] = useState('');
     const q = query.trim().toLowerCase();
     // Main groups the user has hidden (kept saved).
@@ -436,6 +435,8 @@ export default function SettingsScreen() {
     const [floorH, setFloorH] = useState(0);
     const pageY = useRef(0);
     const pageH = useRef(0);
+    const contentH = useRef(0);   // real height of the settings content (without the held floor)
+    const lastFloorLogRef = useRef('');
     // automaticallyAdjustKeyboardInsets adds the keyboard overlap as native contentInset; the held-height floor is content
     // height, so it must leave that overlap out or holding a setting while typing would add a keyboard-sized blank tail.
     const keyboardInsetRef = useRef(0);
@@ -444,6 +445,24 @@ export default function SettingsScreen() {
     const holdPlace = () => setFloorH(bottomInView());
     const held = (fn) => (v) => { holdPlace(); fn(v); };   // for switches that are not built by the shared row
     const relaxFloor = () => setFloorH(f => (f ? Math.min(f, bottomInView()) : 0));
+    const logHugeFloor = (f, content = contentH.current) => {
+        if (!(f > 0) || !(content > 0) || !(pageH.current > 0) || f <= content + pageH.current) return;
+        const tag = `${Math.round(f)}:${Math.round(content)}:${Math.round(pageH.current)}`;
+        if (lastFloorLogRef.current === tag) return;
+        lastFloorLogRef.current = tag;
+        console.log(`[SETTINGS] floorH ${Math.round(f)} is ${Math.round(f - content)}pt over real content ${Math.round(content)} (page ${Math.round(pageH.current)}pt), more than one screen`);
+    };
+    const changeMode = (m) => { setFloorH(0); setModeState(m); setSettingsMode(m); };
+    useEffect(() => {
+        const unsub = navigation.addListener('blur', () => {
+            // Leaving the tab: no held height or keyboard bookkeeping carries over to the next visit.
+            setFloorH(0);
+            keyboardInsetRef.current = 0;
+            keyboardSeqRef.current++;
+        });
+        return unsub;
+    }, [navigation]);
+    useEffect(() => { logHugeFloor(floorH); }, [floorH]);
     useEffect(() => {
         if (Platform.OS !== 'ios') return undefined;
         let alive = true;
@@ -465,6 +484,8 @@ export default function SettingsScreen() {
         const hide = () => {
             keyboardSeqRef.current++;
             keyboardInsetRef.current = 0;
+            // Held room grows back to the full page here: without it, a setting changed while typing
+            // makes the page jump down when the keyboard closes.
             setFloorH(f => (f ? Math.max(f, pageY.current > 0 ? pageY.current + pageH.current : 0) : 0));
         };
         const subs = [
@@ -1158,6 +1179,7 @@ export default function SettingsScreen() {
                 <Text style={s.toggleSub}>Corner shape everywhere</Text>
             </View>
             {chipRow(CORNER_CHIPS, (id) => corners === id, setCorners, { paddingTop: 0 })}
+            {(mode !== 'simple' || !!q) && (<>
             <View style={[s.settingHeader, { borderTopWidth: 1, borderTopColor: base.border }]}>
                 <Text style={s.toggleLabel}>Status Bar</Text>
                 <Text style={s.toggleSub}>Where the iOS status bar shows</Text>
@@ -1168,6 +1190,7 @@ export default function SettingsScreen() {
                 setStatusBar,
                 { paddingTop: 0 }
             )}
+            </>)}
         </>
     );
     const volumeTagToggle = toggle('Use Volume Tags', 'Match Volume uses the song’s ReplayGain tag if it has one', useVolumeTags, setUseVolumeTags);
@@ -1217,6 +1240,7 @@ export default function SettingsScreen() {
     const noMatch = !!q && !SECTION_TITLES.some(t => sectionMatches(t, q));
 
     return (
+        <TouchableWithoutFeedback onPress={Keyboard.dismiss} accessible={false}>
         <ScreenBackground style={s.container}>
             {/* Same bar as Playlists and All Songs: same height, same title
                 spot, and the same soft fade at the bottom. */}
@@ -1239,6 +1263,7 @@ export default function SettingsScreen() {
                 onLayout={(e) => { pageH.current = e.nativeEvent.layout.height; }}
                 onScrollEndDrag={relaxFloor}
                 onMomentumScrollEnd={relaxFloor}
+                onScrollBeginDrag={Keyboard.dismiss}
                 // iOS waits ~150ms before passing a touch on to what is inside a
                 // ScrollView; that was the sluggish feel of the chips and switches.
                 delaysContentTouches={false}
@@ -1255,6 +1280,7 @@ export default function SettingsScreen() {
                 automaticallyAdjustKeyboardInsets
                 keyboardShouldPersistTaps="handled"
             >
+                <View onLayout={(e) => { contentH.current = e.nativeEvent.layout.height; logHugeFloor(floorH); }}>
                 <SettingsViewCtx.Provider value={{ mode, q }}>
                 <View style={s.modeBar}>
                     {[{ id: 'simple', label: 'Simple' }, { id: 'advanced', label: 'Advanced' }].map(m => (
@@ -1265,7 +1291,12 @@ export default function SettingsScreen() {
                 </View>
                 <View style={s.searchBox}>
                     <TextInput value={query} onChangeText={setQuery} placeholder="Search settings" placeholderTextColor={base.textFaint}
-                        style={s.searchInput} autoCorrect={false} autoCapitalize="none" clearButtonMode="while-editing" returnKeyType="search" />
+                        style={s.searchInput} autoCorrect={false} autoCapitalize="none" returnKeyType="search" />
+                    {query.length > 0 && (
+                        <TouchableOpacity style={s.clearBtn} onPress={() => { setQuery(''); Keyboard.dismiss(); }} hitSlop={{ top: 0, bottom: 0, left: 10, right: 6 }}>
+                            <Text style={[s.clearBtnText, { color: base.textFaint }]}>{'\u2715'}</Text>
+                        </TouchableOpacity>
+                    )}
                 </View>
                 {noMatch && <Text style={s.noMatch}>No settings match "{query}"</Text>}
 
@@ -1276,9 +1307,6 @@ export default function SettingsScreen() {
                         <Text style={s.rowLabel}>Import Folder</Text>
                         <Text style={s.rowSub}>Each folder inside becomes a playlist</Text>
                     </TouchableOpacity>
-                </Section>
-                <Section title="Siri" only="simple">
-                    {toggle('Siri', 'Voice control. Needs iOS 16 and a SideStore install', siri.enabled, (v) => setSiri('enabled', v), true)}
                 </Section>
                 <Section title="Sound" only="simple">
                     <View style={s.settingHeader}>
@@ -1299,11 +1327,6 @@ export default function SettingsScreen() {
                         <Text style={s.toggleSub}>Shown first in the Player</Text>
                     </View>
                     {chipRow([{ id: 'cover', label: 'Cover' }, { id: 'lyrics', label: 'Lyrics' }, { id: 'disc', label: 'DJ Disc' }], (id) => autoShow === id, setAutoShow)}
-                    <View style={[s.settingHeader, { borderTopWidth: 1, borderTopColor: base.border }]}>
-                        <Text style={s.toggleLabel}>Player rotation</Text>
-                        <Text style={s.toggleSub}>Auto follows how you hold the phone</Text>
-                    </View>
-                    {chipRow([{ id: 'auto', label: 'Auto' }, { id: 'portrait', label: 'Portrait only' }, { id: 'landscape', label: 'Landscape only' }], (id) => playerRotation === id, setPlayerRotation)}
                 </Section>
                 <Section title="Looks" only="simple">
                     <View style={s.settingHeader}>
@@ -1687,7 +1710,7 @@ export default function SettingsScreen() {
                         <Text style={s.toggleLabel}>PiP shows</Text>
                         <Text style={s.toggleSub}>The floating window opened by the PiP button</Text>
                     </View>
-                    {chipRow([{ id: 'lyrics', label: 'Lyrics' }, { id: 'cover', label: 'Cover' }, { id: 'both', label: 'Both' }], (id) => pipContent === id, setPipContent)}
+                    {chipRow([{ id: 'lyrics', label: 'Lyrics' }, { id: 'cover', label: 'Cover' }], (id) => pipContent === id, setPipContent)}
                     </>)}
                     <SubGroup title="Views">
                     <View style={s.settingHeader}>
@@ -2141,6 +2164,7 @@ export default function SettingsScreen() {
                         <Text style={s.rowLabel}>View Listening Stats</Text>
                         <Text style={s.rowSub}>Plays, hours, top songs and artists</Text>
                     </TouchableOpacity>
+                    {(mode !== 'simple' || !!q) && (<>
                     <TouchableOpacity style={s.row} onPress={askResetPlayCounts}>
                         <Text style={s.rowLabel}>Reset Play Counts</Text>
                         <Text style={s.rowSub}>Reset to 0. Can be undone</Text>
@@ -2151,6 +2175,7 @@ export default function SettingsScreen() {
                             <Text style={s.rowSub}>Bring back the counts from before the last reset ({pcUndo.songs} songs)</Text>
                         </TouchableOpacity>
                     ) : null}
+                    </>)}
                 </Section>
 
                 <Section title="Backup & Restore">
@@ -2191,7 +2216,7 @@ export default function SettingsScreen() {
                 {/* No Xcode on a GH-Actions/sideloaded build means every
                     [RAMP-DEBUG]/[SEEK-DEBUG] console line so far has been
                     invisible — this is the way in to actually see them. */}
-                <Section title="Reset" simple>
+                <Section title="Reset">
                     <TouchableOpacity style={[s.resetRow, { borderTopWidth: 0 }]} onPress={resetEverything} activeOpacity={0.6}>
                         <Text style={[s.resetText, { color: theme.accent }]}>Reset All Settings to Default</Text>
                     </TouchableOpacity>
@@ -2208,6 +2233,7 @@ export default function SettingsScreen() {
                 )}
 
             </SettingsViewCtx.Provider>
+                </View>
             </ScrollView>
                 </>
             )}
@@ -2361,6 +2387,7 @@ export default function SettingsScreen() {
                 </View>
             </BottomSheet>
         </ScreenBackground>
+        </TouchableWithoutFeedback>
     );
 }
 
@@ -2409,10 +2436,10 @@ const SECTION_KW = {
     'Custom Background': 'background image picture wallpaper',
     'Artists & Albums': 'artists separator split join format album folder name',
     'Music & Library': 'music location folder path files library rescan refresh scan iphone slow lag fast battery',
-    'Listening Stats': 'stats listening plays most played hours top',
+    'Listening Stats': 'stats listening plays most played hours top counts reset restore undo',
     'Backup & Restore': 'backup restore export import settings covers pictures auto transfer',
     'Syncing': 'sync syncing device devices pair pairing remote control live lyrics offline transfer musicsync qr code',
-    'Reset': 'reset defaults all',
+    'Reset': 'reset defaults all settings',
     'Debug': 'debug log',
 };
 const SECTION_TITLES = Object.keys(SECTION_KW);
@@ -2461,7 +2488,9 @@ const makeStyles = (base, corner = (_kind, fallback) => fallback) => StyleSheet.
     modeBtn: { flex: 1, alignItems: 'center', paddingVertical: 9, borderRadius: corner('button', 11) },
     modeBtnText: { color: base.text, fontSize: 14, fontWeight: '700' },
     searchBox: { marginHorizontal: 20, marginBottom: 16, borderRadius: corner('search', 12), backgroundColor: base.surface, paddingHorizontal: 14 },
-    searchInput: { color: base.text, fontSize: 15, paddingVertical: 11 },
+    searchInput: { color: base.text, fontSize: 15, paddingVertical: 11, paddingRight: 32 },
+    clearBtn: { position: 'absolute', right: 8, top: 0, bottom: 0, width: 24, justifyContent: 'center', alignItems: 'center' },
+    clearBtnText: { fontSize: 14, fontWeight: '700' },
     noMatch: { color: base.textFaint, textAlign: 'center', marginTop: 20, fontSize: 14 },
     resetRow: { borderTopWidth: 1, paddingVertical: 14, paddingHorizontal: 16, alignItems: 'center' },
     resetText: { color: base.textFaint, fontSize: 14, fontWeight: '600' },

@@ -37,9 +37,11 @@ function ArtLayer({ layer, below, resizeMode, blurRadius, onLoaded, onFailed }) 
     );
 }
 
-export default function StableArt({ uri, style, resizeMode = 'cover', instant = false, blurRadius = 0 }) {
+export default function StableArt({ uri, style, resizeMode = 'cover', instant = false, blurRadius = 0, onShow }) {
     const instantRef = useRef(instant);
     instantRef.current = instant;
+    const onShowRef = useRef(onShow);
+    onShowRef.current = onShow;
     const [layers, setLayers] = useState(() => (uri ? [{ id: ++layerSeq, uri }] : []));
     const layersRef = useRef(layers);
     layersRef.current = layers;
@@ -78,7 +80,12 @@ export default function StableArt({ uri, style, resizeMode = 'cover', instant = 
         const cur = layersRef.current;
         const at = cur.findIndex(l => l.id === layer.id);
         if (at < 0) return;
-        if (!fadedIn) { loadedIdRef.current = layer.id; return; }
+        if (!fadedIn) {
+            loadedIdRef.current = layer.id;
+            // The top layer starts showing (or fading in) now: let a caller line up its own fade with it.
+            if (cur[cur.length - 1]?.id === layer.id) onShowRef.current?.(layer.uri);
+            return;
+        }
         if (cur.length > 1 && at > 0) setLayers(prev => { const i = prev.findIndex(l => l.id === layer.id); return i > 0 ? prev.slice(i) : prev; });
         if (cur[cur.length - 1]?.id === layer.id) loadedIdRef.current = layer.id;
     };

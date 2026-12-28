@@ -125,6 +125,19 @@ const DiscFace = React.memo(function DiscFace({ discPx, ratio, artwork, discType
     );
 });
 
+// The turning part of the disc. Kept memoized with only stable props so the
+// Player's position updates (about twice a second) do not re-render and
+// re-attach the native rotation animations.
+const DiscLayers = React.memo(function DiscLayers({ discPt, spinDeg, userDeg, discPx, ratio, artwork, discType, placeholderColor }) {
+    return (
+        <Animated.View style={{ position: 'absolute', left: 0, top: 0, width: discPt, height: discPt, transform: [{ rotate: spinDeg }] }}>
+            <Animated.View shouldRasterizeIOS renderToHardwareTextureAndroid style={{ position: 'absolute', left: 0, top: 0, width: discPt, height: discPt, transform: [{ rotate: userDeg }] }}>
+                <DiscFace discPx={discPx} ratio={ratio} artwork={artwork} discType={discType} placeholderColor={placeholderColor} />
+            </Animated.View>
+        </Animated.View>
+    );
+});
+
 export default function DJDisc({ size, artwork, accent, shadow = false, outline = false, outlineColor = '#161616', outlineInset = 3, spinDegPerSec = 200, scratchDegPerSec = RPM_DEG_PER_SEC, discType = 'vinyl', placeholderColor = '#161616', assist = true, spinOn = true, touchOn = true, fadeBusy = false, isPlaying, visible, active, position, duration, startGuard = 3, endGuard = 12, onTouching, onScratchStart, onScratchProgress, onScratchRelease, onScratchEnd, trackKey }) {
     // Bad numbers (NaN, Infinity, negative) from upstream must never reach the
     // maths below: treat them as "unknown", which keeps the disc locked.
@@ -238,19 +251,21 @@ export default function DJDisc({ size, artwork, accent, shadow = false, outline 
     // handed over between animations and there is no stutter.
     const spinToken = useRef(0);
     const spinState = useRef('stopped');
-    const stopSpin = useCallback(() => { spinToken.current++; spinState.current = 'stopped'; spin.stopAnimation(); lag.stopAnimation((v) => { lagVal.current = v; }); }, [spin, lag]);
+    const stopSpin = useCallback(() => { console.log('[DISC] stopSpin'); spinToken.current++; spinState.current = 'stopped'; spin.stopAnimation(); lag.stopAnimation((v) => { lagVal.current = v; }); }, [spin, lag]);
     // Starts the endless idle turn from wherever `spin` is right now (native
     // reads its own current value, so nothing has to be read back first and
     // a running turn is replaced without a gap).
-    const runIdle = useCallback(() => {
+    const runIdle = useCallback((why = '') => {
+        console.log(`[DISC] runIdle${why ? ' (' + why + ')' : ''}`);
         Animated.decay(spin, { velocity: MT / turnMsRef.current, deceleration: 1 - SPIN_K, useNativeDriver: true }).start();
     }, [spin]);
     const startSpin = useCallback((rampMs) => {
         const token = ++spinToken.current;
         spinState.current = 'spinning';
+        console.log(`[DISC] startSpin ramp=${Math.round(rampMs)}ms`);
         // No wind-up: just turn at full speed from the current angle, with no
         // read-back (a read-back freezes the disc for a few frames).
-        if (rampMs <= 0) { runIdle(); return; }
+        if (rampMs <= 0) { runIdle('no ramp'); return; }
         spin.stopAnimation((v) => {
             if (token !== spinToken.current) return;
             lag.stopAnimation((l) => {
@@ -265,7 +280,7 @@ export default function DJDisc({ size, artwork, accent, shadow = false, outline 
                 // at full speed cannot be told apart.
                 const spanMs = IDLE_SPAN_MS;
                 Animated.timing(spin, { toValue: v + MT * (spanMs / turnMsRef.current), duration: spanMs, easing: Easing.linear, useNativeDriver: true }).start();
-                setTimeout(() => { if (token === spinToken.current && spinState.current === 'spinning') runIdle(); }, spanMs - 10000);
+                setTimeout(() => { if (token === spinToken.current && spinState.current === 'spinning') runIdle('wind-up timeout'); }, spanMs - 10000);
                 // Quadratic wind-up = the full-speed turn minus a gap that
                 // closes with an out-quad ease; the gap ends at half a
                 // turn-time of the ramp.
@@ -283,7 +298,7 @@ export default function DJDisc({ size, artwork, accent, shadow = false, outline 
         const idle = (MT * 1000) / turnMsRef.current;      // milliturns per second
         const v0 = (rate * Math.max(20, live.current.scratchDegPerSec || RPM_DEG_PER_SEC) / 360) * MT;
         const T = 0.08;
-        runIdle();                                         // starts at once, from where the disc is
+        runIdle('release');                                // starts at once, from where the disc is
         const A = (v0 - idle) * T / 2;
         if (Math.abs(A) > 1e-5) {
             lagVal.current = l + A;
@@ -291,11 +306,18 @@ export default function DJDisc({ size, artwork, accent, shadow = false, outline 
         }
     }, [lag, runIdle]);
     // Speed changed (rpm setting or the Player's speed button) while the disc
-    // is turning: carry on from the same angle at the new speed.
+    // is turning: carry on from the same angle at the new speed. The first
+    // run is the mount itself, where startSpin has just started the turn;
+    // restarting it there would re-attach the same native animation for nothing.
+    const prevSpinSpeedRef = useRef(spinDegPerSec);
     useEffect(() => {
+        if (prevSpinSpeedRef.current === spinDegPerSec) return;
+        const prev = prevSpinSpeedRef.current;
+        prevSpinSpeedRef.current = spinDegPerSec;
         if (spinState.current !== 'spinning') return;
+        console.log(`[DISC] spin speed ${prev} -> ${spinDegPerSec} deg/s`);
         ++spinToken.current;
-        runIdle();
+        runIdle('speed change');
     }, [spinDegPerSec, runIdle]);
     const slowSpin = useCallback((rampMs) => {
         if (rampMs <= 0) { stopSpin(); return; }
@@ -825,11 +847,12 @@ export default function DJDisc({ size, artwork, accent, shadow = false, outline 
     // several times a second) rebuilt the native animation graph each time.
     const spinDeg = useMemo(() => Animated.add(spin, lag).interpolate({ inputRange: [0, MT], outputRange: ['0deg', '360deg'] }), [spin, lag]);
     const userDeg = useMemo(() => userRot.interpolate({ inputRange: [0, 360], outputRange: ['0deg', '360deg'] }), [userRot]);
+    const dimOpacity = useMemo(() => dim.interpolate({ inputRange: [0, 1], outputRange: [1, 0.55] }), [dim]);
 
     return (
         <View collapsable={false} style={{ width: discPt, height: discPt }}>
         <View ref={viewRef} collapsable={false} onLayout={refreshCenter} style={{ width: discPt, height: discPt }}>
-            <Animated.View style={{ width: discPt, height: discPt, opacity: dim.interpolate({ inputRange: [0, 1], outputRange: [1, 0.55] }) }}>
+            <Animated.View style={{ width: discPt, height: discPt, opacity: dimOpacity }}>
             {/* Card-style outline (same look as the playlist cards): a ring
                 of card color behind the disc, so it does not turn with it.
                 Takes the shadow when there is one, otherwise the disc does. */}
@@ -841,11 +864,7 @@ export default function DJDisc({ size, artwork, accent, shadow = false, outline 
             {shadow && !outline && (
                 <View pointerEvents="none" style={[{ position: 'absolute', left: 0, top: 0, width: discPt, height: discPt, borderRadius: discPt / 2, backgroundColor: '#0a0a0a' }, COVER_SHADOW]} />
             )}
-            <Animated.View style={{ position: 'absolute', left: 0, top: 0, width: discPt, height: discPt, transform: [{ rotate: spinDeg }] }}>
-                <Animated.View shouldRasterizeIOS renderToHardwareTextureAndroid style={{ position: 'absolute', left: 0, top: 0, width: discPt, height: discPt, transform: [{ rotate: userDeg }] }}>
-                    <DiscFace discPx={discPx} ratio={ratio} artwork={artwork} discType={discType} placeholderColor={placeholderColor} />
-                </Animated.View>
-            </Animated.View>
+            <DiscLayers discPt={discPt} spinDeg={spinDeg} userDeg={userDeg} discPx={discPx} ratio={ratio} artwork={artwork} discType={discType} placeholderColor={placeholderColor} />
             {/* Dim ring: a sibling, not part of the turning (rasterized) layers. */}
             <Animated.View pointerEvents="none" style={{ position: 'absolute', left: 0, top: 0, width: discPt, height: discPt, borderRadius: discPt / 2, borderWidth: 2, borderColor: '#2a2a2a', opacity: dim }} />
             </Animated.View>

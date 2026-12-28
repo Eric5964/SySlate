@@ -1,6 +1,7 @@
 import Foundation
 import AVFoundation
 import AVKit
+import CoreImage
 import CoreMedia
 import CoreVideo
 import UIKit
@@ -40,16 +41,20 @@ final class PipController: NSObject, AVPictureInPictureControllerDelegate, AVPic
     private var bgColor = UIColor.black
     private var litColor = UIColor.white
     private var dimColor = UIColor(white: 1, alpha: 0.55)
+    private var coverUnderEffect = "dim"   // none, dim, blur, both
     private var optionsVersion = 0
 
     private var controller: AVPictureInPictureController?
     private var displayLayer: AVSampleBufferDisplayLayer?
+    private var timebase: CMTimebase?
     private var hostView: UIView?
     private var timer: DispatchSourceTimer?
     private var startAttempts = 0
 
     private var covers: [String: UIImage] = [:]
+    private var blurredCovers: [String: UIImage] = [:]
     private var missingCovers: [String: Date] = [:]
+    private static let ciContext = CIContext(options: nil)
     private var rows: [Row] = []
     private var rowsKey = ""
     private var scroll: CGFloat = 0
@@ -75,6 +80,7 @@ final class PipController: NSObject, AVPictureInPictureControllerDelegate, AVPic
         if let c = PipController.color(options["bg"]) { bgColor = c }
         if let c = PipController.color(options["lit"]) { litColor = c }
         if let c = PipController.color(options["dim"]) { dimColor = c }
+        if let effect = options["coverUnderEffect"] as? String { coverUnderEffect = effect.lowercased() }
         optionsVersion += 1
     }
 
@@ -119,16 +125,39 @@ final class PipController: NSObject, AVPictureInPictureControllerDelegate, AVPic
             return false
         }
         let size = canvasSize()
-        let width: CGFloat = 200
+        let width: CGFloat = 64
         let height = width * size.height / size.width
-        let host = UIView(frame: CGRect(x: (window.bounds.width - width) / 2, y: (window.bounds.height - height) / 2, width: width, height: height))
+        // Small visible source view in front, over the Player's PiP button area.
+        // iOS may refuse to start PiP from a view that is hidden behind the app.
+        let margin: CGFloat = 10
+        let host = UIView(frame: CGRect(x: window.bounds.width - width - margin,
+                                        y: window.safeAreaInsets.top + 4,
+                                        width: width, height: height))
+        host.backgroundColor = .black
         host.isUserInteractionEnabled = false
+        host.clipsToBounds = true
+        host.layer.cornerRadius = 8
+        host.accessibilityIdentifier = "SySlatePiPHost"
         let layer = AVSampleBufferDisplayLayer()
         layer.frame = host.bounds
         layer.videoGravity = .resizeAspect
+        layer.backgroundColor = UIColor.black.cgColor
+        // A host-clock timebase at rate 1 (the sample-buffer layer does not
+        // render frames without one, which is what the update-35 proof added).
+        var tb: CMTimebase?
+        let tbStatus = CMTimebaseCreateWithSourceClock(allocator: kCFAllocatorDefault,
+                                                        sourceClock: CMClockGetHostTimeClock(),
+                                                        timebaseOut: &tb)
+        if tbStatus == noErr, let tb = tb {
+            CMTimebaseSetTime(tb, time: CMClockGetTime(CMClockGetHostTimeClock()))
+            CMTimebaseSetRate(tb, rate: 1.0)
+            layer.controlTimebase = tb
+            timebase = tb
+        } else {
+            log("[PIP] timebase failed status=\(tbStatus)")
+        }
         host.layer.addSublayer(layer)
-        // Behind the app's own content: it has to be in the window, but it is not meant to be seen.
-        window.insertSubview(host, at: 0)
+        window.addSubview(host)
         hostView = host
         displayLayer = layer
 
@@ -141,10 +170,12 @@ final class PipController: NSObject, AVPictureInPictureControllerDelegate, AVPic
 
         lastFrameKey = ""
         lastPlaying = nil
+        startAttempts = 0
         tick()
         startTimer()
-        startAttempts = 0
-        log("[PIP] start requested mode=\(mode.rawValue) category=\(AVAudioSession.sharedInstance().category.rawValue)")
+        let session = AVAudioSession.sharedInstance()
+        log("[PIP] start requested mode=\(mode.rawValue) effect=\(coverUnderEffect) category=\(session.category.rawValue) options=\(session.categoryOptions.rawValue) supported=\(AVPictureInPictureController.isPictureInPictureSupported())")
+        log("[PIP] controller created: possible=\(pip.isPictureInPicturePossible) active=\(pip.isPictureInPictureActive) layerStatus=\(layer.status.rawValue) layerReady=\(layer.isReadyForMoreMediaData) hostFrame=\(host.frame) timebase=\(layer.controlTimebase != nil)")
         tryStart()
         return true
     }
@@ -160,13 +191,18 @@ final class PipController: NSObject, AVPictureInPictureControllerDelegate, AVPic
 
     private func tryStart() {
         guard let pip = controller, !pip.isPictureInPictureActive else { return }
-        if pip.isPictureInPicturePossible {
+        let session = AVAudioSession.sharedInstance()
+        let layer = displayLayer
+        let possible = pip.isPictureInPicturePossible
+        startAttempts += 1
+        log("[PIP] tryStart \(startAttempts): possible=\(possible) active=\(pip.isPictureInPictureActive) layerStatus=\(layer?.status.rawValue ?? -1) layerReady=\(layer?.isReadyForMoreMediaData ?? false) layerError=\(String(describing: layer?.error)) category=\(session.category.rawValue) options=\(session.categoryOptions.rawValue)")
+        if possible {
+            log("[PIP] calling startPictureInPicture()")
             pip.startPictureInPicture()
             return
         }
-        startAttempts += 1
         if startAttempts >= 20 {
-            log("[PIP] gave up: never became possible (layer status \(displayLayer?.status.rawValue ?? -1))")
+            log("[PIP] gave up: never became possible after \(startAttempts) attempts (layer status \(layer?.status.rawValue ?? -1) error=\(String(describing: layer?.error)))")
             teardown()
             stateChanged?(false, "Couldn't open Picture in Picture. Play a song, then try again.")
             return
@@ -185,11 +221,14 @@ final class PipController: NSObject, AVPictureInPictureControllerDelegate, AVPic
         hostView?.removeFromSuperview()
         hostView = nil
         displayLayer = nil
+        timebase = nil
         covers = [:]
+        blurredCovers = [:]
         missingCovers = [:]
         rows = []
         rowsKey = ""
         glideStart = nil
+        lastFrameKey = ""
     }
 
     private func startTimer() {
@@ -263,7 +302,11 @@ final class PipController: NSObject, AVPictureInPictureControllerDelegate, AVPic
             if t >= 1 { glideStart = nil; scroll = glideTo }
         }
         let coverURI = song?.cover ?? n.artwork
-        let cover = loadCover(coverURI)
+        let baseCover = loadCover(coverURI)
+        // Blur and dim belong to lyrics over the cover only, not to the Cover window or a song without lyrics.
+        let cover = (mode == .both && hasLyrics && (coverUnderEffect == "blur" || coverUnderEffect == "both"))
+            ? blurredCover(baseCover, key: coverURI)
+            : baseCover
         let key = "\(n.id)|\(songsVersion)|\(optionsVersion)|\(lit)|\(cover != nil)"
         // Redrawn on a change, while a line is moving, and once a second so the window never goes stale.
         if key == lastFrameKey && !gliding && Date().timeIntervalSince(lastFrameAt) < 1 { return }
@@ -323,7 +366,11 @@ final class PipController: NSObject, AVPictureInPictureControllerDelegate, AVPic
         case .both:
             if let cover = cover {
                 fill(cover, in: full, context: context)
-                UIColor(white: 0, alpha: lyrics ? 0.64 : 0).setFill()
+            }
+            let dimsCover = lyrics && cover != nil && (coverUnderEffect == "dim" || coverUnderEffect == "both")
+            if dimsCover {
+                // Same 50% dim as the in-app cover under lyrics / visualizer.
+                UIColor(white: 0, alpha: 0.5).setFill()
                 context.fill(full)
             }
             if lyrics {
@@ -472,6 +519,24 @@ final class PipController: NSObject, AVPictureInPictureControllerDelegate, AVPic
         else { layer.flush(); lastFrameKey = "" }
     }
 
+    // Blurred once per cover (Core Image), cached; the render loop reuses it.
+    private func blurredCover(_ image: UIImage?, key: String?) -> UIImage? {
+        guard let image = image, let key = key, !key.isEmpty else { return image }
+        if let hit = blurredCovers[key] { return hit }
+        guard let cg = image.cgImage, let filter = CIFilter(name: "CIGaussianBlur") else { return image }
+        let input = CIImage(cgImage: cg)
+        filter.setValue(input.clampedToExtent(), forKey: kCIInputImageKey)
+        filter.setValue(24.0, forKey: kCIInputRadiusKey)
+        guard let output = filter.outputImage?.cropped(to: input.extent),
+              let outCG = PipController.ciContext.createCGImage(output, from: input.extent) else {
+            return image
+        }
+        let blurred = UIImage(cgImage: outCG, scale: image.scale, orientation: image.imageOrientation)
+        if blurredCovers.count >= 4 { blurredCovers.removeAll() }
+        blurredCovers[key] = blurred
+        return blurred
+    }
+
     private func keyWindow() -> UIWindow? {
         let windows = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.flatMap { $0.windows }
         return windows.first(where: { $0.isKeyWindow }) ?? windows.first ?? UIApplication.shared.windows.first
@@ -504,6 +569,10 @@ final class PipController: NSObject, AVPictureInPictureControllerDelegate, AVPic
 
     // MARK: - AVPictureInPictureControllerDelegate
 
+    func pictureInPictureControllerWillStartPictureInPicture(_ pictureInPictureController: AVPictureInPictureController) {
+        log("[PIP] will start")
+    }
+
     func pictureInPictureControllerDidStartPictureInPicture(_ pictureInPictureController: AVPictureInPictureController) {
         log("[PIP] open")
         stateChanged?(true, nil)
@@ -511,7 +580,8 @@ final class PipController: NSObject, AVPictureInPictureControllerDelegate, AVPic
 
     func pictureInPictureController(_ pictureInPictureController: AVPictureInPictureController, failedToStartPictureInPictureWithError error: Error) {
         let e = error as NSError
-        log("[PIP] failed to start: \(e.localizedDescription) (\(e.domain) \(e.code))")
+        let session = AVAudioSession.sharedInstance()
+        log("[PIP] failed to start: \(e.localizedDescription) (\(e.domain) \(e.code)) layerStatus=\(displayLayer?.status.rawValue ?? -1) category=\(session.category.rawValue) options=\(session.categoryOptions.rawValue)")
         teardown()
         stateChanged?(false, "Couldn't open Picture in Picture. Play a song, then try again.")
     }

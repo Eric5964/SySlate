@@ -700,9 +700,9 @@ export const getPlayerBtn = (name) => (name === 'pip'
     : safe(() => AsyncStorage.getItem(`player_btn_${name}`).then(v => v !== '0'), true));
 export const setPlayerBtn = (name, v) => safe(() => AsyncStorage.setItem(`player_btn_${name}`, v ? '1' : '0'), null);
 // What the Picture in Picture window shows.
-export const PIP_CONTENTS = ['lyrics', 'cover', 'both'];
-export const getPipContent = () => safe(() => AsyncStorage.getItem('pip_content').then(v => (PIP_CONTENTS.includes(v) ? v : 'lyrics')), 'lyrics');
-export const setPipContent = (v) => safe(() => AsyncStorage.setItem('pip_content', v), null);
+export const PIP_CONTENTS = ['lyrics', 'cover'];
+export const getPipContent = () => safe(() => AsyncStorage.getItem('pip_content').then(v => (v === 'cover' ? 'cover' : 'lyrics')), 'lyrics');
+export const setPipContent = (v) => safe(() => AsyncStorage.setItem('pip_content', v === 'cover' ? 'cover' : 'lyrics'), null);
 
 // Colored top bars on the three main screens (Playlists, All Songs, Settings).
 export const getTopBarColor = () => safe(() => AsyncStorage.getItem('top_bar_color').then(v => v !== 'false'), true);

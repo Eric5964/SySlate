@@ -37,6 +37,7 @@ import { mixHex } from '../utils/color';
 import { getPlayCounts, peekPlayCount, playCountKey, playCountKeyN, subscribePlayCount } from '../utils/storage';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { TOP_PAD, BACK_GESTURE_VELOCITY_IMPACT, useTopPad } from '../utils/layout';
+import { sidewaysSpringConfig, sidewaysTransitionSpec } from '../utils/landscapeSpring';
 import useDeviceOrientation from '../hooks/useDeviceOrientation';
 import { isLandscapeOrientation } from '../native/deviceOrientation';
 import { useCardAnimation } from '@react-navigation/stack';
@@ -62,6 +63,10 @@ const matchesSong = (target, r) => {
 
 // Player view fades (disc, cover, lyrics, visualizer): one soft cross-fade, both directions together.
 const VIEW_FADE_MS = 350;
+// Item 8 (update 36): the Player's title, artist and bar fade with the cover on a song change (same 260 ms fade
+// as StableArt and the mini player), waiting at most this long for the new cover to be ready.
+const TRACK_SWAP_MS = 260;
+const TRACK_COVER_WAIT_MS = 320;
 
 const CONTENT_MAX = 640;
 // Opening/closing the Player while it is drawn sideways: slide along the
@@ -76,7 +81,6 @@ const playerLandscapeSlide = (deg) => ({ current, layouts: { screen } }) => {
         },
     };
 };
-const playerLandscapeSpec = TransitionPresets.ModalSlideFromBottomIOS.transitionSpec;
 const playerSlideLite = ({ current, inverted, layouts: { screen } }) => ({
     cardStyle: {
         transform: [{ translateY: Animated.multiply(current.progress.interpolate({ inputRange: [0, 1], outputRange: [screen.height, 0], extrapolate: 'clamp' }), inverted) }],
@@ -147,6 +151,10 @@ export default function PlayerScreen() {
     // anything, it only draws the content sideways).
     const P_W = Math.min(winW, winH);
     const P_H = Math.max(winW, winH);
+    // Same sideways spring everywhere: the portrait one scaled to the short side
+    // (see utils/landscapeSpring.js), used by the navigator and the swipe dismiss.
+    const landscapeSpring = useMemo(() => sidewaysSpringConfig(P_W, P_H), [P_W, P_H]);
+    const playerLandscapeSpec = useMemo(() => sidewaysTransitionSpec(P_W, P_H), [P_W, P_H]);
     // Phones: the cover fills the width (as always). Tablets: COVER would be taller than the room above the
     // controls, so the cover is limited by the screen height, and the info / progress / buttons stay a readable width.
     // Short phones (iPhone 7 / SE: 375x667): the stack around the cover (top bar, title, bar, buttons, bottom margin) needs about 375pt plus the top padding and the bottom inset, so the
@@ -341,7 +349,7 @@ export default function PlayerScreen() {
             gestureResponseDistance: P_H,
             gestureVelocityImpact: BACK_GESTURE_VELOCITY_IMPACT,
         }, 'frameRotation portrait');
-    }, [frameRotated, frameDeg, navigation, P_H, setPlayerOptions]);
+    }, [frameRotated, frameDeg, navigation, P_H, playerLandscapeSpec, setPlayerOptions]);
 
     // The count is credited once a song passes half way, so the shown count is read again
     // at that moment (it used to stay stale until the next song). The `cancelled` flag stops a
@@ -469,6 +477,19 @@ export default function PlayerScreen() {
     const playheadSnap = bar.snapshot();
     const playheadPos = playheadSnap.position;
     const playheadDur = playheadSnap.duration;
+
+    // Item 8 (update 36): title, artist and bar are drawn for `infoDisplay`. On a song change the old ones stay
+    // until the new cover starts fading in (or the short wait ends), then all of them crossfade together in 260 ms.
+    // The real timing bar, seeking and playhead stay on currentTrack; only the visible layer is held.
+    const [infoDisplay, setInfoDisplay] = useState(() => ({ key: slotKey, track: currentTrack }));
+    const [infoPrev, setInfoPrev] = useState(null);
+    const infoDisplayRef = useRef({ key: slotKey, track: currentTrack });
+    const infoSwap = useRef(new Animated.Value(1)).current;
+    const infoExit = useMemo(() => infoSwap.interpolate({ inputRange: [0, 1], outputRange: [1, 0], extrapolate: 'clamp' }), [infoSwap]);
+    const infoSwapAnimRef = useRef(null);
+    const infoPendingRef = useRef(null);   // { art, timer } while a change waits for its cover
+    const infoHeldRef = useRef(null);      // the outgoing song's title, bar and times
+    const infoBarSnapRef = useRef(null);   // the bar as of the last commit (written after the swap effect below)
 
     // A layout swap (portrait <-> rotated frame) or a width change gives the
     // bar a new native view / a new pixel scale. Re-anchor from the playhead
@@ -962,7 +983,8 @@ export default function PlayerScreen() {
         loadPlaylist(playlist);
     }, []);
 
-    const displayTitle = currentTrack?.ourTitle ?? currentTrack?.title ?? '—';
+    const titleOf = (t) => t?.ourTitle ?? t?.title ?? '—';
+    const artistOf = (t) => t?.ourArtist ?? t?.artist ?? '';
     // currentTrack.artwork is attached by PlaybackContext — from the cover cache at the moment the song changes, or by
     // the background extraction a moment later — and a cover found by any other screen is now pushed into it there too
     // (see subscribeArtUpdates in PlaybackContext). This is only the last resort for the one case that can still miss
@@ -1332,16 +1354,22 @@ export default function PlayerScreen() {
     const landscapeDismiss = useRef(new Animated.Value(0)).current;   // physical x
     const landscapeClosingRef = useRef(false);
     const exitSign = () => (frameDegRef.current === '-90deg' ? 1 : -1);   // physical side the Player leaves through
-    const settleLandscapeBack = () => {
+    // Finger velocity from PanResponder is in points per millisecond; Animated.spring
+    // takes points per second, in the direction of the values being animated.
+    const landscapeVelocity = (speed) => (Number.isFinite(speed) ? exitSign() * speed * 1000 : 0);
+    const settleLandscapeBack = (speed = 0) => {
         if (landscapeClosingRef.current) return;
-        Animated.spring(landscapeDismiss, { toValue: 0, useNativeDriver: true, speed: 20, bounciness: 0 }).start();
+        Animated.spring(landscapeDismiss, {
+            toValue: 0, useNativeDriver: true, ...landscapeSpring, velocity: landscapeVelocity(speed),
+        }).start();
     };
     const finishLandscapeClose = (travelled, speed) => {
         landscapeClosingRef.current = true;
-        const remaining = Math.max(0, P_WRef.current - travelled);
-        const duration = Math.max(120, Math.min(280, Math.round(remaining / Math.max(1.2, speed))));
-        Animated.timing(landscapeDismiss, { toValue: exitSign() * P_WRef.current, duration, easing: Easing.out(Easing.quad), useNativeDriver: true })
-            .start(() => {
+        Animated.spring(landscapeDismiss, {
+            toValue: exitSign() * P_WRef.current, useNativeDriver: true, ...landscapeSpring, velocity: landscapeVelocity(speed),
+        })
+            .start(({ finished }) => {
+                if (!finished) return;
                 // It is already off screen: leave without the card sliding out a second time.
                 navigation.setOptions({ animationEnabled: false });
                 requestAnimationFrame(() => navigation.goBack());
@@ -1405,9 +1433,9 @@ export default function PlayerScreen() {
             const close = frameRotatedRef.current && rotatedDismissStart.current.ok
                 && v.y > -0.3 && (l.y > 96 || (l.y > 28 && v.y > 0.45));
             if (close) finishLandscapeCloseRef.current(Math.max(0, l.y), Math.max(0, v.y));
-            else settleLandscapeBackRef.current();
+            else settleLandscapeBackRef.current(v.y);
         },
-        onPanResponderTerminate: () => settleLandscapeBackRef.current(),
+        onPanResponderTerminate: () => settleLandscapeBackRef.current(0),
     })).current;
     const applyDismissZone = useCallback(() => {
         const d = controlsYRef.current;   // swipe-down works from anywhere above the controls (the disc box excepted, see DJDisc)
@@ -1542,6 +1570,87 @@ export default function PlayerScreen() {
     // and wake. `under` is the same for lyrics over the cover and for the visualizer on the cover, so switching
     // between those two does not move the dim or blur at all.
     const coverViewOn = !showingDisc && (!lyricsLayerOn || overCover);
+    // Item 8 (update 36): keep the Player's title, artist and bar on the previous song until the new cover has
+    // loaded and starts its own 260 ms fade, then fade all of them in the same 260 ms. Without a visible cover
+    // (lyrics, disc, cover off) they crossfade at the change; the wait is capped so a slow or missing cover never
+    // holds them. The bar/playhead itself always follows currentTrack, so seeking and time stay correct.
+    const infoArtRef = useRef(null);
+    const infoCoverVisibleRef = useRef(false);
+    infoArtRef.current = artwork;
+    infoCoverVisibleRef.current = !!(showPlayerCover && coverViewOn && coverArtShown === artwork);
+    const startInfoFade = useCallback(() => {
+        const pending = infoPendingRef.current;
+        if (!pending) return;
+        if (pending.timer) clearTimeout(pending.timer);
+        infoPendingRef.current = null;
+        const anim = Animated.timing(infoSwap, {
+            toValue: 1, duration: TRACK_SWAP_MS, easing: Easing.inOut(Easing.quad), useNativeDriver: true,
+        });
+        infoSwapAnimRef.current = anim;
+        anim.start(({ finished }) => {
+            if (infoSwapAnimRef.current !== anim) return;
+            infoSwapAnimRef.current = null;
+            if (finished) setInfoPrev(null);
+        });
+    }, [infoSwap]);
+    const stopInfoFade = useCallback(() => {
+        if (infoPendingRef.current?.timer) clearTimeout(infoPendingRef.current.timer);
+        infoPendingRef.current = null;
+        const anim = infoSwapAnimRef.current;
+        infoSwapAnimRef.current = null;
+        if (anim) anim.stop();
+    }, []);
+    // A layout effect: the old title, bar and times have to cover the new ones before the first frame is drawn.
+    // Doing it later showed the bar jumping to the new song, back to the old one, then fading.
+    useLayoutEffect(() => {
+        const cur = infoDisplayRef.current;
+        if (!slotKey || !cur.track) {
+            stopInfoFade();
+            const next = { key: slotKey, track: currentTrack, art: artwork };
+            infoDisplayRef.current = next;
+            setInfoDisplay(next);
+            setInfoPrev(null);
+            infoSwap.setValue(1);
+            return;
+        }
+        if (cur.key === slotKey) {
+            cur.art = artwork;
+            const pending = infoPendingRef.current;
+            if (pending && !pending.art) pending.art = artwork;
+            if (cur.track !== currentTrack) {
+                const next = { ...cur, track: currentTrack };
+                infoDisplayRef.current = next;
+                setInfoDisplay(next);
+            }
+            return;
+        }
+        // A second skip during the wait: the song still on screen stays the outgoing one.
+        let held = infoPendingRef.current ? infoHeldRef.current : null;
+        if (!held) {
+            const snap = infoBarSnapRef.current?.key === cur.key ? infoBarSnapRef.current : null;
+            held = { key: cur.key, track: cur.track, art: cur.art, pct: snap?.pct ?? 0, pos: snap?.pos ?? 0, dur: snap?.dur ?? 0 };
+        }
+        stopInfoFade();
+        infoHeldRef.current = held;
+        infoSwap.setValue(0);
+        setInfoPrev(held);
+        const next = { key: slotKey, track: currentTrack, art: artwork };
+        infoDisplayRef.current = next;
+        setInfoDisplay(next);
+        infoPendingRef.current = { art: artwork, timer: null };
+        if (infoCoverVisibleRef.current && (!artwork || artwork !== held.art)) {
+            infoPendingRef.current.timer = setTimeout(startInfoFade, TRACK_COVER_WAIT_MS);
+        } else {
+            startInfoFade();
+        }
+    }, [slotKey, currentTrack, artwork, infoSwap, startInfoFade, stopInfoFade]);
+    useLayoutEffect(() => {
+        infoBarSnapRef.current = { key: slotKey, pct: playheadSnap.pct, pos: playheadSnap.position, dur: playheadSnap.duration };
+    });
+    useEffect(() => stopInfoFade, [stopInfoFade]);
+    const onCoverShown = (uri) => {
+        if (infoPendingRef.current && uri === infoPendingRef.current.art) startInfoFade();
+    };
     const coverUnder = showPlayerCover && !showingDisc && (
         (overCover && lyricsLayerOn) || (playerVizCover && !lyricsLayerOn)
     );
@@ -2149,28 +2258,33 @@ export default function PlayerScreen() {
     // does not travel (the lyrics were already there while the app was away); after that normal
     // gliding applies. If a line changed less than 300 ms before the return, native scrollTo cannot
     // resume halfway, so place on the previous line and start the one normal glide from there.
-    const placeLyrics = ({ target, skipAnimation, measured = true, mark = true, lineAgeAtWake = null }) => {
+    const placeLyrics = ({ target, skipAnimation, measured = true, mark = true, lineAgeAtWake = null, prevLineTarget = null }) => {
         const last = lyricsLastScrollRef.current;
         const trackId = nowTrackIdRef.current;
         if (lyricsWakeSnapRef.current && lyricsPlacedRef.current && !lyricsManualScroll
-            && lineAgeAtWake !== null && lineAgeAtWake >= 0 && lineAgeAtWake < 0.3
-            && last && typeof last.to === 'number' && last.songId === trackId
-            && Math.abs(last.to - target) > 0.5) {
-            const prevTarget = last.to;
-            lyricsWakeSnapRef.current = false;
-            lyricsSwapSnapRef.current = false;
-            lyricsJustJumpedRef.current = false;
-            scrollLyrics(prevTarget, false);
-            console.log(`[LYRICS] wake: line changed ${Math.round(lineAgeAtWake * 1000)} ms before return, placing on previous line then gliding`);
-            requestAnimationFrame(() => {
-                if (!lyricsScrollRef.current || nowTrackIdRef.current !== trackId) return;
-                scrollLyrics(target, true);
-            });
-            if (mark) {
-                wasShowingLyricsRef.current = true;
-                markLyricsPlaced();
+            && lineAgeAtWake !== null && lineAgeAtWake >= 0 && lineAgeAtWake < 0.3) {
+            // Normally the last scroll is the spot the lyrics were at before the line changed.
+            // A placement made while the app was in the background already points at the NEW line
+            // (it overwrote last.to), so the visible row before the active one is the start instead.
+            const lastTo = (last && typeof last.to === 'number' && last.songId === trackId && Math.abs(last.to - target) > 0.5)
+                ? last.to : null;
+            const startTarget = lastTo !== null ? lastTo : prevLineTarget;
+            if (startTarget !== null && typeof startTarget === 'number' && Math.abs(startTarget - target) > 0.5) {
+                lyricsWakeSnapRef.current = false;
+                lyricsSwapSnapRef.current = false;
+                lyricsJustJumpedRef.current = false;
+                scrollLyrics(startTarget, false);
+                console.log(`[LYRICS] wake: line changed ${Math.round(lineAgeAtWake * 1000)} ms before return, placing on previous line then gliding`);
+                requestAnimationFrame(() => {
+                    if (!lyricsScrollRef.current || nowTrackIdRef.current !== trackId) return;
+                    scrollLyrics(target, true);
+                });
+                if (mark) {
+                    wasShowingLyricsRef.current = true;
+                    markLyricsPlaced();
+                }
+                return;
             }
-            return;
         }
         scrollLyrics(target, lyricsGlide(target, skipAnimation, measured));
         lyricsSwapSnapRef.current = false;
@@ -2304,13 +2418,22 @@ export default function PlayerScreen() {
         // matching how the cover fills that box symmetrically, which is the
         // actual ask ("symmetrical around the song cover").
         const lineY = Math.max(0, y + LYR_HALF - (COVER) * 0.5);
+        // The previous visible row (text or gap), used as the glide start when a background
+        // placement already moved the list to this new line before the app woke.
+        let prevLineTarget = null;
+        for (let p = activeLine - 1; p >= 0; p--) {
+            if (!lyricsData?.[p]?.text && !isGapLine(p)) continue;
+            const yPrev = lyricsRowYRef.current.get(p);
+            if (yPrev !== undefined) prevLineTarget = Math.max(0, yPrev + LYR_HALF - (COVER) * 0.5);
+            break;
+        }
         const lineTime = lyricsData?.[activeLine]?.time;
         const rate = playbackRate > 0 ? playbackRate : 1;
         const lineAgeAtWake = (lyricsWakeSnapRef.current && Number.isFinite(lineTime))
             ? (playheadPos + lyricsOffsetSec - lineTime) / rate - Math.max(0, Date.now() - lyricsWakeAtRef.current) / 1000
             : null;
         // A jump snaps because the right line could be anywhere; see lyricsGlide for when it glides anyway.
-        placeLyrics({ target: lineY, skipAnimation, measured: true, lineAgeAtWake });
+        placeLyrics({ target: lineY, skipAnimation, measured: true, lineAgeAtWake, prevLineTarget });
     }, [activeLine, rawActiveLine, showingLyrics, lyricsManualScroll, lyricsLayoutVersion]);
 
     // Re-sync only when needed: on mount, on play/pause toggling, on a track
@@ -2624,7 +2747,7 @@ export default function PlayerScreen() {
                                     pointerEvents={showingLyrics ? 'none' : 'auto'}
                                 >
                                     {coverArtShown
-                                        ? <StableArt uri={coverArtShown} instant={coverArtInstant} style={s.artImg} resizeMode="cover" />
+                                        ? <StableArt uri={coverArtShown} instant={coverArtInstant} style={s.artImg} resizeMode="cover" onShow={onCoverShown} />
                                         : null
                                     }
                                     {coverArtShown && (coverUnderEffect === 'blur' || coverUnderEffect === 'both')
@@ -2818,6 +2941,12 @@ export default function PlayerScreen() {
                     </View>
                 </View>
     );
+    const shownInfo = infoDisplay?.track ?? currentTrack;
+    const infoTitle = titleOf(shownInfo);
+    const infoArtist = artistOf(shownInfo);
+    const prevTitle = infoPrev ? titleOf(infoPrev.track) : '';
+    const prevArtist = infoPrev ? artistOf(infoPrev.track) : '';
+    const prevPct = infoPrev ? Math.max(0, Math.min(1, infoPrev.pct || 0)) : 0;
     const infoNode = (
                 <View style={frameRotated ? { width: '100%' } : null} onLayout={(e) => { vizLay.current.wrapY = e.nativeEvent.layout.y; recomputeVizTop(); }}>
                     {/* Real cause of the toggle looking untouched by the
@@ -2849,21 +2978,37 @@ export default function PlayerScreen() {
                                 title sits on the slot's bottom edge and, when it
                                 wraps, grows upward out of it. */}
                             <View style={{ marginBottom: 4 }}>
-                                <Text style={[s.trackTitle, { marginBottom: 0, opacity: 0 }]} numberOfLines={1} accessible={false} importantForAccessibility="no-hide-descendants">{displayTitle}</Text>
-                                <Text
-                                    style={[s.trackTitle, { color: base.text, marginBottom: 0, position: 'absolute', left: 0, right: 0, bottom: 0 }]}
-                                    numberOfLines={2}
-                                    onTextLayout={(e) => {
-                                        const ls = e.nativeEvent.lines;
-                                        if (!ls || !ls.length) return;
-                                        const n = ls.length > 1 ? 2 : 1;
-                                        if (n !== titleLines) setTitleLines(n);
-                                        const h = ls[0].height;
-                                        if (h > 0 && Math.abs(h - titleLineH) > 0.5) setTitleLineH(h);
-                                    }}
-                                >{displayTitle}</Text>
+                                <Text style={[s.trackTitle, { marginBottom: 0, opacity: 0 }]} numberOfLines={1} accessible={false} importantForAccessibility="no-hide-descendants">{infoTitle}</Text>
+                                {infoPrev && (
+                                    <Animated.View pointerEvents="none" accessible={false} importantForAccessibility="no-hide-descendants" style={{ position: 'absolute', left: 0, right: 0, bottom: 0, opacity: infoExit }}>
+                                        <Text style={[s.trackTitle, { color: base.text, marginBottom: 0 }]} numberOfLines={2}>{prevTitle}</Text>
+                                    </Animated.View>
+                                )}
+                                <Animated.View pointerEvents="none" style={{ position: 'absolute', left: 0, right: 0, bottom: 0, opacity: infoSwap }}>
+                                    <Text
+                                        style={[s.trackTitle, { color: base.text, marginBottom: 0 }]}
+                                        numberOfLines={2}
+                                        onTextLayout={(e) => {
+                                            const ls = e.nativeEvent.lines;
+                                            if (!ls || !ls.length) return;
+                                            const n = ls.length > 1 ? 2 : 1;
+                                            if (n !== titleLines) setTitleLines(n);
+                                            const h = ls[0].height;
+                                            if (h > 0 && Math.abs(h - titleLineH) > 0.5) setTitleLineH(h);
+                                        }}
+                                    >{infoTitle}</Text>
+                                </Animated.View>
                             </View>
-                            <ArtistText artist={currentTrack?.ourArtist ?? currentTrack?.artist ?? ''} separators={artistSeparator} joinId={artistDisplayJoin} style={[s.trackArtist, { color: theme.accent }]} />
+                            <View style={{ position: 'relative' }}>
+                                {infoPrev && (
+                                    <Animated.View pointerEvents="none" accessible={false} importantForAccessibility="no-hide-descendants" style={[StyleSheet.absoluteFill, { opacity: infoExit }]}>
+                                        <ArtistText artist={prevArtist} separators={artistSeparator} joinId={artistDisplayJoin} style={[s.trackArtist, { color: theme.accent }]} />
+                                    </Animated.View>
+                                )}
+                                <Animated.View style={{ opacity: infoSwap }}>
+                                    <ArtistText artist={infoArtist} separators={artistSeparator} joinId={artistDisplayJoin} style={[s.trackArtist, { color: theme.accent }]} />
+                                </Animated.View>
+                            </View>
                         </View>
                         {showPlayCount && (
                             <Text style={[s.playCount, { color: base.textFaint, opacity: shownCount > 0 ? 1 : 0 }]}>{shownCount}×</Text>
@@ -2887,20 +3032,38 @@ export default function PlayerScreen() {
                                     style={s.progressTouch}
                                     onLayout={(e) => { const w = e.nativeEvent.layout.width; if (w > 0 && Math.abs(w - barW) > 0.5) { setBarW(w); reanchorBar(true); } measureProgress(); }}
                                 >
-                                    <View style={[s.progressTrack, { backgroundColor: base.border, overflow: 'hidden' }]}>
-                                        <Animated.View style={[s.progressFill, { width: barW, backgroundColor: theme.accent, transform: [{ translateX: fillX }] }]} />
-                                    </View>
-                                    <Animated.View style={[s.progressThumb, { left: 0, marginLeft: -8.5, backgroundColor: theme.accent, transform: [{ translateX: thumbX }] }]} />
+                                    {infoPrev && (
+                                        <Animated.View pointerEvents="none" accessible={false} importantForAccessibility="no-hide-descendants" style={[StyleSheet.absoluteFill, { opacity: infoExit, justifyContent: 'center' }]}>
+                                            <View style={[s.progressTrack, { backgroundColor: base.border, overflow: 'hidden' }]}>
+                                                <View style={[s.progressFill, { width: barW, backgroundColor: theme.accent, transform: [{ translateX: -barW * (1 - prevPct) }] }]} />
+                                            </View>
+                                            <View style={[s.progressThumb, { left: 0, marginLeft: -8.5, backgroundColor: theme.accent, transform: [{ translateX: barW * prevPct }] }]} />
+                                        </Animated.View>
+                                    )}
+                                    <Animated.View style={[StyleSheet.absoluteFill, { opacity: infoSwap, justifyContent: 'center' }]}>
+                                        <View style={[s.progressTrack, { backgroundColor: base.border, overflow: 'hidden' }]}>
+                                            <Animated.View style={[s.progressFill, { width: barW, backgroundColor: theme.accent, transform: [{ translateX: fillX }] }]} />
+                                        </View>
+                                        <Animated.View style={[s.progressThumb, { left: 0, marginLeft: -8.5, backgroundColor: theme.accent, transform: [{ translateX: thumbX }] }]} />
+                                    </Animated.View>
                                 </View>
                             </PanGestureHandler>
                         </TapGestureHandler>
                         <View style={s.times}>
-                            {dragRatio !== null
-                                ? <Text style={[s.time, { color: base.textFaint }]}>{fmt(dragRatio * (playheadDur || progress.duration || knownDur))}</Text>
-                                : <LiveTime
-                                    getPosition={bar.positionNow}
-                                    playing={isPlaying} style={[s.time, { color: base.textFaint }]} />}
-                            <Text style={[s.time, { color: base.textFaint }]}>{fmt(playheadDur || knownDur)}</Text>
+                            {infoPrev && (
+                                <Animated.View pointerEvents="none" accessible={false} importantForAccessibility="no-hide-descendants" style={[StyleSheet.absoluteFill, { opacity: infoExit, flexDirection: 'row', justifyContent: 'space-between' }]}>
+                                    <Text style={[s.time, { color: base.textFaint }]}>{fmt(infoPrev.pos)}</Text>
+                                    <Text style={[s.time, { color: base.textFaint }]}>{fmt(infoPrev.dur)}</Text>
+                                </Animated.View>
+                            )}
+                            <Animated.View style={{ opacity: infoSwap, flexDirection: 'row', justifyContent: 'space-between' }}>
+                                {dragRatio !== null
+                                    ? <Text style={[s.time, { color: base.textFaint }]}>{fmt(dragRatio * (playheadDur || progress.duration || knownDur))}</Text>
+                                    : <LiveTime
+                                        getPosition={bar.positionNow}
+                                        playing={isPlaying} style={[s.time, { color: base.textFaint }]} />}
+                                <Text style={[s.time, { color: base.textFaint }]}>{fmt(playheadDur || knownDur)}</Text>
+                            </Animated.View>
                         </View>
                     </View>
                 </View>
@@ -3140,7 +3303,7 @@ const s = StyleSheet.create({
     progressTrack: { height: 4, backgroundColor: '#1a1a1a', borderRadius: 2 },
     progressFill: { height: 4, borderRadius: 2 },
     progressThumb: { position: 'absolute', width: 17, height: 17, borderRadius: 8.5, top: 13.5 },
-    times: { flexDirection: 'row', justifyContent: 'space-between', marginTop: 6 },
+    times: { marginTop: 6 },
     time: { color: '#3a3a3a', fontSize: 12 },
     controls: { width: '100%', maxWidth: CONTENT_MAX, alignSelf: 'center', flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 12 },
     sideBtn: { width: 62, height: 62, alignItems: 'center', justifyContent: 'center' },

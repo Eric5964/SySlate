@@ -34,6 +34,8 @@ export default function PureSlider({
     const handedOver = useRef(false);
     const pendingTouch = useRef(false);
     const startXY = useRef({ x: 0, y: 0 });
+    const tapStart = useRef(null);
+    const panClaimsTouch = useRef(false);
     const clearHold = () => { if (holdTimer.current) { clearTimeout(holdTimer.current); holdTimer.current = null; } };
     useEffect(() => clearHold, []);
     // Keep ALL props fresh — avoids stale closure in PanResponder
@@ -82,15 +84,50 @@ export default function PureSlider({
         propsRef.current.onValueChange?.(valRef.current);
     };
 
+    // Guarded sliders do not claim the touch on contact, so taps are picked up here instead. A sideways drag
+    // is claimed by the PanResponder below; panClaimsTouch keeps the same touch from also counting as a tap.
+    const onTouchStart = (e) => {
+        panClaimsTouch.current = false;
+        const p = propsRef.current;
+        if (!p.guardScroll || p.disabled) { tapStart.current = null; return; }
+        const ne = e.nativeEvent;
+        tapStart.current = { x: ne.pageX, y: ne.pageY, scrolling: isScrolling(), moved: false };
+    };
+    const onTouchMove = (e) => {
+        const t = tapStart.current;
+        if (!t) return;
+        const ne = e.nativeEvent;
+        if (Math.hypot(ne.pageX - t.x, ne.pageY - t.y) > 8) t.moved = true;
+    };
+    const onTouchEnd = (e) => {
+        const t = tapStart.current;
+        tapStart.current = null;
+        const p = propsRef.current;
+        if (!t || t.moved || t.scrolling || panClaimsTouch.current || p.disabled || !p.guardScroll) return;
+        const ne = e.nativeEvent;
+        if (Math.hypot(ne.pageX - t.x, ne.pageY - t.y) > 8 || isScrolling()) return;
+        measure();
+        const v = computeVal(trackX(ne));
+        valRef.current = v;
+        p.onValueChange?.(v);
+        p.onSlidingComplete?.(v);
+    };
+    const onTouchCancel = () => { tapStart.current = null; };
+
     const pan = useRef(PanResponder.create({
         // Per-preset lock (premade EQ bands shouldn't be draggable, only
         // custom ones) — reads propsRef so a `disabled` prop change takes
         // effect immediately without needing to recreate the PanResponder.
         // Plain sliders (sheets, EQ bands) grab the touch at once, ahead of
-        // any scroll view. Guarded sliders only take it when the page is
-        // not scrolling.
-        onStartShouldSetPanResponder: () => !!propsRef.current.guardScroll && !propsRef.current.disabled && !isScrolling(),
+        // any scroll view. Guarded sliders claim nothing on touch down: they take it only once the finger
+        // has clearly moved sideways, so the page still scrolls when a touch starts on a slider.
+        onStartShouldSetPanResponder: () => false,
         onStartShouldSetPanResponderCapture: () => !propsRef.current.guardScroll && !propsRef.current.disabled,
+        onMoveShouldSetPanResponder: (_e, g) => {
+            const p = propsRef.current;
+            return !!p.guardScroll && !p.disabled && !isScrolling()
+                && Math.abs(g.dx) > 5 && Math.abs(g.dx) > Math.abs(g.dy) * 1.3;
+        },
         onMoveShouldSetPanResponderCapture: () => !propsRef.current.guardScroll && !propsRef.current.disabled,
         // Once the slider is moving the page must not take the touch away.
         onPanResponderTerminationRequest: () => !engaged.current,
@@ -100,6 +137,12 @@ export default function PureSlider({
             engaged.current = false;
             clearHold();
             handedOver.current = false;
+            if (propsRef.current.guardScroll) {
+                // Reached here from onMoveShouldSetPanResponder: it is a sideways drag, so move the slider.
+                panClaimsTouch.current = true;
+                engaged.current = true;
+                return;
+            }
             if (propsRef.current.onLongPress) {
                 // Nothing moves yet: a hold opens the typed-value prompt, a drag or a tap moves the slider as usual.
                 startXY.current = { x: e.nativeEvent.pageX, y: e.nativeEvent.pageY };
@@ -113,7 +156,6 @@ export default function PureSlider({
                 }, 550);
                 return;
             }
-            if (propsRef.current.guardScroll) return;   // waits for a sideways move or a tap
             engaged.current = true;
             apply(trackX(e.nativeEvent));
         },
@@ -126,11 +168,6 @@ export default function PureSlider({
                 clearHold();
                 engaged.current = true;
             }
-            if (propsRef.current.guardScroll && !engaged.current) {
-                // Mostly sideways and far enough to be a drag; an up-down swipe is a scroll.
-                if (Math.abs(g.dx) < 5 || Math.abs(g.dx) < Math.abs(g.dy) * 1.3 || isScrolling()) return;
-                engaged.current = true;
-            }
             apply(trackX(e.nativeEvent));
         },
         onPanResponderRelease: (e, g) => {
@@ -138,12 +175,6 @@ export default function PureSlider({
             if (propsRef.current.disabled) return;
             if (handedOver.current) { handedOver.current = false; engaged.current = false; pendingTouch.current = false; return; }
             if (pendingTouch.current) { pendingTouch.current = false; apply(trackX(e.nativeEvent)); engaged.current = true; }   // a tap
-            if (propsRef.current.guardScroll && !engaged.current) {
-                // A plain tap (finger barely moved, page still): jump to the tapped spot.
-                if (Math.hypot(g.dx, g.dy) > 8 || isScrolling()) return;
-                apply(trackX(e.nativeEvent));
-                engaged.current = true;
-            }
             if (engaged.current) propsRef.current.onSlidingComplete?.(valRef.current);
             engaged.current = false;
         },
@@ -166,6 +197,10 @@ export default function PureSlider({
             ref={containerRef}
             style={[styles.container, style, disabled && { opacity: 0.4 }]}
             onLayout={measure}
+            onTouchStart={onTouchStart}
+            onTouchMove={onTouchMove}
+            onTouchEnd={onTouchEnd}
+            onTouchCancel={onTouchCancel}
             {...pan.panHandlers}
         >
             <View style={[styles.track, { backgroundColor: maximumTrackTintColor }]}>
