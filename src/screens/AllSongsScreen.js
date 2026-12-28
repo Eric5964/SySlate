@@ -30,6 +30,7 @@ import TopBarBack from '../components/TopBarFade';
 import ScreenBackground from '../components/ScreenBackground';
 import { titleKey, compareKeys, compareTrackNos } from '../utils/sortKey';
 import { ALL_SONGS_KEY, registerSortedOrder } from '../utils/sortedOrder';
+import { searchedPlaylist } from '../utils/searchQueue';
 
 // Reuses the exact same 4 sorts as the playlist screen, for the same reason
 // they're offered there — this list is functionally "the All Songs
@@ -202,8 +203,10 @@ export default function AllSongsScreen() {
     const onViewable = useRef(({ viewableItems }) => setVisibleArtIds(viewableItems.map(v => v.item?.id).filter(Boolean))).current;
     const viewCfg = useRef({ itemVisiblePercentThreshold: 10 }).current;
 
+    const searching = !!search.trim();
     const play = async (song) => {
-        const playlist = { name: 'All Songs', path: ALL_SONGS_KEY, songs: sorted };
+        const all = { name: 'All Songs', path: ALL_SONGS_KEY, songs: sorted };
+        const playlist = searching ? searchedPlaylist(all, filtered) : all;
         await playSongFromPlaylist(playlist, song.id);
     };
 

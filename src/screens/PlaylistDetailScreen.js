@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react';
 import {
     View, Text, FlatList, TouchableOpacity,
-    StyleSheet, TextInput, Image, Animated,
+    StyleSheet, TextInput, Image, Animated, Keyboard, TouchableWithoutFeedback,
 } from 'react-native';
 import * as ImagePicker from 'expo-image-picker';
 import { pickImage } from '../utils/pickImage';
@@ -14,6 +14,7 @@ import ArtistText from '../components/ArtistText';
 import { subscribeDurations } from '../utils/durations';
 import useLivePlayCounts from '../hooks/useLivePlayCounts';
 import { getCustomPresets, getEQOverrides, toStablePath, getSongsTotalLength, subscribePlayCount, getPlaylistCovers, setPlaylistCover, persistCoverImage, getPlaylistSort, setPlaylistSort } from '../utils/storage';
+import { searchedPlaylist } from '../utils/searchQueue';
 import { squircle, cardRadius } from '../utils/squircle';
 import { useCorners } from '../utils/corners';
 import { DRAG_HOLD_MS } from '../utils/holdTiming';
@@ -200,8 +201,11 @@ export default function PlaylistDetailScreen() {
 
     // Tapping a song no longer force-opens the full player — the mini player
     // appearing at the bottom is the signal that something started playing.
+    const searching = !!search.trim();
+    const playingPlaylist = searching ? searchedPlaylist(playlist, filtered) : playlist;
+
     const play = async (song) => {
-        await playSongFromPlaylist({ ...playlist, songs: sorted }, song.id);
+        await playSongFromPlaylist({ ...playingPlaylist, songs: filtered }, song.id);
     };
 
     // Stable wrappers: `play` and `addToQueue` are new functions on every
@@ -240,18 +244,23 @@ export default function PlaylistDetailScreen() {
         />
     ), [assign, toggleAssign, songEQNames, artMap, countFor, showSongCovers, showPlayCount, coverShape, artistSeparator, artistDisplayJoin, theme, base, stablePlay, stableAddToQueue, vizId, vizMode]);
 
+    // A search that matches nothing has nothing to play.
+    const nothingFound = searching && filtered.length === 0;
+
     const handlePlay = async () => {
+        if (nothingFound) return;
         // Always starts in order — shuffle is something you turn ON, not a
         // state Play inherits from wherever shuffle was last left.
-        await playPlaylistOrdered(playlist, sorted);
+        await playPlaylistOrdered(playingPlaylist, filtered);
     };
 
     const handleShuffle = async () => {
+        if (nothingFound) return;
         // Simple and direct: starts this playlist shuffled, every time you
         // tap it — not a live toggle. The Player screen's own shuffle icon
         // already covers "toggle shuffle on what's currently playing
         // without restarting it," so this doesn't need to duplicate that.
-        await playPlaylistShuffled(playlist);
+        await playPlaylistShuffled(playingPlaylist);
     };
 
     // Swiping a button right queues this playlist to take over after the
@@ -259,7 +268,7 @@ export default function PlaylistDetailScreen() {
     // quick "Added". With nothing playing there is nothing to wait for, so it
     // just starts.
     const swipeQueue = async (shuffled) => {
-        const r = await queuePlaylistNext(playlist, shuffled, shuffled ? undefined : sorted);
+        const r = await queuePlaylistNext(playingPlaylist, shuffled, shuffled ? undefined : filtered);
         if (!r.ok && r.reason === 'nothing-playing') { if (shuffled) handleShuffle(); else handlePlay(); }
     };
 
@@ -288,6 +297,7 @@ export default function PlaylistDetailScreen() {
     const sortLabel = SORTS.find(s => s.id === sortId)?.label ?? 'Sort';
     return (
         <View style={{ flex: 1 }}>
+        <TouchableWithoutFeedback onPress={Keyboard.dismiss} accessible={false}>
         <ScreenBackground ownImage style={s.container}>
 
             {/* Top bar: back, centered search, EQ + queue */}
@@ -309,7 +319,7 @@ export default function PlaylistDetailScreen() {
                         textAlign="center"
                     />
                     {search.length > 0 && (
-                        <TouchableOpacity style={s.clearBtn} onPress={() => setSearch('')} hitSlop={SEARCH_HIT}>
+                        <TouchableOpacity style={s.clearBtn} onPress={() => { setSearch(''); Keyboard.dismiss(); }} hitSlop={SEARCH_HIT}>
                             <Text style={[s.clearBtnText, { color: base.textFaint }]}>✕</Text>
                         </TouchableOpacity>
                     )}
@@ -349,6 +359,7 @@ export default function PlaylistDetailScreen() {
                 automaticallyAdjustKeyboardInsets
                 keyboardShouldPersistTaps="handled"
                 keyboardDismissMode="on-drag"
+                onScrollBeginDrag={Keyboard.dismiss}
                 // A smaller first window and a narrower render window keep
                 // the initial mount and each scroll batch cheaper. Rows are
                 // a uniform height, so this does not make
@@ -477,6 +488,7 @@ export default function PlaylistDetailScreen() {
             ) : null}
             <QueueModal visible={showQueue} onClose={() => setShowQueue(false)} />
         </ScreenBackground>
+        </TouchableWithoutFeedback>
         </View>
     );
 }

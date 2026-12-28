@@ -1,10 +1,12 @@
 import React, { useState, useEffect, useRef, useMemo } from 'react';
-import { View, Text, TouchableOpacity, Pressable, StyleSheet, Animated, AppState, Image } from 'react-native';
+import { View, Text, TouchableOpacity, Pressable, StyleSheet, Animated, AppState, Easing } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { markMiniPlayerPainted } from '../utils/launchSignals';
 import { getLyrics, peekLyrics } from '../utils/lyrics';
-import { listArtUri } from '../utils/embeddedArt';
+import { listArtUri, getCachedArtFast } from '../utils/embeddedArt';
+import { prefetchCover } from '../utils/coverPrefetch';
 import StableArt from './StableArt';
+import EdgeView from './EdgeView';
 import AudioEngine, { usePlaybackState, State, useProgress, matchProgress, noteSongShown } from '../native/AudioEngine';
 import { useNavigation } from '@react-navigation/native';
 import { usePlayback } from '../context/PlaybackContext';
@@ -42,6 +44,27 @@ const matchesSong = (target, r) => {
 const TAB_BAR_HEIGHT = 49;
 const ART_SIZE = PILL_COVER;   // same cover size as the song pills
 const SKIP_ICON_COLOR = '#bbb'; // fixed regardless of accent, including white
+// Item 8 (update 36): one song change fades title, artist, bar and cover as a
+// single unit. 260 ms is the cover's existing fade length (StableArt), so the
+// cover timing is not retuned; the rest now matches it.
+const MINI_SWAP_MS = 260;
+// How long a song change may wait for the next cover to resolve/warm. With
+// the next queue item's list cover prefetched this is normally instant.
+const COVER_WAIT_MS = 320;
+
+const trackSlotKey = (t) => (t ? (t._qid ?? t.id ?? null) : null);
+
+// The URI the mini player draws for a track: the list-size copy once known.
+// Returns a string, null (known to have no cover) or undefined (not resolved yet).
+async function resolveMiniArt(track) {
+    if (!track) return null;
+    if (track.artwork) return listArtUri(track.artwork);
+    let cached;
+    try { cached = await getCachedArtFast(track); } catch { cached = undefined; }
+    if (cached === null) return null;
+    if (cached) return listArtUri(cached);
+    return undefined;
+}
 
 export default function MiniPlayer({ withTabBar = true }) {
     const navigation = useNavigation();
@@ -61,38 +84,130 @@ export default function MiniPlayer({ withTabBar = true }) {
         shownSongRef.current = slotKey;
         noteSongShown(currentTrack?.id, currentTrack?._qid);
     }
+    const currentTrackRef = useRef(currentTrack);
+    currentTrackRef.current = currentTrack;
+
+    // Item 8 (update 36): title, artist, bar and cover all change together
+    // once the new cover is ready. `display` is what the pill is showing;
+    // while the next song's cover resolves/warms it still holds the old one,
+    // then the whole content crossfades in 260 ms (swap 0 -> 1).
+    const [display, setDisplay] = useState(null);
+    const [prevDisplay, setPrevDisplay] = useState(null);
+    const displayRef = useRef(null);
+    const displayKeyRef = useRef(null);
+    const swap = useRef(new Animated.Value(1)).current;
+    const swapAnimRef = useRef(null);
+    const swapTokenRef = useRef(0);
+    const shown = display ? display.track : currentTrack;
+    const shownSlotKey = display ? display.key : slotKey;
+    const shownArt = display ? display.art : (currentTrack?.artwork ? listArtUri(currentTrack.artwork) : null);
+
     // Only readings that belong to the song being shown count (a late reading
     // from before a skip used to make the bar jump to the old song's spot).
     const progress = useMemo(
-        () => matchProgress(rawProgress, currentTrack?._qid, currentTrack?.duration, currentTrack?.id),
-        [rawProgress, currentTrack?._qid, currentTrack?.duration, currentTrack?.id]
+        () => matchProgress(rawProgress, shown?._qid, shown?.duration, shown?.id),
+        [rawProgress, shown?._qid, shown?.duration, shown?.id]
     );
     const bar = useBarTiming({
         label: 'mini',
         isPlaying,
         playbackRate,
-        trackKey: slotKey,
-        trackId: currentTrack?.id,
-        song: currentTrack,
-        fallbackDuration: currentTrack?.duration || 0,
+        trackKey: shownSlotKey,
+        trackId: shown?.id,
+        song: shown,
+        fallbackDuration: shown?.duration || 0,
     });
     const shownSnap = bar.snapshot();
     const insets = useSafeAreaInsets();
 
+    useEffect(() => {
+        if (!currentTrack) {
+            swapTokenRef.current += 1;
+            if (swapAnimRef.current) { swapAnimRef.current.stop(); swapAnimRef.current = null; }
+            displayRef.current = null;
+            displayKeyRef.current = null;
+            setDisplay(null);
+            setPrevDisplay(null);
+            swap.setValue(1);
+            return undefined;
+        }
+        const key = trackSlotKey(currentTrack);
+        if (key === displayKeyRef.current) {
+            const cur = displayRef.current;
+            if (cur && cur.track !== currentTrack) {
+                const art = currentTrack.artwork ? listArtUri(currentTrack.artwork) : cur.art;
+                const next = { ...cur, track: currentTrack, art };
+                displayRef.current = next;
+                setDisplay(next);
+            }
+            return undefined;
+        }
+        let cancelled = false;
+        const token = ++swapTokenRef.current;
+        const nextKey = key;
+        const startedAt = Date.now();
+        const wait = (ms) => new Promise(r => { setTimeout(r, Math.max(0, ms)); });
+        const commit = (track, art) => {
+            if (cancelled || token !== swapTokenRef.current) return;
+            const prev = displayRef.current;
+            const prevPct = prev ? bar.pctNow() : 0;
+            const entry = { key: nextKey, track, art };
+            displayRef.current = entry;
+            displayKeyRef.current = nextKey;
+            if (!prev) { setDisplay(entry); return; }
+            if (swapAnimRef.current) { swapAnimRef.current.stop(); swapAnimRef.current = null; }
+            swap.setValue(0);
+            setPrevDisplay({ ...prev, barPct: prevPct });
+            setDisplay(entry);
+            const anim = Animated.timing(swap, {
+                toValue: 1, duration: MINI_SWAP_MS, easing: Easing.inOut(Easing.quad), useNativeDriver: true,
+            });
+            swapAnimRef.current = anim;
+            anim.start(({ finished }) => {
+                if (swapAnimRef.current !== anim) return;
+                swapAnimRef.current = null;
+                if (finished) setPrevDisplay(null);
+            });
+        };
+        (async () => {
+            let uri = await resolveMiniArt(currentTrack);
+            if (cancelled) return;
+            while (uri === undefined && !cancelled && Date.now() < startedAt + COVER_WAIT_MS) {
+                await wait(startedAt + COVER_WAIT_MS - Date.now());
+                if (cancelled) return;
+                const latest = currentTrackRef.current;
+                if (!latest || trackSlotKey(latest) !== nextKey) return;
+                uri = await resolveMiniArt(latest);
+            }
+            if (cancelled) return;
+            const latest = currentTrackRef.current;
+            if (!latest || trackSlotKey(latest) !== nextKey) return;
+            const art = uri || (latest.artwork ? listArtUri(latest.artwork) : null);
+            if (art) {
+                const remaining = Math.max(0, COVER_WAIT_MS - (Date.now() - startedAt));
+                await Promise.race([prefetchCover(art), wait(remaining)]);
+                if (cancelled) return;
+            }
+            commit(latest, art);
+        })();
+        return () => { cancelled = true; };
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [slotKey, currentTrack]);
+
     // Hand the polled reading to the playhead. Synthetic readings (stale/estimated/held/foreign) are
     // skipped there; the playhead has its own change/seed/flip rules and its own push listener.
     useEffect(() => {
-        if (!currentTrack) return;
+        if (!shown) return;
         bar.check({ reading: progress, now: Date.now() });
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [progress, currentTrack?.id, slotKey]);
+    }, [progress, shown?.id, shownSlotKey]);
 
     // On play/pause ask the engine for the exact spot (a pause from the lock screen or Control Center otherwise
     // left the bar a beat behind/ahead). The playhead decides whether the reading moves it.
     useEffect(() => {
-        const idAtStart = currentTrack?.id;
+        const idAtStart = shown?.id;
         if (!idAtStart) return undefined;
-        const qidAtStart = currentTrack?._qid;
+        const qidAtStart = shown?._qid;
         const songAtStart = { id: idAtStart, qid: qidAtStart };
         let cancelled = false;
         AudioEngine.getProgress().then(p => {
@@ -106,7 +221,7 @@ export default function MiniPlayer({ withTabBar = true }) {
         }).catch(() => { });
         return () => { cancelled = true; };
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [isPlaying, slotKey]);
+    }, [isPlaying, shownSlotKey]);
 
     // Loads the playing song's lyrics once it has played 8 seconds (songs that are skipped through cost nothing), so the
     // Player can open on them already in memory. One lookup per song, only with Auto Show Lyrics on and the app active.
@@ -138,7 +253,17 @@ export default function MiniPlayer({ withTabBar = true }) {
 
     const bottom = (withTabBar ? TAB_BAR_HEIGHT : 0) + insets.bottom + 6;
     const title = currentTrack.ourTitle ?? currentTrack.title ?? '';
-    const artwork = listArtUri(currentTrack.artwork);
+    const exitOpacity = swap.interpolate({ inputRange: [0, 1], outputRange: [1, 0], extrapolate: 'clamp' });
+    const infoFor = (track) => {
+        const t = track;
+        if (!t) return null;
+        return (
+            <>
+                <Text style={[styles.title, { color: base.text }]} numberOfLines={1}>{t.ourTitle ?? t.title ?? ''}</Text>
+                <ArtistText artist={t.ourArtist ?? t.artist ?? ''} separators={artistSeparator} joinId={artistDisplayJoin} style={[styles.artist, { color: base.textFaint }]} />
+            </>
+        );
+    };
     if (!firstPaintRef.current) {
         firstPaintRef.current = true;
         const src = !shownSnap.state ? 'none'
@@ -149,11 +274,11 @@ export default function MiniPlayer({ withTabBar = true }) {
     {
         const prevShown = lastShownRef.current;
         const loaded = isPlaying || playbackState.state === State.Ready || playbackState.state === State.Paused;
-        if (loaded && prevShown.key === slotKey && prevShown.position > 0.5 && (shownSnap.position || 0) <= 0.05) {
+        if (loaded && prevShown.key === shownSlotKey && prevShown.position > 0.5 && (shownSnap.position || 0) <= 0.05) {
             const why = `source=${shownSnap.state?.source || 'none'} was=${prevShown.position.toFixed(2)}/${prevShown.duration.toFixed(2)} now=${(shownSnap.position || 0).toFixed(2)}/${(shownSnap.duration || 0).toFixed(2)} playing=${isPlaying} state=${playbackState.state} poll=${Number(progress.position || 0).toFixed(2)}/${Number(progress.duration || 0).toFixed(2)} stale=${!!progress.stale} estimated=${!!progress.estimated} held=${!!progress.held} seed=${getProgressSeed() ? 'yes' : 'no'}`;
             console.log(`[BAR] bar went to 0 (${why}, track=${title})`);
         }
-        lastShownRef.current = { key: slotKey, position: shownSnap.position || 0, duration: shownSnap.duration || 0 };
+        lastShownRef.current = { key: shownSlotKey, position: shownSnap.position || 0, duration: shownSnap.duration || 0 };
     }
 
     // The app stays portrait. When the phone is already sideways and the
@@ -202,24 +327,38 @@ export default function MiniPlayer({ withTabBar = true }) {
             <GradientCap color={theme.accent} height={PILL_H} style={{ opacity: 0.5 }} />
             {showViz && vizMode === 'pill' ? <SongVisualizer color={theme.accent} mode="pill" radius={corner('mini', 16)} /> : null}
             <View pointerEvents="none" style={styles.miniProgressTrack}>
-                <MiniProgressFill bar={bar} color={theme.accent} />
+                {prevDisplay && (
+                    <Animated.View key={`cur-${prevDisplay.key}`} style={[StyleSheet.absoluteFill, { opacity: exitOpacity }]}>
+                        <MiniProgressStatic pct={prevDisplay.barPct} color={theme.accent} />
+                    </Animated.View>
+                )}
+                {/* Never re-keyed: replacing this view drops the bar's Animated.Value for a frame, and
+                    React Native then stops its running animation. */}
+                <Animated.View style={[StyleSheet.absoluteFill, { opacity: swap }]}>
+                    <MiniProgressFill bar={bar} color={theme.accent} />
+                </Animated.View>
             </View>
             {/* "Show Song Covers In Lists" previously only applied to All
-                Songs/Playlist rows and the Queue sheet — the mini player
+                Songs/Playlist rows and the Queue sheet - the mini player
                 always showed art regardless, unlike everywhere else covers
                 appear. */}
             {showSongCovers && (
                 <View style={[styles.art, { backgroundColor: base.surface, overflow: 'hidden', borderRadius: squircle(ART_SIZE, coverShape) }]}>
-                    {artwork
-                        ? <StableArt uri={artwork} style={{ width: '100%', height: '100%' }} resizeMode="cover" />
-                        : null
-                    }
+                    {/* One StableArt: it already cross-fades a new cover over the old one in the same 260 ms,
+                        and leaves an unchanged one alone (two faded copies blinked between songs of an album). */}
+                    {shownArt ? <StableArt uri={shownArt} style={{ width: '100%', height: '100%' }} resizeMode="cover" /> : null}
                     {showViz && vizMode === 'cover' ? <SongVisualizer color={theme.accent} mode="cover" radius={squircle(ART_SIZE, coverShape)} /> : null}
                 </View>
             )}
             <View style={styles.info}>
-                <Text style={[styles.title, { color: base.text }]} numberOfLines={1}>{title}</Text>
-                <ArtistText artist={currentTrack.ourArtist ?? currentTrack.artist ?? ''} separators={artistSeparator} joinId={artistDisplayJoin} style={[styles.artist, { color: base.textFaint }]} />
+                {prevDisplay && (
+                    <Animated.View key={`cur-${prevDisplay.key}`} style={[StyleSheet.absoluteFill, { opacity: exitOpacity }]} pointerEvents="none">
+                        {infoFor(prevDisplay.track)}
+                    </Animated.View>
+                )}
+                <Animated.View key={`cur-${shownSlotKey}`} style={{ opacity: swap }}>
+                    {infoFor(shown)}
+                </Animated.View>
             </View>
             <TouchableOpacity onPress={() => skipWithRamp('prev')} style={styles.btn} hitSlop={HIT}>
                 <SkipPrevIcon size={23} color={SKIP_ICON_COLOR} />
@@ -239,14 +378,9 @@ export default function MiniPlayer({ withTabBar = true }) {
     );
 }
 
-// White edge strip with four opaque pixels, one soft pixel and a transparent
-// trailing pixel. Tinted to the theme color, it gives the leading edge a
-// subpixel blend without changing the bar's height, color or position.
-const MINI_EDGE_URI = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAYAAAABCAYAAAD9yd/wAAAAEUlEQVR4nGP4jwkW/P//nwEAKCIWizQLv0YAAAAASUVORK5CYII=';
-const MINI_EDGE_SOLID_INSET = 1;
-const MINI_EDGE_WIDTH = 3;
-const MINI_EDGE_TAIL = 1;
-
+// Item 7 (update 36): one solid view, no image tail. The sub-pixel smoothness
+// comes from EdgeView (native layer.allowsEdgeAntialiasing = YES), instead of
+// the old solid fill plus tinted image strip.
 // The moving progress fill. It uses the same shared timing hook as the Player's
 // bar (useBarTiming: one native linear animation, age-corrected drift check,
 // wake handling), so both bars move the same way. Keeps the 6 pt square fill.
@@ -256,17 +390,27 @@ function MiniProgressFill({ bar, color }) {
     const translateX = useMemo(() => pctVal.interpolate({ inputRange: [0, 1], outputRange: [-w, 0] }), [pctVal, w]);
     const opacity = useMemo(() => pctVal.interpolate({ inputRange: [0, 0.001], outputRange: [0, 1], extrapolate: 'clamp' }), [pctVal]);
     return (
-        <View style={{ height: 6, overflow: 'hidden' }} onLayout={(e) => setW(e.nativeEvent.layout.width)}>
+        <View style={{ width: '100%', height: 6, overflow: 'hidden' }} onLayout={(e) => setW(e.nativeEvent.layout.width)}>
             {w > 0 && (
                 <Animated.View style={{ height: 6, width: w, opacity, transform: [{ translateX }] }}>
-                    <View style={{ position: 'absolute', left: 0, top: 0, bottom: 0, right: MINI_EDGE_SOLID_INSET, backgroundColor: color }} />
-                    <Image
-                        source={{ uri: MINI_EDGE_URI }}
-                        resizeMode="stretch"
-                        fadeDuration={0}
-                        style={{ position: 'absolute', top: 0, bottom: 0, right: -MINI_EDGE_TAIL, width: MINI_EDGE_WIDTH, tintColor: color }}
-                    />
+                    <EdgeView style={{ position: 'absolute', left: 0, top: 0, bottom: 0, right: 0, backgroundColor: color }} />
                 </Animated.View>
+            )}
+        </View>
+    );
+}
+
+// The outgoing bar held at the progress it had when the song change started,
+// fading out with the old title and cover.
+function MiniProgressStatic({ pct, color }) {
+    const [w, setW] = useState(0);
+    const p = Math.max(0, Math.min(1, pct || 0));
+    return (
+        <View style={{ width: '100%', height: 6, overflow: 'hidden' }} onLayout={(e) => setW(e.nativeEvent.layout.width)}>
+            {w > 0 && p > 0.001 && (
+                <View style={{ height: 6, width: w, transform: [{ translateX: -w * (1 - p) }] }}>
+                    <EdgeView style={{ position: 'absolute', left: 0, top: 0, bottom: 0, right: 0, backgroundColor: color }} />
+                </View>
             )}
         </View>
     );

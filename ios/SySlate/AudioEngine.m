@@ -1,5 +1,34 @@
 #import <React/RCTBridgeModule.h>
 #import <React/RCTEventEmitter.h>
+#import <React/RCTViewManager.h>
+#import <UIKit/UIKit.h>
+
+// Item 7 (update 36): a tiny view whose layer is edge-antialiased, used for the
+// mini player's solid progress fill. Scoped to that view so gradients and the
+// rest of the app keep iOS's default (no hairlines).
+@interface SySlateEdgeView : UIView
+@end
+
+@implementation SySlateEdgeView
+- (instancetype)init {
+    self = [super init];
+    if (self) {
+        self.layer.allowsEdgeAntialiasing = YES;
+    }
+    return self;
+}
+@end
+
+@interface SySlateEdgeViewManager : RCTViewManager
+@end
+
+@implementation SySlateEdgeViewManager
+RCT_EXPORT_MODULE(SySlateEdgeView)
+
+- (UIView *)view {
+    return [[SySlateEdgeView alloc] init];
+}
+@end
 
 @interface RCT_EXTERN_MODULE(AudioEngine, RCTEventEmitter)
 

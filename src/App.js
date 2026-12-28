@@ -73,6 +73,7 @@ import { getPlaylistCovers } from './utils/storage';
 import { subscribeLibraryDirty } from './utils/mirrorSync';
 import { fillSongDurations } from './utils/durations';
 import { BACK_GESTURE_VELOCITY_IMPACT } from './utils/layout';
+import { sidewaysTransitionSpec } from './utils/landscapeSpring';
 import { inWakeWindow } from './utils/wakeWindow';
 
 // Real cause of "background is a mixture of all screens" (torn/overlapping
@@ -167,12 +168,9 @@ const playerLandscapeSlide = (deg) => ({ current, layouts: { screen } }) => {
         },
     };
 };
-// The sideways slide only crosses the screen's short side, so with the portrait spring it read as much quicker than the other
-// animations. A slower timing curve, both ways (the navigator's own gesture is off for this Player, so there is no hand-off to keep).
-const playerLandscapeSpec = {
-    open: { animation: 'timing', config: { duration: 520, easing: Easing.out(Easing.cubic) } },
-    close: { animation: 'timing', config: { duration: 520, easing: Easing.inOut(Easing.cubic) } },
-};
+// The sideways slide only crosses the screen's short side: the portrait spring
+// scaled by k = P_W / P_H so the speed in points per second matches portrait.
+// Built inside AppInner from the window size (see utils/landscapeSpring.js).
 
 // Nesting these two inside their own stack (instead of PlaylistDetail living
 // at the top-level Root stack) keeps the tab bar visible while viewing a
@@ -362,7 +360,11 @@ function AppInner() {
             console.log(`[ENV] window ${w.width}x${w.height} screen ${sc.width}x${sc.height} scale ${PixelRatio.get()} fontScale ${PixelRatio.getFontScale()} ios ${Platform.Version} docs ${FileSystem.documentDirectory}`);
         } catch { /* only a log line */ }
     }, []);
-    const { height: winH } = useWindowDimensions();
+    const { width: winW, height: winH } = useWindowDimensions();
+    const playerLandscapeSpec = useMemo(
+        () => sidewaysTransitionSpec(Math.min(winW, winH), Math.max(winW, winH)),
+        [winW, winH],
+    );
     const [library, setLibrary] = useState({ playlists: [], allSongs: [], scanPath: '', scanError: null, covers: {} });
     const [playerReady, setPlayerReady] = useState(false);
     // Loading card: `warm` = reading song info after a scan (shown only if it takes a moment),

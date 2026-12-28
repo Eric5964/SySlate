@@ -248,8 +248,8 @@ export default function SwipeableRow({
     };
     // The logical sideways activation band, expressed on the screen's Y axis
     // when the row is drawn inside the rotated Player frame.
-    const actLo = -10;
-    const actHi = onSwipeRight ? 4 : 9999;
+    const actLo = -20;
+    const actHi = onSwipeRight ? 20 : 9999;
     const rotatedActiveY = frame?.deg === '-90deg' ? [-actHi, -actLo] : [actLo, actHi];
     return (
         <View style={styles.wrap}>
@@ -273,10 +273,10 @@ export default function SwipeableRow({
                 enabled={!disabled && (!!onSwipeRight || !!onSwipeLeft)}
                 onGestureEvent={rotated ? onGestureEventRotated : onGestureEvent}
                 onHandlerStateChange={onHandlerStateChange}
-                activeOffsetX={rotated ? undefined : [-10, onSwipeRight ? 4 : 9999]}
+                activeOffsetX={rotated ? undefined : [actLo, actHi]}
                 activeOffsetY={rotated ? rotatedActiveY : undefined}
-                failOffsetX={rotated ? [-15, 15] : undefined}
-                failOffsetY={rotated ? undefined : [-15, 15]}
+                failOffsetX={rotated ? [-12, 12] : undefined}
+                failOffsetY={rotated ? undefined : [-12, 12]}
                 hitSlop={edgeExclude ? { left: -edgeExclude } : undefined}
             >
                 <Animated.View style={{ transform: [{ translateX: displayX }] }}>

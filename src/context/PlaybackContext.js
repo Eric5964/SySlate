@@ -330,7 +330,14 @@ export function PlaybackProvider({ children, engineReady = true, onRestored, onR
                     if (cancelled) return;
                     // prefetchCover dedupes URIs the other prefetch effect (and
                     // StableArt) are already warming, and logs failures only.
-                    if (uri) prefetchCover(playerArtUri(uri));
+                    // Warm both the Player-size copy and the list-size copy so
+                    // the mini player's unified song-change fade (item 8) has
+                    // the next cover ready when the track changes.
+                    if (uri) {
+                        prefetchCover(playerArtUri(uri));
+                        const listUri = listArtUri(uri);
+                        if (listUri) prefetchCover(listUri);
+                    }
                 }
             } catch { }
         }, 3000);
@@ -349,9 +356,13 @@ export function PlaybackProvider({ children, engineReady = true, onRestored, onR
         const prefetch = async (uri) => {
             if (!uri || cancelled) return;
             const target = playerArtUri(uri);
-            if (!target) return;
-            // Deduped by prefetchCover, which also logs failures only.
-            await prefetchCover(target);
+            if (target) {
+                // Deduped by prefetchCover, which also logs failures only.
+                await prefetchCover(target);
+            }
+            if (cancelled) return;
+            const listTarget = listArtUri(uri);
+            if (listTarget && listTarget !== target) await prefetchCover(listTarget);
         };
         const run = async () => {
             const uris = [];
@@ -1050,7 +1061,7 @@ export function PlaybackProvider({ children, engineReady = true, onRestored, onR
                     };
                     playlistRef.current = nextPl;
                     setCurrentPlaylist(nextPl);
-                    if (pl.path) {
+                    if (pl.path && !pl.searchOnly) {
                         try {
                             const existing = await getSession(pl.path);
                             await setSession(pl.path, { ...existing, queue: nextPl.queue });
@@ -1767,7 +1778,9 @@ export function PlaybackProvider({ children, engineReady = true, onRestored, onR
                 const passMode = pend ? (pend.shuffled ? pend.mode : 'off') : (shuffleOnRef.current ? shuffleModeRef.current : 'off');
                 console.log(`[LOOP] playlist finished a round: next round is ${passMode !== 'off' ? 'shuffled (' + passMode + ')' : 'in order'}`);
                 // An unshuffled round continues in the sort the list is showing, not the playlist's raw order.
-                const passSongs = passMode === 'off' ? await getSortedOrder(pl.path, pl.songs) : pl.songs;
+                const passSongs = passMode === 'off'
+                    ? (pl.searchOnly ? pl.songs : await getSortedOrder(pl.path, pl.songs))
+                    : pl.songs;
                 const nextPass = await buildQueueAsync(passSongs, passMode, logicalQueueRef.current[logicalQueueRef.current.length - 1]);
                 logicalQueueRef.current = [...logicalQueueRef.current, ...nextPass];
             }
@@ -1888,7 +1901,8 @@ export function PlaybackProvider({ children, engineReady = true, onRestored, onR
             const priorityTracks = queue.slice(currentIndex + 1, keepEnd);
             // Unshuffled queues follow the list's sort even when called from somewhere other than the list screen.
             const ordered = !shuffled
-                ? (orderedSongs?.length ? orderedSongs : await getSortedOrder(playlist.path, playlist.songs))
+                ? (playlist.searchOnly ? playlist.songs
+                    : (orderedSongs?.length ? orderedSongs : await getSortedOrder(playlist.path, playlist.songs)))
                 : null;
             // Shuffled: arranged so its first song is not the one that plays right before it.
             const rest = shuffled
@@ -1945,7 +1959,8 @@ export function PlaybackProvider({ children, engineReady = true, onRestored, onR
             });
             return;
         }
-        const session = await getSession(playlist.path);
+        const searchOnly = !!playlist.searchOnly;
+        const session = searchOnly ? null : await getSession(playlist.path);
         // This playlist's own remembered shuffle choice wins over the
         // global default, same as its remembered queue/index already do —
         // that's the whole point of per-playlist memory. Falls back to the
@@ -1970,7 +1985,8 @@ export function PlaybackProvider({ children, engineReady = true, onRestored, onR
         else if (isOn) queue = await padToBuffer(await buildQueueAsync(playlist.songs, mode), playlist.songs, mode, UPCOMING_BUFFER + 1);
         else {
             // No saved queue: start in the order the playlist's list shows, not its raw scan order.
-            const ordered = await getSortedOrder(playlist.path, playlist.songs);
+            // A search-only queue already holds the filtered songs in that order.
+            const ordered = searchOnly ? playlist.songs : await getSortedOrder(playlist.path, playlist.songs);
             queue = await padToBuffer([...ordered], ordered, 'off', UPCOMING_BUFFER + 1);
         }
         let startIndex = forceIndex ?? (remembered ? (session.index ?? 0) : 0);
@@ -1997,7 +2013,7 @@ export function PlaybackProvider({ children, engineReady = true, onRestored, onR
         setShuffleOn(isOn);
         setEqPresetId(eq);
         setSingleLoop(false);
-        await setSession(playlist.path, { queue, index: startIndex, shuffleOn: isOn, shuffleMode: mode });
+        if (!searchOnly) await setSession(playlist.path, { queue, index: startIndex, shuffleOn: isOn, shuffleMode: mode });
         }).finally(() => { if (!handedOff) endPlaylistAction(token); });
     }, []);
 
@@ -2027,7 +2043,7 @@ export function PlaybackProvider({ children, engineReady = true, onRestored, onR
                     playlistRef.current = next;
                     setQueueEpoch(e => e + 1);
                     showStartedSong(crossfaded, tail, next);
-                    await setSession(pl.path, { queue: newLogical, index: 0, shuffleOn: shuffleOnRef.current, shuffleMode: shuffleModeRef.current });
+                    if (!pl.searchOnly) await setSession(pl.path, { queue: newLogical, index: 0, shuffleOn: shuffleOnRef.current, shuffleMode: shuffleModeRef.current });
                 });
                 return true;
             }
@@ -2042,8 +2058,11 @@ export function PlaybackProvider({ children, engineReady = true, onRestored, onR
         let handedOff = false;
         return runExclusivePlayAction(async () => {
         // Callers on a list screen pass its sorted order; other callers get the same order derived from the
-        // persisted sort so "Play" never quietly means the playlist's raw scan order.
-        const ordered = orderedSongs?.length ? orderedSongs : await getSortedOrder(playlist.path, playlist.songs);
+        // persisted sort so "Play" never quietly means the playlist's raw scan order. A search-only queue
+        // uses its filtered songs in the order the search list shows them.
+        const searchOnly = !!playlist.searchOnly;
+        const ordered = searchOnly ? playlist.songs
+            : (orderedSongs?.length ? orderedSongs : await getSortedOrder(playlist.path, playlist.songs));
         // See loadPlaylist above for why this retries instead of dropping.
         if (ordered[0]) setVizPending(ordered[0]);
         if (isTransitionLocked()) {
@@ -2077,8 +2096,10 @@ export function PlaybackProvider({ children, engineReady = true, onRestored, onR
         setShuffleOn(false);
         setEqPresetId(eq);
         setSingleLoop(false);
-        const existing = await getSession(playlist.path);
-        await setSession(playlist.path, { ...existing, queue, index: 0, shuffleOn: false });
+        if (!searchOnly) {
+            const existing = await getSession(playlist.path);
+            await setSession(playlist.path, { ...existing, queue, index: 0, shuffleOn: false });
+        }
         await setShuffleOnStorage(false);
         }).finally(() => { if (!handedOff) endPlaylistAction(token); });
     }, []);
@@ -2119,7 +2140,7 @@ export function PlaybackProvider({ children, engineReady = true, onRestored, onR
         setShuffleOn(true);
         setEqPresetId(eq);
         setSingleLoop(false);
-        await setSession(playlist.path, { queue, index: 0, shuffleOn: true, shuffleMode: useMode });
+        if (!playlist.searchOnly) await setSession(playlist.path, { queue, index: 0, shuffleOn: true, shuffleMode: useMode });
         await setShuffleMode(useMode);
         await setShuffleOnStorage(true);
         }).finally(() => { if (!handedOff) endPlaylistAction(token); });
@@ -2201,7 +2222,7 @@ export function PlaybackProvider({ children, engineReady = true, onRestored, onR
             // in whatever order it happened to be in," which read as
             // "always restarts from the top of the playlist." The order is the sort the
             // list shows, whether it was passed in on `playlist.songs` or has to be derived here.
-            orderedOff = await getSortedOrder(playlist.path, playlist.songs);
+            orderedOff = playlist.searchOnly ? playlist.songs : await getSortedOrder(playlist.path, playlist.songs);
             const idx = orderedOff.findIndex(s => s.id === songId);
             const wrapped = idx === -1 ? orderedOff : [...orderedOff.slice(idx + 1), ...orderedOff.slice(0, idx)];
             rest = wrapped.filter(s => !keepSet.has(s.id));
@@ -2239,7 +2260,7 @@ export function PlaybackProvider({ children, engineReady = true, onRestored, onR
         // priority tracking is now fully owned by restorePriorityTracks
         // above (it clears it when there's nothing carried over, same as
         // when the setting is off) — no separate reset needed here.
-        await setSession(playlist.path, { queue, index: 0, shuffleOn: isOn, shuffleMode: mode });
+        if (!playlist.searchOnly) await setSession(playlist.path, { queue, index: 0, shuffleOn: isOn, shuffleMode: mode });
         }).finally(() => { if (!handedOff) endPlaylistAction(token); });
     }, [currentPlaylist]);
 
@@ -2477,7 +2498,7 @@ export function PlaybackProvider({ children, engineReady = true, onRestored, onR
                 // wrap the upcoming list to start right after it.
                 // The order is the sort the list screen shows right now — or, when no list is open, the same order
                 // derived from its saved sort — not the playlist's raw order.
-                const ordered = await getSortedOrder(pl.path, pl.songs);
+                const ordered = pl.searchOnly ? pl.songs : await getSortedOrder(pl.path, pl.songs);
                 const curTrack = queue[currentIndex];
                 const curIdx = curTrack ? ordered.findIndex(s => s.id === curTrack.id) : -1;
                 if (curIdx !== -1) {
@@ -2522,7 +2543,7 @@ export function PlaybackProvider({ children, engineReady = true, onRestored, onR
         // existing session data alongside its queue/index) so switching
         // back to this playlist later restores its own last shuffle
         // choice, not just whatever's globally current.
-        if (playlistRef.current?.path) {
+        if (playlistRef.current?.path && !playlistRef.current.searchOnly) {
             const existing = await getSession(playlistRef.current.path);
             await setSession(playlistRef.current.path, { ...existing, shuffleOn: newOn });
         }
@@ -2539,7 +2560,7 @@ export function PlaybackProvider({ children, engineReady = true, onRestored, onR
     const changeShuffleMode = useCallback(async (mode) => {
         setShuffleModeState(mode);
         await setShuffleMode(mode);
-        if (playlistRef.current?.path) {
+        if (playlistRef.current?.path && !playlistRef.current.searchOnly) {
             const existing = await getSession(playlistRef.current.path);
             await setSession(playlistRef.current.path, { ...existing, shuffleMode: mode });
         }
@@ -2619,7 +2640,7 @@ export function PlaybackProvider({ children, engineReady = true, onRestored, onR
             ]);
             if (index !== null) {
                 const pos = progress?.position ?? 0;
-                const sig = `${pl.path}|${index}|${queue.length}|${queue[index]?.id ?? ''}|${queue[queue.length - 1]?.id ?? ''}|${shuffleOnRef.current}|${shuffleModeRef.current}|${priorityRef.current.length}`;
+                const sig = `${pl.path}|${pl.searchOnly ? 'search' : 'full'}|${index}|${queue.length}|${queue[index]?.id ?? ''}|${queue[queue.length - 1]?.id ?? ''}|${shuffleOnRef.current}|${shuffleModeRef.current}|${priorityRef.current.length}`;
                 const last = lastSavedRef.current;
                 // Skip the heavy write when nothing changed (full rewrite at most once a minute) and
                 // only rewrite the per-playlist copy when the song/queue changed.
@@ -2650,7 +2671,7 @@ export function PlaybackProvider({ children, engineReady = true, onRestored, onR
                 // strict superset of what used to be saved.
                 const tail = logicalQueueRef.current.slice(loadedThroughRef.current, loadedThroughRef.current + MAX_SAVED_TAIL);
                 const savedQueue = tail.length ? [...queue, ...tail] : queue;
-                if (!sameSong) {
+                if (!sameSong && !pl.searchOnly) {
                     const prevSession = await getSession(pl.path);
                     await setSession(pl.path, { ...(prevSession || {}), queue: savedQueue, index, shuffleOn: shufOn, shuffleMode: shuffleModeRef.current });
                 }
