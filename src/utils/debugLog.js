@@ -25,6 +25,7 @@ import * as FileSystem from 'expo-file-system';
 
 const MAX_LINES = 1500;
 let lines = [];
+let nextId = 1;
 let listeners = new Set();
 let started = false;
 
@@ -86,7 +87,7 @@ const loadPrevious = async () => {
 };
 
 const push = (line) => {
-    lines.push({ t: Date.now(), line });
+    lines.push({ id: nextId++, t: Date.now(), line });
     scheduleSave();
     // Trim in steps of 250 lines, not a fresh copy of the whole array on every line past the cap
     // (a busy log, e.g. during a scratch, made that thousands of 1500-entry copies a second).

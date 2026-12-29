@@ -616,7 +616,7 @@ export default function PlayerScreen() {
         if (commit && (src === 'timer' || src === 'end')) {
             const lastSeek = lastNativeSeekRef.current;
             const repeatId = currentTrack?._qid ?? currentTrack?.id ?? null;
-            if (Math.abs(touchToRatio(absoluteX, absoluteY) - lastSeek.ratio) < 0.005 && lastSeek.id === repeatId && Date.now() - lastSeek.at < 4000) {
+            if (Math.abs(touchToRatio(absoluteX, absoluteY) - lastSeek.ratio) < 0.005 && lastSeek.id === repeatId && Date.now() - lastSeek.at < 350) {
                 console.log('[SEEK-DEBUG] commit skipped: same spot as the seek just made', { src });
                 committedRef.current = true;
                 clearTimeout(stuckSafetyTimer.current);
@@ -692,7 +692,7 @@ export default function PlayerScreen() {
             // this early means a redundant commit does nothing at all
             // instead of just skipping the seek call.
             const now = Date.now();
-            if (Math.abs(targetRatio - lastNativeSeekRef.current.ratio) < 0.005 && lastNativeSeekRef.current.id === nowTrackId && now - lastNativeSeekRef.current.at < 4000) {
+            if (Math.abs(targetRatio - lastNativeSeekRef.current.ratio) < 0.005 && lastNativeSeekRef.current.id === nowTrackId && now - lastNativeSeekRef.current.at < 350) {
                 console.log('[SEEK-DEBUG] commit skipped: same spot as the seek just made', { src });
                 bar.setHold(false);
                 if (pendingSeekRatioRef.current === null) setDragRatio(null);   // otherwise the time text stayed frozen at this spot
@@ -1366,7 +1366,7 @@ export default function PlayerScreen() {
     const finishLandscapeClose = (travelled, speed) => {
         landscapeClosingRef.current = true;
         Animated.spring(landscapeDismiss, {
-            toValue: exitSign() * P_WRef.current, useNativeDriver: true, ...landscapeSpring, velocity: landscapeVelocity(speed),
+            toValue: exitSign() * P_WRef.current, useNativeDriver: true, ...landscapeSpring, restSpeedThreshold: 60, velocity: landscapeVelocity(speed),
         })
             .start(({ finished }) => {
                 if (!finished) return;
@@ -2262,7 +2262,7 @@ export default function PlayerScreen() {
         const last = lyricsLastScrollRef.current;
         const trackId = nowTrackIdRef.current;
         if (lyricsWakeSnapRef.current && lyricsPlacedRef.current && !lyricsManualScroll
-            && lineAgeAtWake !== null && lineAgeAtWake >= 0 && lineAgeAtWake < 0.3) {
+            && lineAgeAtWake !== null && lineAgeAtWake < 0.3) {
             // Normally the last scroll is the spot the lyrics were at before the line changed.
             // A placement made while the app was in the background already points at the NEW line
             // (it overwrote last.to), so the visible row before the active one is the start instead.

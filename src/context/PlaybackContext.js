@@ -8,7 +8,7 @@ import { getPresetById, clampEQBand, BUILT_IN_PRESETS } from '../utils/eq';
 import { getCustomPresets, getEQOverrides, getPreAmp, getBuiltinPreAmps, getSongEQ, setSongEQ, toStablePath, addListenedSeconds, getEQLayering, subscribeEQLayering, getPlaylistEQ, setPlaylistEQ } from '../utils/storage';
 import { rebasePath } from '../utils/sessionPaths';
 import { toNativeArrays, presetParamBands, clampPre } from '../utils/customEQ';
-import { buildQueue, modeNeedsCounts } from '../utils/shuffle';
+import { buildQueue, modeNeedsCounts, reassessPlan, reassessQueue } from '../utils/shuffle';
 import { formatArtists, ARTIST_DISPLAY_MAX } from '../utils/artists';
 import { getSortedOrder } from '../utils/sortedOrder';
 import { usePreferences } from './PreferencesContext';
@@ -79,6 +79,22 @@ const padToBuffer = async (list, songs, mode, minLen = UPCOMING_BUFFER) => {
     }
     return out;
 };
+// Same padding, also returning the logical round intervals (for Smart/Dumb
+// reassessment). Each pass starts at its first index and remembers the song
+// list it was drawn from.
+const buildPaddedQueue = async (songs, mode, prevTrack, minLen = UPCOMING_BUFFER) => {
+    const first = await buildQueueAsync(songs, mode, prevTrack);
+    const rounds = first.length ? [{ start: 0, end: first.length, songs }] : [];
+    let out = first;
+    for (let guard = 0; out.length < minLen && songs?.length && guard < 6; guard++) {
+        const more = await buildQueueAsync(songs, mode, out[out.length - 1]);
+        if (!more.length) break;
+        rounds.push({ start: out.length, end: out.length + more.length, songs });
+        out = [...out, ...more];
+    }
+    return { list: out, rounds };
+};
+const shiftRounds = (rounds, offset) => rounds.map(r => ({ ...r, start: r.start + offset, end: r.end + offset }));
 
 
 const setQueueLoop = async () => {
@@ -1052,12 +1068,14 @@ export function PlaybackProvider({ children, engineReady = true, onRestored, onR
             try {
                 const currentIndex = await AudioEngine.getCurrentTrack();
                 if (currentIndex === null || currentIndex === undefined) return priorityRef.current;
-                logicalQueueRef.current = [...logicalQueueRef.current, song];
+                // Marked so a reassess or a shuffle change never replaces it.
+                const added = { ...song, _appended: true };
+                logicalQueueRef.current = [...logicalQueueRef.current, added];
                 const pl = playlistRef.current;
                 if (pl) {
                     const nextPl = {
                         ...pl,
-                        queue: [...(Array.isArray(pl.queue) ? pl.queue : []), song],
+                        queue: [...(Array.isArray(pl.queue) ? pl.queue : []), added],
                     };
                     playlistRef.current = nextPl;
                     setCurrentPlaylist(nextPl);
@@ -1412,6 +1430,17 @@ export function PlaybackProvider({ children, engineReady = true, onRestored, onR
     const MAX_SAVED_TAIL = 500;
     const logicalQueueRef = useRef([]);
     const loadedThroughRef = useRef(0);
+    // Smart/Dumb reassessment state: round intervals in logicalQueue positions,
+    // and the loadedThrough value random order last reassessed at.
+    const queueRoundsRef = useRef([]);
+    const randomBaseRef = useRef(0);
+    const reassessGenRef = useRef(0);
+    // Call after loadedThroughRef is set for the new queue.
+    const resetReassess = (rounds) => {
+        queueRoundsRef.current = rounds || [];
+        randomBaseRef.current = loadedThroughRef.current;
+        reassessGenRef.current += 1;
+    };
     // A top-up reads loadedThroughRef, awaits the native add, and only then
     // advances it. Two of them overlapping (a track-change event landing while
     // a remove/jump is still going) read the same value, compute the SAME
@@ -1484,7 +1513,7 @@ export function PlaybackProvider({ children, engineReady = true, onRestored, onR
     // in the background, via the exact same path (topUpQueueIfNeeded) that
     // already handles keeping it filled as songs play — this is just an
     // extra call to it immediately rather than waiting for the threshold.
-    const primeNativeQueue = async (fullQueue, anchorIndex = 0) => {
+    const primeNativeQueue = async (fullQueue, anchorIndex = 0, rounds = []) => {
         logicalQueueRef.current = fullQueue;
         const batch = stampQids(fullQueue.slice(anchorIndex, anchorIndex + QUEUE_INITIAL_BATCH));
         primedQidRef.current = batch[0]?._qid ?? null;
@@ -1498,6 +1527,7 @@ export function PlaybackProvider({ children, engineReady = true, onRestored, onR
             lastIndexRef.current = null;   // a new queue: the old index says nothing about it (would read as a back skip)
             await withTimeout(AudioEngine.add(batch), 6000);
             loadedThroughRef.current = anchorIndex + batch.length;
+            resetReassess(rounds);
             console.log(`[QUEUE] prime: ${fullQueue.length} logical, ${batch.length} added at native 0, loadedThrough=${loadedThroughRef.current}`);
         } finally {
             releaseQueueRebuild();
@@ -1535,7 +1565,7 @@ export function PlaybackProvider({ children, engineReady = true, onRestored, onR
     // it still needs to run the ramp-in (preClaimFadeForFreshStart +
     // playWithRamp) itself — a crossfade owns its own fade-in natively, a
     // plain reset+ramp fresh-start doesn't.
-    const primeQueueForTransition = async (fullQueue, rampDuration, anchorIndex = 0) => {
+    const primeQueueForTransition = async (fullQueue, rampDuration, anchorIndex = 0, rounds = []) => {
         emitSkipPress();   // a new song is about to start: the DJ disc dims right away
         pendingNextPlaylistRef.current = null;   // a fresh start replaces the whole queue
         const wasPlaying = (await AudioEngine.getState()) === State.Playing;
@@ -1560,7 +1590,7 @@ export function PlaybackProvider({ children, engineReady = true, onRestored, onR
             // queueAction, which then never drains. The crossfade branch below
             // already guards this with a finally; this one didn't.
             try {
-                await primeNativeQueue(fullQueue, anchorIndex);
+                await primeNativeQueue(fullQueue, anchorIndex, rounds);
             } catch (e) {
                 forceReleaseFade();
                 throw e;
@@ -1603,6 +1633,7 @@ export function PlaybackProvider({ children, engineReady = true, onRestored, onR
             const insertAt = curIdx + 1;
             await withTimeout(AudioEngine.add(batch, insertAt), 6000);
             loadedThroughRef.current = anchorIndex + batch.length;
+            resetReassess(rounds);
             console.log(`[QUEUE] crossfade prime: ${fullQueue.length} logical, ${batch.length} inserted at native ${insertAt}, loadedThrough=${loadedThroughRef.current}`);
             // crossfadeToIndex instead of skip() — skip() re-derives its
             // own crossfade decision from native's state at the moment it
@@ -1741,6 +1772,62 @@ export function PlaybackProvider({ children, engineReady = true, onRestored, onR
         return chained;
     };
 
+    // Smart/Dumb reassess, called inside the top-up lock before slicing the next
+    // batch. Only weighted modes do anything. Random order rebuilds what is not
+    // loaded yet every quarter playlist; Shuffle order rebuilds each round just
+    // before its first song loads. Nothing before loadedThroughRef (the native
+    // queue, so everything visible, and the priority songs) is ever touched.
+    const maybeReassessUpcoming = async () => {
+        if (pendingNextPlaylistRef.current) return;
+        const mode = shuffleOnRef.current ? shuffleModeRef.current : 'off';
+        if (!modeNeedsCounts(mode)) return;
+        const pl = playlistRef.current;
+        if (!pl?.songs?.length) return;
+        const before = logicalQueueRef.current;
+        const plan = reassessPlan({
+            mode,
+            queueLength: before.length,
+            loadedThrough: loadedThroughRef.current,
+            playlistLength: pl.songs.length,
+            randomBase: randomBaseRef.current,
+            rounds: queueRoundsRef.current,
+            lookahead: QUEUE_TOPUP_BATCH,
+        });
+        randomBaseRef.current = plan.randomBase;
+        if (!plan.kind) return;
+        const gen = reassessGenRef.current;
+        for (const { unseenStart, unseenEnd, round } of plan.targets) {
+            const source = round?.songs?.length ? round.songs : pl.songs;
+            const counts = await getPlayCounts(source).catch(() => ({}));
+            // The queue may have been rebuilt (shuffle toggle, another playlist,
+            // session restore) while the counts loaded: those resets bump the
+            // generation and the stale reassess is dropped.
+            if (reassessGenRef.current !== gen) return;
+            // Read again: appendToQueue adds to the end without this lock.
+            const current = logicalQueueRef.current;
+            const nextQueue = reassessQueue({
+                kind: plan.kind,
+                queue: current,
+                unseenStart,
+                unseenEnd,
+                round,
+                songs: source,
+                mode,
+                counts,
+                keyOf: playCountKeyN,
+                idOf: (t) => t.id,
+            });
+            if (nextQueue.length === current.length && nextQueue.every((t, i) => t === current[i])) continue;
+            logicalQueueRef.current = nextQueue;
+            const plNow = playlistRef.current;
+            if (plNow) {
+                playlistRef.current = { ...plNow, queue: nextQueue };
+                setCurrentPlaylist(prev => (prev && prev.path === plNow.path ? { ...prev, queue: nextQueue } : prev));
+            }
+            console.log(`[REASSESS] ${mode} ${plan.kind}: rebuilt logical ${unseenStart}..${unseenEnd} with fresh counts`);
+        }
+    };
+
     const topUpQueueIfNeeded = async () => {
         if (topUpRunningRef.current) { topUpPendingRef.current = true; return; }   // see its declaration: overlapping runs add the same slice twice
         // A rebuild owns the native queue right now; a top-up read/index/add in the
@@ -1782,7 +1869,11 @@ export function PlaybackProvider({ children, engineReady = true, onRestored, onR
                     ? (pl.searchOnly ? pl.songs : await getSortedOrder(pl.path, pl.songs))
                     : pl.songs;
                 const nextPass = await buildQueueAsync(passSongs, passMode, logicalQueueRef.current[logicalQueueRef.current.length - 1]);
+                const oldLen = logicalQueueRef.current.length;
                 logicalQueueRef.current = [...logicalQueueRef.current, ...nextPass];
+                if (nextPass.length) {
+                    queueRoundsRef.current = [...queueRoundsRef.current, { start: oldLen, end: oldLen + nextPass.length, songs: passSongs }];
+                }
             }
             const currentIndex = await AudioEngine.getCurrentTrack();
             if (currentIndex === null || currentIndex === undefined) return;
@@ -1796,6 +1887,7 @@ export function PlaybackProvider({ children, engineReady = true, onRestored, onR
             // is completely separate."
             const remaining = nativeLen - 1 - currentIndex - priorityRef.current.length;
             if (remaining < QUEUE_TOPUP_THRESHOLD) {
+                await maybeReassessUpcoming();
                 const next = stampQids(logicalQueueRef.current.slice(loadedThroughRef.current, loadedThroughRef.current + QUEUE_TOPUP_BATCH));
                 if (next.length) {
                     await AudioEngine.add(next);
@@ -1856,6 +1948,7 @@ export function PlaybackProvider({ children, engineReady = true, onRestored, onR
         playlistRef.current = pl;
         shuffleOnRef.current = pend.shuffled;
         if (pend.shuffled) shuffleModeRef.current = pend.mode;
+        randomBaseRef.current = loadedThroughRef.current;
         setCurrentPlaylist(pl);
         setQueueEpoch(e => e + 1);
         setShuffleOn(pend.shuffled);
@@ -1905,9 +1998,15 @@ export function PlaybackProvider({ children, engineReady = true, onRestored, onR
                     : (orderedSongs?.length ? orderedSongs : await getSortedOrder(playlist.path, playlist.songs)))
                 : null;
             // Shuffled: arranged so its first song is not the one that plays right before it.
-            const rest = shuffled
-                ? await padToBuffer(await buildQueueAsync(playlist.songs, mode, queue[keepEnd - 1]), playlist.songs, mode)
-                : await padToBuffer([...ordered], ordered, 'off');
+            let rest;
+            let restRounds = [];
+            if (shuffled) {
+                const built = await buildPaddedQueue(playlist.songs, mode, queue[keepEnd - 1], UPCOMING_BUFFER);
+                rest = built.list;
+                restRounds = built.rounds;
+            } else {
+                rest = await padToBuffer([...ordered], ordered, 'off');
+            }
             if (!keepPriority && priorityRef.current.length) { priorityRef.current = []; setPriorityQueue([]); }
             // Same bulk replace as a shuffle change (reshuffleUpcoming).
             await withTimeout(AudioEngine.removeUpcomingTracks(), 4000);
@@ -1917,6 +2016,7 @@ export function PlaybackProvider({ children, engineReady = true, onRestored, onR
             const newLogical = [...queue.slice(0, keepEnd), ...rest];
             logicalQueueRef.current = newLogical;
             loadedThroughRef.current = keepEnd + batch.length;
+            resetReassess(shiftRounds(restRounds, keepEnd));
             console.log(`[QUEUE] queued playlist "${playlist.name}": ${playlist.songs.length} songs, ${rest.length} in the order, ${batch.length} added now, ${priorityTracks.length} priority kept, native queue was ${queue.length} long`);
             pendingNextPlaylistRef.current = { playlist, queue: newLogical, shuffled: !!shuffled, mode, qids: new Set(batch.map(t => t._qid)) };
             return { ok: true };
@@ -1981,9 +2081,13 @@ export function PlaybackProvider({ children, engineReady = true, onRestored, onR
         // built queue would start the playlist at an unrelated song.
         const remembered = (Array.isArray(session?.queue) && session.queue.length) ? session.queue : null;
         let queue;
+        let queueRounds = [];
         if (remembered) queue = remembered;
-        else if (isOn) queue = await padToBuffer(await buildQueueAsync(playlist.songs, mode), playlist.songs, mode, UPCOMING_BUFFER + 1);
-        else {
+        else if (isOn) {
+            const built = await buildPaddedQueue(playlist.songs, mode, undefined, UPCOMING_BUFFER + 1);
+            queue = built.list;
+            queueRounds = built.rounds;
+        } else {
             // No saved queue: start in the order the playlist's list shows, not its raw scan order.
             // A search-only queue already holds the filtered songs in that order.
             const ordered = searchOnly ? playlist.songs : await getSortedOrder(playlist.path, playlist.songs);
@@ -1998,7 +2102,7 @@ export function PlaybackProvider({ children, engineReady = true, onRestored, onR
         const keepPriority = await getKeepPriorityOnPlaylistSwitch();
         const carriedPriority = keepPriority ? await capturePriorityTracks() : [];
 
-        const { preClaimedId, crossfaded } = await primeQueueForTransition(queue, await getAudioRamp(), startIndex);
+        const { preClaimedId, crossfaded } = await primeQueueForTransition(queue, await getAudioRamp(), startIndex, queueRounds);
         await restorePriorityTracks(carriedPriority);
         fillRestOfWindow();
         await setQueueLoop();
@@ -2124,10 +2228,11 @@ export function PlaybackProvider({ children, engineReady = true, onRestored, onR
         const useMode = await getShuffleMode();
         const eq = await getEQPreset(playlist.path);
         applyEQPreset(eq); // fire-and-forget — doesn't need to block the play action
-        const queue = await padToBuffer(await buildQueueAsync(playlist.songs, useMode), playlist.songs, useMode, UPCOMING_BUFFER + 1);
+        const built = await buildPaddedQueue(playlist.songs, useMode, undefined, UPCOMING_BUFFER + 1);
+        const queue = built.list;
         const keepPriority = await getKeepPriorityOnPlaylistSwitch();
         const carriedPriority = keepPriority ? await capturePriorityTracks() : [];
-        const { preClaimedId, crossfaded } = await primeQueueForTransition(queue, await getAudioRamp());
+        const { preClaimedId, crossfaded } = await primeQueueForTransition(queue, await getAudioRamp(), 0, built.rounds);
         await restorePriorityTracks(carriedPriority);
         fillRestOfWindow();
         await setQueueLoop();
@@ -2206,6 +2311,7 @@ export function PlaybackProvider({ children, engineReady = true, onRestored, onR
         console.log(`[QUEUE] tap song: "${song.title}" in ${playlist.songs.length} songs, shuffle=${isOn ? mode : 'off'}, carried priority=${carriedPriority.length}`);
 
         let rest;
+        let restRounds = [];
         let orderedOff = null;
         if (isOn) {
             // buildQueueAsync, not a plain shuffle: Smart/Dumb/random are real
@@ -2214,8 +2320,10 @@ export function PlaybackProvider({ children, engineReady = true, onRestored, onR
             // reshuffleUpcoming) already goes through this. Tapping a song
             // with shuffle on handed you a plain Fisher-Yates order instead.
             // `mode` was already being read here; it just wasn't used.
-            rest = await buildQueueAsync(playlist.songs.filter(s => s.id !== songId && !keepSet.has(s.id)), mode, playlist.songs.find(s => s.id === songId));
-            rest = await padToBuffer(rest, playlist.songs.filter(s => s.id !== songId && !keepSet.has(s.id)), mode);
+            const restSongs = playlist.songs.filter(s => s.id !== songId && !keepSet.has(s.id));
+            const built = await buildPaddedQueue(restSongs, mode, playlist.songs.find(s => s.id === songId), UPCOMING_BUFFER);
+            rest = built.list;
+            restRounds = built.rounds;
         } else {
             // Continue through the list in order starting right AFTER the
             // tapped song, wrapping back around — not just "everything else
@@ -2230,12 +2338,13 @@ export function PlaybackProvider({ children, engineReady = true, onRestored, onR
 
         if (!isOn) rest = await padToBuffer(rest, orderedOff, 'off');
         const queue = [song, ...rest];
+        const queueRounds = shiftRounds(restRounds, 1);
 
         // Uses the Skip ramp duration here, not the general Audio
         // Ramp — tapping a song is conceptually closer to a skip (jump
         // straight to a specific song) than it is to a fresh "start
         // playback from nothing" moment.
-        const { preClaimedId, crossfaded } = await primeQueueForTransition(queue, await getSkipRamp());
+        const { preClaimedId, crossfaded } = await primeQueueForTransition(queue, await getSkipRamp(), 0, queueRounds);
         await restorePriorityTracks(carriedPriority);
         fillRestOfWindow();
         await setQueueLoop();
@@ -2487,6 +2596,7 @@ export function PlaybackProvider({ children, engineReady = true, onRestored, onR
                 });
             };
             let rest = withoutUsed(pl.songs);
+            let restRounds = [];
             if (mode === 'off') {
                 // Turning shuffle off used to just filter pl.songs down to
                 // whatever's left, which — since filter() preserves original
@@ -2509,8 +2619,10 @@ export function PlaybackProvider({ children, engineReady = true, onRestored, onR
                 }
                 rest = await padToBuffer(rest, ordered, 'off');
             } else {
-                rest = await buildQueueAsync(rest, mode, queue[keepEnd - 1]);   // the song right before the new order: the last priority song, else the current one
-                rest = await padToBuffer(rest, withoutUsed(pl.songs), mode);
+                // the song right before the new order: the last priority song, else the current one
+                const built = await buildPaddedQueue(rest, mode, queue[keepEnd - 1], UPCOMING_BUFFER);
+                rest = built.list;
+                restRounds = built.rounds;
             }
 
             // One bulk removal instead of removing up to ~50 loaded tracks
@@ -2520,14 +2632,21 @@ export function PlaybackProvider({ children, engineReady = true, onRestored, onR
             // color animation is fast but toggleShuffle awaits this whole
             // function before it's done. Priority-queued tracks get removed
             // by the bulk call too, so they're re-added right after.
+            // Songs somebody added to the queue (see appendToQueue) stay queued, after the new order. Ones
+            // already loaded are matched by id, because the native queue does not keep the mark.
+            const loadedIds = new Set(queue.slice(keepEnd).map(t => t.id));
+            const added = logicalQueueRef.current.filter((t, i) =>
+                t?._appended && (i >= loadedThroughRef.current || loadedIds.has(t.id)));
+
             await withTimeout(AudioEngine.removeUpcomingTracks(), 4000);
             if (priorityTracks.length) await withTimeout(AudioEngine.add(priorityTracks), 4000);
 
             const batch = stampQids(rest.slice(0, QUEUE_WINDOW_SIZE));
             if (batch.length) await withTimeout(AudioEngine.add(batch), 6000);
-            const newQueue = [...queue.slice(0, keepEnd), ...rest];
+            const newQueue = [...queue.slice(0, keepEnd), ...rest, ...added];
             logicalQueueRef.current = newQueue;
             loadedThroughRef.current = keepEnd + batch.length;
+            resetReassess(shiftRounds(restRounds, keepEnd));
             setCurrentPlaylist({ ...pl, queue: newQueue });
         } catch (e) { console.error('reshuffleUpcoming:', e); }
     }, []);
@@ -2800,6 +2919,7 @@ export function PlaybackProvider({ children, engineReady = true, onRestored, onR
         const keepT = (t) => !(t && gone.has(t.id) && t.id !== playing);
         const done = Math.max(0, loadedThroughRef.current || 0);
         logicalQueueRef.current = [...logicalQueueRef.current.slice(0, done), ...logicalQueueRef.current.slice(done).filter(keepT)];
+        resetReassess([]);
         const prune = (pl) => (pl && Array.isArray(pl.songs)) ? { ...pl, songs: pl.songs.filter(keepT) } : pl;
         setCurrentPlaylist(prev => prune(prev));
         const pend = pendingNextPlaylistRef.current;
@@ -2818,6 +2938,7 @@ export function PlaybackProvider({ children, engineReady = true, onRestored, onR
         catch (e) { console.error('replaceSongsInPlayback (native):', e); }
         const swap = (t) => (t && byOld.has(t.id)) ? { ...t, ...byOld.get(t.id) } : t;
         logicalQueueRef.current = logicalQueueRef.current.map(swap);
+        resetReassess([]);
         const pri = priorityRef.current.map(id => byOld.has(id) ? byOld.get(id).id : id);
         priorityRef.current = pri;
         setPriorityQueue(pri);

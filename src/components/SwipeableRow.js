@@ -63,6 +63,10 @@ export default function SwipeableRow({
         if (!rotatedRef.current) return dx;
         return degRef.current === '-90deg' ? -dy : dy;
     };
+    const mapLogicalY = (dx, dy) => {
+        if (!rotatedRef.current) return dy;
+        return degRef.current === '-90deg' ? dx : -dx;
+    };
     // Post-commit feedback — a soft accent-colored GLOW (border + shadow),
     // not a filled color flash. The flash-fill version read as harsh/didn't
     // land well, so this only ever animates `opacity` on a bordered overlay
@@ -152,8 +156,11 @@ export default function SwipeableRow({
             Animated.spring(translateX, { toValue: 0, useNativeDriver: true, friction: 9, tension: 80 }).start();
             return;
         }
-        const dx = mapLogicalX(e.nativeEvent.translationX || 0, e.nativeEvent.translationY || 0);
-        if (dx > COMMIT_DISTANCE && onSwipeRightRef.current) {
+        const rawDx = e.nativeEvent.translationX || 0;
+        const rawDy = e.nativeEvent.translationY || 0;
+        const dx = mapLogicalX(rawDx, rawDy);
+        const dy = mapLogicalY(rawDx, rawDy);
+        if (dx > COMMIT_DISTANCE && dx > 1.7 * Math.abs(dy) && onSwipeRightRef.current) {
             hasFiredRef.current = true;
             // Hide the underlay's icon/label in the same instant the action
             // commits; the row then springs back over a clean colour.
@@ -249,7 +256,7 @@ export default function SwipeableRow({
     // The logical sideways activation band, expressed on the screen's Y axis
     // when the row is drawn inside the rotated Player frame.
     const actLo = -20;
-    const actHi = onSwipeRight ? 20 : 9999;
+    const actHi = onSwipeRight ? 4 : 9999;
     const rotatedActiveY = frame?.deg === '-90deg' ? [-actHi, -actLo] : [actLo, actHi];
     return (
         <View style={styles.wrap}>
@@ -275,8 +282,8 @@ export default function SwipeableRow({
                 onHandlerStateChange={onHandlerStateChange}
                 activeOffsetX={rotated ? undefined : [actLo, actHi]}
                 activeOffsetY={rotated ? rotatedActiveY : undefined}
-                failOffsetX={rotated ? [-12, 12] : undefined}
-                failOffsetY={rotated ? undefined : [-12, 12]}
+                failOffsetX={rotated ? [-10, 10] : undefined}
+                failOffsetY={rotated ? undefined : [-10, 10]}
                 hitSlop={edgeExclude ? { left: -edgeExclude } : undefined}
             >
                 <Animated.View style={{ transform: [{ translateX: displayX }] }}>

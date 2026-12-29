@@ -71,6 +71,18 @@ function weightedOrder(arr, weightOf) {
 // leans the usual way (Smart toward less played songs, Dumb toward more).
 export const SHUFFLE_FRACTION = 0.75;
 
+// Songs kept in one cycle ("Shuffle") round: ~three quarters, except a tiny
+// playlist of 2 or 3 songs keeps all of them.
+export function shuffleRoundLength(n) {
+  return n <= 3 ? n : Math.max(1, Math.round(n * SHUFFLE_FRACTION));
+}
+
+// Smart/Dumb random order reassesses every quarter of the playlist (at least
+// one song), measured by growth of loadedThrough.
+export function reassessEvery(playlistLength) {
+  return Math.max(1, Math.round(0.25 * Math.max(0, Number(playlistLength) || 0)));
+}
+
 // A shuffle mode is a weighting (normal / smart / dumb) and an order:
 //   cycle  = most of the playlist once per round ("shuffle")
 //   random = each pick is independent, repeats possible, no cycle
@@ -135,15 +147,20 @@ export function separateRepeats(list, keyOf, prevKey) {
   return res;
 }
 
+function weightOfMode(mode, counts = {}) {
+  const m = MODE_PARTS[mode] || MODE_PARTS.full_cycle;
+  const c = (t) => Math.max(0, counts[t.id] || 0);
+  if (m.weight === 'smart') return (t) => 1 / Math.pow(1 + c(t), 0.4);
+  if (m.weight === 'dumb') return (t) => Math.pow(1 + c(t), 0.4);
+  return () => 1;
+}
+
 // opts.keyOf: what makes two songs "the same" (default: same id). opts.prevKey: key of the song
 // that plays just before this list starts, so the first song cannot repeat it.
 export function buildQueue(tracks, mode, counts = {}, opts = {}) {
   if (mode === 'off') return [...tracks];
   const m = MODE_PARTS[mode] || MODE_PARTS.full_cycle;
-  const c = (t) => Math.max(0, counts[t.id] || 0);
-  const weightOf = m.weight === 'smart' ? (t => 1 / Math.pow(1 + c(t), 0.4))
-    : m.weight === 'dumb' ? (t => Math.pow(1 + c(t), 0.4))
-    : (() => 1);
+  const weightOf = weightOfMode(mode, counts);
   const built = m.order === 'random' ? weightedPicks(tracks, weightOf)
     : m.weight === 'normal' ? shuffleArray(tracks) : weightedOrder(tracks, weightOf);
   // Only the cycle ("Shuffle") order is shortened: keep the first ~three
@@ -152,8 +169,119 @@ export function buildQueue(tracks, mode, counts = {}, opts = {}) {
   // weighting decides both which songs are kept and how early they come. A
   // tiny playlist (2 or 3 songs) keeps all of them. The slice is inside
   // buildQueue, so every fresh round draws its own subset.
-  const n = built.length;
-  const keep = n <= 3 ? n : Math.max(1, Math.round(n * SHUFFLE_FRACTION));
+  const keep = shuffleRoundLength(built.length);
   const kept = m.order === 'cycle' ? built.slice(0, keep) : built;
   return separateRepeats(kept, opts.keyOf || (t => t.id), opts.prevKey);
+}
+
+// Decides whether Smart/Dumb reassessment is due. Pure: the caller keeps the
+// returned randomBase. Only weighted modes reassess; Normal (and off) never do.
+//   random: due once loadedThrough has grown by reassessEvery(playlist length)
+//           since randomBase. Going backwards cannot grow loadedThrough, so it
+//           never triggers. Rebuilds everything not loaded yet.
+//   cycle:  due when the next load (`lookahead` songs) is about to take the
+//           first song of a round (rounds: [{ start, end, songs }] in logical
+//           queue positions). The whole round is rebuilt while the round before
+//           it is still playing, so none of it has been loaded or seen yet.
+// Returns { kind: 'random' | 'cycle' | null, randomBase,
+//           targets: [{ unseenStart, unseenEnd, round }] }.
+export function reassessPlan({
+  mode,
+  queueLength,
+  loadedThrough,
+  playlistLength,
+  randomBase = 0,
+  rounds = [],
+  lookahead = 1,
+}) {
+  const m = MODE_PARTS[mode];
+  const idle = { kind: null, randomBase, targets: [] };
+  if (!m || m.weight === 'normal') return idle;
+  if (m.order === 'random') {
+    const step = reassessEvery(playlistLength);
+    if (loadedThrough - randomBase < step) return idle;
+    if (loadedThrough >= queueLength) return { ...idle, randomBase: loadedThrough };
+    return {
+      kind: 'random', randomBase: loadedThrough,
+      targets: [{ unseenStart: loadedThrough, unseenEnd: queueLength, round: null }],
+    };
+  }
+  // Tiny playlists can have more than one round starting inside one load.
+  const targets = rounds
+    .filter(r => r.start >= loadedThrough && r.start < loadedThrough + lookahead && r.start < queueLength)
+    .map(r => ({ unseenStart: r.start, unseenEnd: Math.min(queueLength, r.end), round: r }));
+  return targets.length ? { kind: 'cycle', randomBase, targets } : idle;
+}
+
+// Rebuilds ONLY [unseenStart, unseenEnd) of the logical queue from fresh
+// counts; everything before unseenStart (loaded/native queue) and after
+// unseenEnd is kept exactly as it is. Songs somebody added to the queue
+// (`_appended`, see appendToQueue) keep their exact slot.
+//   kind 'random': fresh weighted passes over the song list, same length.
+//   kind 'cycle':  a fresh weighted sample over the round's playlist songs
+//                  that are not already loaded for this round, so a Shuffle
+//                  round still has no duplicate song.
+// `keyOf` is the "same song" key (title + artist in the app), `idOf` matches
+// source songs against the round's already loaded entries.
+export function reassessQueue({
+  kind,
+  queue,
+  unseenStart,
+  unseenEnd,
+  round = null,
+  songs,
+  mode,
+  counts = {},
+  keyOf = (t) => t.id,
+  idOf = (t) => t.id,
+  prevKey,
+}) {
+  const source = Array.isArray(songs) ? songs : [];
+  if (!Array.isArray(queue) || !source.length) return [...(queue || [])];
+  const start = Math.max(0, Math.min(queue.length, unseenStart));
+  const end = Math.max(start, Math.min(queue.length, unseenEnd));
+  if (end <= start) return [...queue];
+  const m = MODE_PARTS[mode] || MODE_PARTS.full_cycle;
+  const weightOf = weightOfMode(mode, counts);
+  let need = 0;
+  for (let i = start; i < end; i++) if (!queue[i]?._appended) need++;
+  let replacement = [];
+  if (kind === 'random' || m.order === 'random') {
+    let prevSong = start > 0 ? queue[start - 1] : null;
+    for (let guard = 0; replacement.length < need && guard < 1000; guard++) {
+      const pass = buildQueue(source, mode, counts, {
+        keyOf,
+        prevKey: prevSong ? keyOf(prevSong) : prevKey,
+      });
+      if (!pass.length) break;
+      replacement.push(...pass);
+      prevSong = replacement[replacement.length - 1];
+    }
+    replacement = replacement.slice(0, need);
+  } else {
+    // Songs already loaded for this round (its loaded prefix) cannot be
+    // picked again, and cannot be touched: the native queue holds them.
+    const used = new Map();
+    const beforeRound = round ? queue.slice(Math.max(0, round.start), start) : queue.slice(0, start);
+    for (const t of beforeRound) {
+      const k = idOf(t);
+      used.set(k, (used.get(k) || 0) + 1);
+    }
+    const candidates = [];
+    for (const s of source) {
+      const k = idOf(s);
+      const n = used.get(k) || 0;
+      if (n > 0) used.set(k, n - 1);
+      else candidates.push(s);
+    }
+    const picked = weightedOrder(candidates, weightOf).slice(0, Math.min(need, candidates.length));
+    replacement = separateRepeats(picked, keyOf, start > 0 ? keyOf(queue[start - 1]) : prevKey);
+  }
+  const middle = [];
+  let next = 0;
+  for (let i = start; i < end; i++) {
+    if (queue[i]?._appended) middle.push(queue[i]);
+    else if (next < replacement.length) middle.push(replacement[next++]);
+  }
+  return [...queue.slice(0, start), ...middle, ...queue.slice(end)];
 }

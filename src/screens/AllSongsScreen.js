@@ -30,7 +30,7 @@ import TopBarBack from '../components/TopBarFade';
 import ScreenBackground from '../components/ScreenBackground';
 import { titleKey, compareKeys, compareTrackNos } from '../utils/sortKey';
 import { ALL_SONGS_KEY, registerSortedOrder } from '../utils/sortedOrder';
-import { searchedPlaylist } from '../utils/searchQueue';
+import { resolveSearchQueue, isSongByArtist } from '../utils/searchQueue';
 
 // Reuses the exact same 4 sorts as the playlist screen, for the same reason
 // they're offered there — this list is functionally "the All Songs
@@ -206,8 +206,11 @@ export default function AllSongsScreen() {
     const searching = !!search.trim();
     const play = async (song) => {
         const all = { name: 'All Songs', path: ALL_SONGS_KEY, songs: sorted };
-        const playlist = searching ? searchedPlaylist(all, filtered) : all;
-        await playSongFromPlaylist(playlist, song.id);
+        const artistSearch = searching
+            ? resolveSearchQueue({ playlist: all, listSongs: sorted, query: search, results: filtered, separators: artistSeparator })
+            : null;
+        const useArtistQueue = artistSearch && isSongByArtist(song, artistSearch.artist, artistSeparator);
+        await playSongFromPlaylist(useArtistQueue ? artistSearch.playlist : all, song.id);
     };
 
     // Stable wrappers: `play` and `addToQueue` are new functions on every

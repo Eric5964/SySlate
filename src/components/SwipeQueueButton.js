@@ -56,8 +56,8 @@ export default function SwipeQueueButton({ onSwipe, edgeExclude = 0, badgeColor 
         <PanGestureHandler
             onGestureEvent={onGestureEvent}
             onHandlerStateChange={onStateChange}
-            activeOffsetX={[-20, 20]}
-            failOffsetY={[-12, 12]}
+            activeOffsetX={[-20, 4]}
+            failOffsetY={[-10, 10]}
             hitSlop={edgeExclude ? { left: -edgeExclude } : undefined}
         >
             <Animated.View style={{ transform: [{ translateX: shift }], zIndex: raise ? 2 : 0 }}>

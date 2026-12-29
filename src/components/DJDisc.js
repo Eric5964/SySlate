@@ -28,6 +28,10 @@ import { holdBackground } from '../utils/memoryPressure';
 const RPM_DEG_PER_SEC = 200;
 const MAX_RATE = 3;
 const TICK_MS = 20;
+// The visual ease keeps running this long past its ease time in a straight
+// line at the end speed, so a late JS tick (the 20 ms timer) never freezes
+// the disc between the ease ending and the idle turn taking over.
+const AUTO_TAIL_MS = 500;
 // Wind-up used when a play happens and no transport ramp announced itself (the
 // ramp handler below is the normal path, and it matches the audio fade-in).
 // It used to start at full speed in one frame there as well, which read as a
@@ -544,9 +548,17 @@ export default function DJDisc({ size, artwork, accent, shadow = false, outline 
     // smoothstep from a held disc sat near zero speed for the first ~120 ms,
     // heard as the music pausing before it got back on track. An edge ease is
     // unchanged.
-    api.current.autoRateAt = (au, u) => au.from + (au.to - au.from) * (au.kind === 'release' ? (2 * u - u * u) : (u * u * (3 - 2 * u)));
+    api.current.autoRateAt = (au, u) => {
+        const c = Math.max(0, Math.min(1, u));   // the sound's rate curve stops at the ease's end
+        return au.from + (au.to - au.from) * (au.kind === 'release' ? (2 * c - c * c) : (c * c * (3 - 2 * c)));
+    };
     api.current.autoDeg = (au, u) => {
         const travel = au.degPerSec * (au.ms / 1000);
+        if (u > 1) {
+            // Past the ease: continue in a straight line at the end speed (au.to * degPerSec).
+            const atOne = travel * (au.from + (au.to - au.from) * (au.kind === 'release' ? 2 / 3 : 0.5));
+            return atOne + travel * au.to * (u - 1);
+        }
         const moved = au.kind === 'release'
             ? (u * u - (u * u * u) / 3)          // integral of 2u - u²
             : (u * u * u - (u * u * u * u) / 2);  // integral of u²(3 - 2u)
@@ -556,7 +568,8 @@ export default function DJDisc({ size, artwork, accent, shadow = false, outline 
     api.current.settleAutoAngle = () => {
         const au = autoRef.current;
         if (!au || !au.drive) return;
-        const u = Math.max(0, Math.min(1, (Date.now() - au.t0) / au.ms));
+        const uMax = 1 + AUTO_TAIL_MS / au.ms;
+        const u = Math.max(0, Math.min(uMax, (Date.now() - au.t0) / au.ms));
         userRotVal.current = au.startAngle + api.current.autoDeg(au, u);
         userRot.stopAnimation();
         userRot.setValue(userRotVal.current);
@@ -587,11 +600,15 @@ export default function DJDisc({ size, artwork, accent, shadow = false, outline 
         // The disc's motion during the ease runs on the native side (it was
         // set from this timer every 20 ms, which made it look choppy): the
         // same curve as the sound, worked out exactly.
-        const total = api.current.autoDeg(au, 1);
+        const total = api.current.autoDeg(au, 1 + AUTO_TAIL_MS / ms);
         au.total = total;
         if (au.drive && Math.abs(total) > 1) {
             userRot.stopAnimation();
-            Animated.timing(userRot, { toValue: au.startAngle + total, duration: ms, easing: (u) => api.current.autoDeg(au, u) / total, useNativeDriver: true }).start();
+            Animated.timing(userRot, {
+                toValue: au.startAngle + total, duration: ms + AUTO_TAIL_MS,
+                easing: (u) => api.current.autoDeg(au, u * ((ms + AUTO_TAIL_MS) / ms)) / total,
+                useNativeDriver: true,
+            }).start();
         }
         if (kind === 'edge') {
             // Fades like the end-of-song lock, so it is clear the disc is no
@@ -612,7 +629,8 @@ export default function DJDisc({ size, artwork, accent, shadow = false, outline 
         // the elapsed time (clamped to the ease's length) always applies the
         // full angle the sound already travelled.
         if (au && au.drive) {
-            const u = Math.max(0, Math.min(1, (Date.now() - au.t0) / au.ms));
+            const uMax = 1 + AUTO_TAIL_MS / au.ms;
+            const u = Math.max(0, Math.min(uMax, (Date.now() - au.t0) / au.ms));
             userRot.stopAnimation();
             userRotVal.current = au.startAngle + api.current.autoDeg(au, u);
             userRot.setValue(userRotVal.current);

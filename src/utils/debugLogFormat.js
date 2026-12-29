@@ -69,14 +69,15 @@ export function compactLine(raw) {
     return { text: level === 2 ? `ERROR ${s}` : level === 1 ? `WARN ${s}` : s, level, tag: level ? 'ERR' : (t ? t[1] : 'OTHER'), routine };
 }
 
-// Whole buffer -> display entries: { t, text, level, tag, routine, n }. Identical neighbours are merged (n = how many).
+// Whole buffer -> display entries: { id, t, text, level, tag, routine, n }. Identical neighbours are merged (n = how many).
+// Every line keeps one id for its whole life (old saved lines did not store one: time plus text serves).
 export function compactEntries(lines) {
     const out = [];
     for (const l of lines) {
         const c = compactLine(l.line);
         const last = out[out.length - 1];
         if (last && last.text === c.text) { last.n++; continue; }
-        out.push({ t: l.t, ...c, n: 1 });
+        out.push({ id: l.id ?? `${l.t}-${l.line}`, t: l.t, ...c, n: 1 });
     }
     return out;
 }

@@ -10,9 +10,15 @@ import { formatArtists, ARTIST_DISPLAY_MAX } from '../utils/artists';
 import { withGapRows, pipLines, pipWindow } from '../utils/pipData';
 
 const REFRESH_MS = 2000;       // picks up queue changes and covers read late
-const OPEN_TIMEOUT_MS = 8000;  // give up if the window never reports either way
+// The native side gives up after 3 s and logs why. This is only the backup, so it has to be later:
+// firing first would cancel the native timer before the reason is logged.
+const OPEN_TIMEOUT_MS = 4000;
 
-let options = { mode: 'lyrics', bg: '#000000', lit: '#ffffff', dim: '#8c8c8c', coverUnderEffect: 'dim', lyricsOn: true, gapSec: 0, offsetSec: 0, separator: undefined, join: undefined };
+let options = {
+    mode: 'lyrics', bg: '#000000', surface: '#0f0f0f', lit: '#ffffff', dim: '#8c8c8c', coverUnderEffect: 'dim',
+    showCover: true, coverShape: 'rounded', cover: 372, topPad: 50, lyricsFs: 24, lyricsLh: 34, lyricsMargin: 7, lyricsPadH: 6,
+    lyricsOn: true, gapSec: 0, offsetSec: 0, separator: undefined, join: undefined,
+};
 let active = false;    // the window is open
 let wanted = false;    // asked for, not yet reported open
 let timer = null;
@@ -44,7 +50,12 @@ function stopFeeding() {
     lastSent = '';
 }
 
-const nativeOptions = () => ({ mode: options.mode, bg: options.bg, lit: options.lit, dim: options.dim, coverUnderEffect: options.coverUnderEffect });
+const nativeOptions = () => ({
+    mode: options.mode, bg: options.bg, surface: options.surface, lit: options.lit, dim: options.dim,
+    coverUnderEffect: options.coverUnderEffect, showCover: options.showCover, coverShape: options.coverShape,
+    cover: options.cover, topPad: options.topPad, lyricsFs: options.lyricsFs, lyricsLh: options.lyricsLh,
+    lyricsMargin: options.lyricsMargin, lyricsPadH: options.lyricsPadH,
+});
 
 async function songData(track) {
     let lines = [];
@@ -114,7 +125,14 @@ export async function startPip() {
         await feed();
         if (!wanted) return;
         if (!timer) timer = setInterval(feed, REFRESH_MS);
-        openTimer = setTimeout(() => { if (!active) { stopFeeding(); AudioEngine.pipStop(); } }, OPEN_TIMEOUT_MS);
+        openTimer = setTimeout(() => {
+            openTimer = null;
+            if (active || !wanted) return;
+            console.log('[PIP] did not open within 3 s');
+            stopFeeding();
+            AudioEngine.pipStop();
+            Alert.alert('Picture in Picture', "Couldn't open Picture in Picture within 3 seconds.");
+        }, OPEN_TIMEOUT_MS);
         const ok = await AudioEngine.pipStart();
         if (!ok) stopFeeding();
     } catch (e) {

@@ -14,7 +14,7 @@ import ArtistText from '../components/ArtistText';
 import { subscribeDurations } from '../utils/durations';
 import useLivePlayCounts from '../hooks/useLivePlayCounts';
 import { getCustomPresets, getEQOverrides, toStablePath, getSongsTotalLength, subscribePlayCount, getPlaylistCovers, setPlaylistCover, persistCoverImage, getPlaylistSort, setPlaylistSort } from '../utils/storage';
-import { searchedPlaylist } from '../utils/searchQueue';
+import { resolveSearchQueue, isSongByArtist } from '../utils/searchQueue';
 import { squircle, cardRadius } from '../utils/squircle';
 import { useCorners } from '../utils/corners';
 import { DRAG_HOLD_MS } from '../utils/holdTiming';
@@ -202,10 +202,17 @@ export default function PlaylistDetailScreen() {
     // Tapping a song no longer force-opens the full player — the mini player
     // appearing at the bottom is the signal that something started playing.
     const searching = !!search.trim();
-    const playingPlaylist = searching ? searchedPlaylist(playlist, filtered) : playlist;
+    // A search that matches one artist queues that artist's songs in this list
+    // and loops them; every other search behaves as if there were no search.
+    const artistSearch = useMemo(() => (
+        searching
+            ? resolveSearchQueue({ playlist, listSongs: sorted, query: search, results: filtered, separators: artistSeparator })
+            : null
+    ), [searching, playlist, sorted, search, filtered, artistSeparator]);
 
     const play = async (song) => {
-        await playSongFromPlaylist({ ...playingPlaylist, songs: filtered }, song.id);
+        const useArtistQueue = artistSearch && isSongByArtist(song, artistSearch.artist, artistSeparator);
+        await playSongFromPlaylist(useArtistQueue ? artistSearch.playlist : playlist, song.id);
     };
 
     // Stable wrappers: `play` and `addToQueue` are new functions on every
@@ -251,7 +258,8 @@ export default function PlaylistDetailScreen() {
         if (nothingFound) return;
         // Always starts in order — shuffle is something you turn ON, not a
         // state Play inherits from wherever shuffle was last left.
-        await playPlaylistOrdered(playingPlaylist, filtered);
+        if (artistSearch) await playPlaylistOrdered(artistSearch.playlist, artistSearch.songs);
+        else await playPlaylistOrdered(playlist, sorted);
     };
 
     const handleShuffle = async () => {
@@ -260,7 +268,7 @@ export default function PlaylistDetailScreen() {
         // tap it — not a live toggle. The Player screen's own shuffle icon
         // already covers "toggle shuffle on what's currently playing
         // without restarting it," so this doesn't need to duplicate that.
-        await playPlaylistShuffled(playingPlaylist);
+        await playPlaylistShuffled(artistSearch ? artistSearch.playlist : playlist);
     };
 
     // Swiping a button right queues this playlist to take over after the
@@ -268,7 +276,9 @@ export default function PlaylistDetailScreen() {
     // quick "Added". With nothing playing there is nothing to wait for, so it
     // just starts.
     const swipeQueue = async (shuffled) => {
-        const r = await queuePlaylistNext(playingPlaylist, shuffled, shuffled ? undefined : filtered);
+        const target = artistSearch ? artistSearch.playlist : playlist;
+        const ordered = artistSearch ? artistSearch.songs : sorted;
+        const r = await queuePlaylistNext(target, shuffled, shuffled ? undefined : ordered);
         if (!r.ok && r.reason === 'nothing-playing') { if (shuffled) handleShuffle(); else handlePlay(); }
     };
 

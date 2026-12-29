@@ -99,12 +99,22 @@ final class CrossfadeFadeHandle {
     private var source: DispatchSourceTimer?
     var clockStart: Date?
     var step = 0
+    var duration: Double = 0
+    var totalSteps = 0
+    var stepInterval: Double = 0.004
     var midpointSent = false
     var finished = false
     var isCancelled: Bool { lock.lock(); defer { lock.unlock() }; return cancelledFlag }
     var isCancelledLocked: Bool { return cancelledFlag }   // caller already holds `lock`
     func attach(_ s: DispatchSourceTimer) { lock.lock(); source = s; lock.unlock() }
     func setClockStart(_ d: Date) { lock.lock(); if clockStart == nil { clockStart = d }; lock.unlock() }
+    func updateTiming(duration: Double, steps: Int) {
+        lock.lock()
+        self.duration = duration
+        self.totalSteps = steps
+        self.stepInterval = steps > 0 ? duration / Double(steps) : 0.004
+        lock.unlock()
+    }
     func cancel() {
         lock.lock(); cancelledFlag = true; let s = source; source = nil; lock.unlock()
         s?.cancel()
@@ -271,6 +281,7 @@ class AudioEngine: RCTEventEmitter {
     // True while the running crossfade was started by a skip button / tapped song (not by a song ending on its own).
     // Those can be chained: another skip hands the fading-out song to the spare player and starts the next fade at once.
     private var crossfadeIsManual: Bool = false
+    private var crossfadeIsNaturalEnd: Bool = false
     // Where the volume ramp currently in flight is headed. If a crossfade
     // interrupts a fade-in that is still climbing, the crossfade must target
     // that final level, not whatever partial value the ramp had reached.
@@ -2506,6 +2517,20 @@ class AudioEngine: RCTEventEmitter {
         return live
     }
 
+    // Wall-clock seconds of audio left on the given node's scheduled segment
+    // (used for the outgoing song right as a crossfade starts). Reads the
+    // node's own render clock so a late start is measured from where the audio
+    // really is; falls back to the shared position only if no time is valid yet.
+    private func remainingAudioSeconds(on node: AVAudioPlayerNode) -> Double {
+        let rate = Double(max(0.25, playbackRate))
+        if let pt = safePlayerTime(node), pt.sampleRate > 0 {
+            let audibleEnd = currentFile.map { max(0, Double($0.length) / currentFileSampleRate - currentTrailingCutSeconds) } ?? 0
+            let pos = segmentStartOffsetSeconds + Double(pt.sampleTime) / pt.sampleRate
+            return (audibleEnd - pos) / rate
+        }
+        return (currentDurationSeconds() - currentPositionSeconds()) / rate
+    }
+
     private func loadAndScheduleCurrentTrack(startAtSeconds: Double = 0, autoPlay: Bool, announceChange: Bool = true, skipDirection: Int = 1) {
         playBlockedAfterReplace = false   // a song is being loaded: Play works again
         abortScratch()   // a song change during a scratch ends the scratch (no two songs at once)
@@ -2996,7 +3021,7 @@ class AudioEngine: RCTEventEmitter {
         }
         if repeatMode == .track {
             crossfadeSelfLoop = true
-            startCrossfade(toIndex: idx, duration: crossfadeLeadDurationSeconds ?? crossfadeDurationEndOfTrackSeconds, why: "lead-in timer, loop")
+            startCrossfade(toIndex: idx, duration: crossfadeLeadDurationSeconds ?? crossfadeDurationEndOfTrackSeconds, why: "lead-in timer, loop", naturalEnd: true)
             return
         }
         crossfadeSelfLoop = false
@@ -3011,7 +3036,7 @@ class AudioEngine: RCTEventEmitter {
         }
         guard newIndex >= 0, newIndex < queue.count else { return }
         currentIndex = newIndex
-        startCrossfade(toIndex: newIndex, duration: crossfadeLeadDurationSeconds ?? crossfadeDurationEndOfTrackSeconds, why: "lead-in timer")
+        startCrossfade(toIndex: newIndex, duration: crossfadeLeadDurationSeconds ?? crossfadeDurationEndOfTrackSeconds, why: "lead-in timer", naturalEnd: true)
     }
 
     // Fires when a scheduled segment finishes playing to the end on its
@@ -3279,7 +3304,7 @@ class AudioEngine: RCTEventEmitter {
         if !rampInProgress, !suppressCrossfade, crossfadeEnabled, crossfadeDuration > 0.05, incomingLongEnough, autoPlay, (direction == 1 || direction == -1), !isCrossfading, state == .playing {
             currentIndex = newIndex
             crossfadeSelfLoop = false
-            startCrossfade(toIndex: newIndex, duration: crossfadeDuration, why: "advance()", skipDirection: direction, manual: isManualSkip)
+            startCrossfade(toIndex: newIndex, duration: crossfadeDuration, why: "advance()", skipDirection: direction, manual: isManualSkip, naturalEnd: !isManualSkip)
             return
         }
 
@@ -3313,8 +3338,9 @@ class AudioEngine: RCTEventEmitter {
         return live
     }
 
-    private func startCrossfade(toIndex idx: Int, duration: Double, why: String = "", skipDirection: Int = 1, manual: Bool = false) {
+    private func startCrossfade(toIndex idx: Int, duration: Double, why: String = "", skipDirection: Int = 1, manual: Bool = false, naturalEnd: Bool = false) {
         crossfadeIsManual = manual
+        crossfadeIsNaturalEnd = naturalEnd
         if rampInProgressInCrossfadeWindow() {
             debugLog(String(format: "[RAMP] crossfade took over the ramp-in (len %.2fs)", duration))
         }
@@ -3481,9 +3507,9 @@ class AudioEngine: RCTEventEmitter {
                 }
             }
         }
-        let duration = fadeLength
+        let plannedDuration = fadeLength
         crossfadeStartedAt = Date()
-        crossfadeLengthSeconds = duration
+        crossfadeLengthSeconds = plannedDuration
         crossfadeEndedAt = nil
         incomingNode.stop()
         // Same lead-in/trailing-cut math loadAndScheduleCurrentTrack uses —
@@ -3516,20 +3542,41 @@ class AudioEngine: RCTEventEmitter {
         // The outgoing level is only held when the old song is really about to end by itself (its own fade-out does the
         // fading). A skip in the middle of a song must fade it out like any other song, or it is heard cut off at full level.
         let outgoingLeftSeconds = (currentDurationSeconds() - currentPositionSeconds()) / Double(max(0.25, playbackRate))
-        let holdOutgoing = currentTailIsNaturalFade && !crossfadeIsManual && outgoingLeftSeconds.isFinite && outgoingLeftSeconds <= duration + 0.6
+        let holdOutgoing = currentTailIsNaturalFade && !crossfadeIsManual && outgoingLeftSeconds.isFinite && outgoingLeftSeconds <= plannedDuration + 0.6
         if holdOutgoing {
             debugLog("[XFADE] outgoing has a natural fade, outgoing level held")
         }
-        debugLog(String(format: "[POP] crossfade arm: duration=%.1fs leadIn=%.2fs incomingVol=%.3f outgoingVol=%.3f mixerVol=%.3f", duration, leadInSeconds, incomingNode.volume, outgoingNode.volume, engine.mainMixerNode.outputVolume))
+        debugLog(String(format: "[POP] crossfade arm: duration=%.1fs leadIn=%.2fs incomingVol=%.3f outgoingVol=%.3f mixerVol=%.3f", plannedDuration, leadInSeconds, incomingNode.volume, outgoingNode.volume, engine.mainMixerNode.outputVolume))
+        // 100 volume steps a second (was 25): 40 ms steps were audible as a grainy, uneven fade, more so when the main thread
+        // was busy for a moment. The step is always taken from the clock, so a late tick catches up instead of slowing the fade.
+        // 250 steps a second now (was 100), run off the main thread; the curve and the clock are unchanged.
+        let plannedSteps = max(20, Int(plannedDuration * 250))
+        let plannedStepInterval = plannedDuration / Double(plannedSteps)
         // The fade clock starts when the incoming song really starts playing (50 ms after it is scheduled), not when it was
         // scheduled: starting it earlier lowered the old song 50 ms before the new one came in, a small dip every time.
         let handle = CrossfadeFadeHandle()
+        handle.updateTiming(duration: plannedDuration, steps: plannedSteps)
         let timerCreatedAt = Date()
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self] in
             guard let self = self, token == self.playbackToken, self.isCrossfading, self.state == .playing else { return }
             if !self.engine.isRunning { try? self.startEngineFresh() }
-            handle.setClockStart(Date())
             incomingNode.play()
+            // Only now (after play() returned) is the incoming song's clock really running: start the fade clock here so its
+            // first step and the first audio line up. A natural end also re-checks the old song's remaining audio from the
+            // outgoing node itself and shortens the fade to min(planned, remaining - 0.08) so its audio outlasts the fade.
+            let clockStart = Date()
+            let oldRemaining = self.remainingAudioSeconds(on: outgoingNode)
+            var actualDuration = plannedDuration
+            if self.crossfadeIsNaturalEnd, oldRemaining.isFinite {
+                let shortened = min(plannedDuration, oldRemaining - 0.08)
+                if shortened < plannedDuration { actualDuration = min(plannedDuration, max(0.12, shortened)) }
+            }
+            let actualSteps = max(20, Int(actualDuration * 250))
+            handle.updateTiming(duration: actualDuration, steps: actualSteps)
+            self.crossfadeLengthSeconds = actualDuration
+            handle.setClockStart(clockStart)
+            let startDelay = clockStart.timeIntervalSince(timerCreatedAt)
+            self.debugLog(String(format: "[XFADE] start: start delay=%.3fs (planned 0.05s, late %.3fs), old song remaining=%.2fs, fade=%.2fs of planned %.2fs, steps=%d", startDelay, startDelay - 0.05, oldRemaining, actualDuration, plannedDuration, actualSteps))
             // Tell iOS about the incoming song's position straight away (it
             // extrapolates from there), instead of waiting for the next
             // periodic push or the end of the crossfade.
@@ -3538,12 +3585,6 @@ class AudioEngine: RCTEventEmitter {
                 self.updateNowPlayingInfo()
             }
         }
-
-        // 100 volume steps a second (was 25): 40 ms steps were audible as a grainy, uneven fade, more so when the main thread
-        // was busy for a moment. The step is always taken from the clock, so a late tick catches up instead of slowing the fade.
-        // 250 steps a second now (was 100), run off the main thread; the curve and the clock are unchanged.
-        let steps = max(20, Int(duration * 250))
-        let stepInterval = duration / Double(steps)
         // Same between-track gain correction as the plain-load path
         // (finishLoadingTrack) — otherwise a track that needed a gain
         // correction would fade in at the wrong final volume specifically
@@ -3587,7 +3628,7 @@ class AudioEngine: RCTEventEmitter {
         // The halfway moment (title/art/lock screen switch) and the handover at the end run on the main thread.
         let fadeSource = DispatchSource.makeTimerSource(flags: .strict, queue: crossfadeFadeQueue)
         handle.attach(fadeSource)
-        fadeSource.schedule(deadline: .now() + stepInterval, repeating: stepInterval, leeway: .milliseconds(1))
+        fadeSource.schedule(deadline: .now() + plannedStepInterval, repeating: plannedStepInterval, leeway: .milliseconds(1))
         fadeSource.setEventHandler { [weak self, weak handle] in
             guard let self = self, let handle = handle else { return }
             if token != self.playbackToken { handle.cancel(); return }
@@ -3598,6 +3639,9 @@ class AudioEngine: RCTEventEmitter {
                 if Date().timeIntervalSince(timerCreatedAt) < 0.4 { handle.lock.unlock(); return }
                 handle.clockStart = Date()
             }
+            // Timing (fade length and step count) may have been adjusted at the moment the incoming song really started.
+            let steps = max(1, handle.totalSteps)
+            let stepInterval = handle.stepInterval > 0 ? handle.stepInterval : 0.004
             let clockStep = Int(Date().timeIntervalSince(handle.clockStart!) / stepInterval)
             handle.step = min(steps, max(handle.step, clockStep))
             let currentStep = handle.step
@@ -3682,7 +3726,7 @@ class AudioEngine: RCTEventEmitter {
                 // The incoming node has already been playing for the whole crossfade. Use its own clock as the
                 // fallback if it stops reporting a render time for a frame right at the handoff — otherwise
                 // getProgress answers 0:00 for that frame and the bar visibly snaps back at the end of a song.
-                var incomingNow = leadInSeconds + duration * Double(max(0.25, self.playbackRate))
+                var incomingNow = leadInSeconds + self.crossfadeLengthSeconds * Double(max(0.25, self.playbackRate))
                 if let pt = self.safePlayerTime(incomingNode), pt.sampleRate > 0 {
                     incomingNow = leadInSeconds + Double(pt.sampleTime) / pt.sampleRate
                 }
@@ -7287,7 +7331,22 @@ extension AudioEngine {
 
     @objc(pipStart:rejecter:)
     func pipStart(_ resolve: @escaping RCTPromiseResolveBlock, rejecter reject: @escaping RCTPromiseRejectBlock) {
-        DispatchQueue.main.async { resolve(self.pip().start()) }
+        DispatchQueue.main.async {
+            // Picture in Picture needs an active, non-mixable playback session. At launch the session was set to
+            // mix with other apps until a song starts, so make it exclusive here too (even before the first Play).
+            let session = AVAudioSession.sharedInstance()
+            do {
+                if session.category != .playback || session.categoryOptions.contains(.mixWithOthers) {
+                    try session.setCategory(.playback, mode: .default, options: [])
+                    self.debugLog("[SESSION] PiP: taking the sound from other apps now")
+                }
+                try session.setActive(true)
+                self.debugLog("[PIP] audio session ready category=\(session.category.rawValue) options=\(session.categoryOptions.rawValue)")
+            } catch {
+                self.debugLog("[PIP] audio session setup failed: \(error.localizedDescription)")
+            }
+            resolve(self.pip().start())
+        }
     }
 
     @objc(pipStop:rejecter:)

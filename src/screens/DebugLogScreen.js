@@ -50,10 +50,19 @@ export default function DebugLogScreen({ navigation }) {
         () => entries.filter(e => (showRoutine || !e.routine) && (activeTag === 'ALL' || e.tag === activeTag)),
         [entries, showRoutine, activeTag]
     );
-    const shown = useMemo(() => (visible.length > MAX_RENDER ? visible.slice(-MAX_RENDER) : visible), [visible]);
+    // Inverted list: newest first, so index 0 is the bottom of the screen.
+    const shown = useMemo(() => {
+        const tail = visible.length > MAX_RENDER ? visible.slice(-MAX_RENDER) : visible;
+        return tail.slice().reverse();
+    }, [visible]);
 
-    const scrollToEnd = useCallback(() => { listRef.current?.scrollToEnd({ animated: false }); }, []);
-    const scrollToTop = useCallback(() => { listRef.current?.scrollToOffset({ offset: 0, animated: true }); }, []);
+    // Inverted: offset 0 is the newest line (bottom); scrollToEnd is the oldest (top).
+    const scrollToNewest = useCallback(() => {
+        atBottomRef.current = true;
+        setAtBottom(true);
+        listRef.current?.scrollToOffset({ offset: 0, animated: true });
+    }, []);
+    const scrollToOldest = useCallback(() => { listRef.current?.scrollToEnd({ animated: true }); }, []);
 
     // `lastMs` limits the share to the newest stretch (measured back from now, or from the last line when the previous
     // session is shown), for the quick "reproduce it, send the last two minutes" case.
@@ -130,24 +139,25 @@ export default function DebugLogScreen({ navigation }) {
                 <FlatList
                     ref={listRef}
                     data={shown}
-                    keyExtractor={(e, i) => `${e.t}-${i}`}
+                    inverted
+                    keyExtractor={(e) => String(e.id)}
                     renderItem={renderItem}
                     style={s.scroll}
-                    contentContainerStyle={{ paddingBottom: 24 }}
+                    contentContainerStyle={{ paddingTop: 24 }}
                     initialNumToRender={40}
                     windowSize={9}
+                    maintainVisibleContentPosition={{ minIndexForVisible: 0, autoscrollToTopThreshold: 60 }}
                     ListEmptyComponent={<Text style={s.empty}>{lines.length ? 'Nothing matches this filter.' : 'Nothing logged yet this session.'}</Text>}
-                    onContentSizeChange={() => { if (atBottomRef.current) scrollToEnd(); }}
                     onScroll={(e) => {
-                        const { contentOffset, contentSize, layoutMeasurement } = e.nativeEvent;
-                        const at = contentOffset.y + layoutMeasurement.height >= contentSize.height - 60;
+                        const { contentOffset } = e.nativeEvent;
+                        const at = contentOffset.y <= 60;
                         if (at !== atBottomRef.current) { atBottomRef.current = at; setAtBottom(at); }
                     }}
                     scrollEventThrottle={100}
                 />
                 <View style={s.floatCol} pointerEvents="box-none">
-                    <TouchableOpacity style={[s.floatBtn, { borderRadius: corner('button', 22) }]} onPress={scrollToTop} activeOpacity={0.7} hitSlop={BIG_HIT}><Text style={s.floatText}>↑</Text></TouchableOpacity>
-                    {!atBottom ? <TouchableOpacity style={[s.floatBtn, { borderRadius: corner('button', 22), backgroundColor: theme.accent }]} onPress={() => { atBottomRef.current = true; setAtBottom(true); scrollToEnd(); }} activeOpacity={0.7} hitSlop={BIG_HIT}><Text style={[s.floatText, { color: '#000' }]}>↓</Text></TouchableOpacity> : null}
+                    <TouchableOpacity style={[s.floatBtn, { borderRadius: corner('button', 22) }]} onPress={scrollToOldest} activeOpacity={0.7} hitSlop={BIG_HIT}><Text style={s.floatText}>↑</Text></TouchableOpacity>
+                    {!atBottom ? <TouchableOpacity style={[s.floatBtn, { borderRadius: corner('button', 22), backgroundColor: theme.accent }]} onPress={scrollToNewest} activeOpacity={0.7} hitSlop={BIG_HIT}><Text style={[s.floatText, { color: '#000' }]}>↓</Text></TouchableOpacity> : null}
                 </View>
             </View>
 
