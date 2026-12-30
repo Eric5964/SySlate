@@ -3,9 +3,16 @@ import { Animated, Dimensions, Easing, StyleSheet, Text, View } from 'react-nati
 import { PanGestureHandler, State } from 'react-native-gesture-handler';
 import { AddQueueIcon, TrashIcon } from './Icons';
 import { usePlayerFrame } from '../context/PlayerFrameContext';
+import { haptic } from '../utils/haptics';
 
 const COMMIT_DISTANCE = 72;
 const MAX_REVEAL = 108;
+// Commit only when the finished swipe is within about 40 degrees of level on the add side (and about 27 on
+// remove). FAIL_Y sets the angle at which the row takes a touch away from the list's scrolling: 4 across
+// before 4 down is up to about 45 degrees. A bigger value makes rows grab steeper scrolls (12 was about 72).
+const RIGHT_COMMIT_RATIO = 1.2;   // tan(40)
+const LEFT_COMMIT_RATIO = 2.0;    // tan(26.6)
+const FAIL_Y = 4;
 
 // Strength of each strip of the soft fade behind the Added badge (smoothstep from 0 to 0.62).
 // Radial fade behind the Added badge: stacked ellipses, each a little bigger than the last, all centred on the badge,
@@ -160,13 +167,14 @@ export default function SwipeableRow({
         const rawDy = e.nativeEvent.translationY || 0;
         const dx = mapLogicalX(rawDx, rawDy);
         const dy = mapLogicalY(rawDx, rawDy);
-        if (dx > COMMIT_DISTANCE && dx > 1.7 * Math.abs(dy) && onSwipeRightRef.current) {
+        if (dx > COMMIT_DISTANCE && dx > RIGHT_COMMIT_RATIO * Math.abs(dy) && onSwipeRightRef.current) {
             hasFiredRef.current = true;
             // Hide the underlay's icon/label in the same instant the action
             // commits; the row then springs back over a clean colour.
             underlayContentOpacity.setValue(0);
             // Fire immediately, animate the row back with a quick spring
             // instead of teleporting it via setValue(0).
+            haptic.commit();
             onSwipeRightRef.current();
             glowPulse(rightGlow);
             // A list that owns the flash (QueueModal passes onAdded) holds it by key; otherwise use the local one.
@@ -174,7 +182,7 @@ export default function SwipeableRow({
             Animated.spring(translateX, { toValue: 0, useNativeDriver: true, friction: 10, tension: 120 }).start();
             return;
         }
-        if (dx < -COMMIT_DISTANCE && onSwipeLeftRef.current) {
+        if (dx < -COMMIT_DISTANCE && -dx > LEFT_COMMIT_RATIO * Math.abs(dy) && onSwipeLeftRef.current) {
             hasFiredRef.current = true;
             // Same clean hand-over on the remove side: the label disappears
             // the moment the row starts sliding away.
@@ -187,6 +195,7 @@ export default function SwipeableRow({
             // animation short in practice — the row unmounts only once the
             // real data update lands.
             glowPulse(leftGlow);
+            haptic.commit();
             onSwipeLeftRef.current();
             // Slides fully off the left edge (not a spring that overshoots
             // and settles), so the row is gone before the gap closes.
@@ -255,7 +264,9 @@ export default function SwipeableRow({
     };
     // The logical sideways activation band, expressed on the screen's Y axis
     // when the row is drawn inside the rotated Player frame.
-    const actLo = -20;
+    // Right stays at 4 so it beats the screen's back swipe; left is 8, which against FAIL_Y is about 27 degrees,
+    // so a vertical scroll is not taken over by a small leftward drift.
+    const actLo = onSwipeLeft ? -8 : -9999;
     const actHi = onSwipeRight ? 4 : 9999;
     const rotatedActiveY = frame?.deg === '-90deg' ? [-actHi, -actLo] : [actLo, actHi];
     return (
@@ -282,8 +293,8 @@ export default function SwipeableRow({
                 onHandlerStateChange={onHandlerStateChange}
                 activeOffsetX={rotated ? undefined : [actLo, actHi]}
                 activeOffsetY={rotated ? rotatedActiveY : undefined}
-                failOffsetX={rotated ? [-10, 10] : undefined}
-                failOffsetY={rotated ? undefined : [-10, 10]}
+                failOffsetX={rotated ? [-FAIL_Y, FAIL_Y] : undefined}
+                failOffsetY={rotated ? undefined : [-FAIL_Y, FAIL_Y]}
                 hitSlop={edgeExclude ? { left: -edgeExclude } : undefined}
             >
                 <Animated.View style={{ transform: [{ translateX: displayX }] }}>

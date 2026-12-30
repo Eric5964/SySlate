@@ -1,10 +1,11 @@
 import React, { useEffect, useState } from 'react';
-import { View, Text, TouchableOpacity, StyleSheet, ScrollView } from 'react-native';
+import { View, Text, StyleSheet, ScrollView } from 'react-native';
 import { usePlayback } from '../context/PlaybackContext';
 import { useTheme } from '../context/ThemeContext';
 import BottomSheet, { useSheetGuard } from './BottomSheet';
 import PureSlider from './PureSlider';
 import { useCorners } from '../utils/corners';
+import { TouchableOpacity } from './Touchable';
 
 const PRESETS = [0.5, 0.75, 1, 1.25, 1.5, 2];
 const MIN_SPEED = 0.25;

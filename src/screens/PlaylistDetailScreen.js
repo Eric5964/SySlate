@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react';
 import {
-    View, Text, FlatList, TouchableOpacity,
+    View, Text, FlatList,
     StyleSheet, TextInput, Image, Animated, Keyboard, TouchableWithoutFeedback,
 } from 'react-native';
 import * as ImagePicker from 'expo-image-picker';
@@ -35,6 +35,7 @@ import { titleKey, compareKeys, compareTrackNos } from '../utils/sortKey';
 import { registerSortedOrder } from '../utils/sortedOrder';
 import { vizRowId } from '../utils/vizMatch';
 import { useVizPending } from '../utils/vizPending';
+import { TouchableOpacity } from '../components/Touchable';
 
 const SORTS = [
     { id: 'alpha', label: 'A–Z' },

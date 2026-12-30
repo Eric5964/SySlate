@@ -1,10 +1,11 @@
 import React, { useEffect, useState } from 'react';
-import { View, Text, TouchableOpacity, StyleSheet, ScrollView } from 'react-native';
+import { View, Text, StyleSheet, ScrollView } from 'react-native';
 import PureSlider from './PureSlider';
 import { usePlayback } from '../context/PlaybackContext';
 import { useTheme } from '../context/ThemeContext';
 import BottomSheet, { useSheetGuard } from './BottomSheet';
 import { useCorners } from '../utils/corners';
+import { TouchableOpacity } from './Touchable';
 
 const DURATIONS = [15, 30, 45, 60, 90];
 

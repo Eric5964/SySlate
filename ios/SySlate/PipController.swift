@@ -9,8 +9,12 @@ import UIKit
 // working while the app is in the background and the JavaScript side is idle: the position and the song come straight
 // from the engine (see AudioEngine.pipNow), and JS only hands over the lyrics, cover path and colors of the songs
 // around the current one. Everything here runs on the main thread.
-// It starts only when asked (never by itself on leaving the app) and never touches playback or the audio session.
-// The window has no play or pause button (video call PiP has none); the system's own close button is the only control.
+// The Player's PiP button is a toggle. Arming creates the controller and its hidden source view and keeps them in the
+// window while the toggle stays on; when the app goes to the background iOS opens the window by itself
+// (canStartPictureInPictureAutomaticallyFromInline). Coming back to the app closes the window but stays armed, so
+// leaving again opens it again. Turning the toggle off tears everything down. It never touches playback or the audio
+// session (AudioEngine does). The window has no play or pause button (video call PiP has none); the system's own close
+// button is the only control, and closing with it while away turns the toggle off.
 
 struct PipNow {
     let id: String
@@ -24,7 +28,8 @@ struct PipNow {
 final class PipController: NSObject, AVPictureInPictureControllerDelegate {
     var now: (() -> PipNow?)?
     var setPlaying: ((Bool) -> Void)?
-    var stateChanged: ((Bool, String?) -> Void)?
+    // armed (the button toggle), active (the window is open), error message when something failed.
+    var stateChanged: ((Bool, Bool, String?) -> Void)?
     private let log: (String) -> Void
 
     private enum Mode: String { case lyrics, cover, both }
@@ -50,15 +55,22 @@ final class PipController: NSObject, AVPictureInPictureControllerDelegate {
     private var lyricPadH: CGFloat = 6
     private var optionsVersion = 0
 
+    private var armed = false
     private var controller: AVPictureInPictureController?
     private var videoCallVC: AVPictureInPictureVideoCallViewController?
     private var imageView: UIImageView?
     private var sourceView: UIView?
     private var timer: DispatchSourceTimer?
-    private var startAttempts = 0
-    private var startRequested = false
-    private var startedAt = Date.distantPast
-    private var openTimeout: DispatchWorkItem?
+    private var timerInterval: Double = 0
+    private var willStartSeen = false
+    private var awaitingStart = false
+    private var stoppingForForeground = false
+    private var restoreRequested = false
+    private var backgroundCheck: DispatchWorkItem?
+    private var backgroundRetry: DispatchWorkItem?
+    private var backgroundAttempts = 0
+    private let backgroundAttemptLimit = 4
+    private var lastArmedNotified: Bool?
 
     private var covers: [String: UIImage] = [:]
     private var blurredCovers: [String: UIImage] = [:]
@@ -81,6 +93,16 @@ final class PipController: NSObject, AVPictureInPictureControllerDelegate {
     init(log: @escaping (String) -> Void) {
         self.log = log
         super.init()
+        let center = NotificationCenter.default
+        center.addObserver(self, selector: #selector(appDidEnterBackground), name: UIApplication.didEnterBackgroundNotification, object: nil)
+        center.addObserver(self, selector: #selector(appDidBecomeActive), name: UIApplication.didBecomeActiveNotification, object: nil)
+    }
+
+    deinit {
+        NotificationCenter.default.removeObserver(self)
+        timer?.cancel()
+        backgroundCheck?.cancel()
+        backgroundRetry?.cancel()
     }
 
     // MARK: - From JavaScript
@@ -102,6 +124,10 @@ final class PipController: NSObject, AVPictureInPictureControllerDelegate {
         if let v = options["lyricsPadH"] as? NSNumber { lyricPadH = max(0, CGFloat(v.doubleValue)) }
         optionsVersion += 1
         lastFrameKey = ""
+        // The controller stays alive while armed, so keep its backing colors in step with a theme change.
+        videoCallVC?.view.backgroundColor = bgColor
+        imageView?.backgroundColor = bgColor
+        tick()
     }
 
     func setSongs(_ list: NSArray) {
@@ -124,23 +150,32 @@ final class PipController: NSObject, AVPictureInPictureControllerDelegate {
         songsVersion += 1
         missingCovers = [:]
         lastFrameKey = ""
+        tick()
     }
 
-    // MARK: - Start and stop
+    // MARK: - Arm and disarm
 
     var isActive: Bool { return controller?.isPictureInPictureActive ?? false }
 
-    func start() -> Bool {
-        if isActive { return true }
+    private func notifyState(error: String? = nil) {
+        lastArmedNotified = armed
+        stateChanged?(armed, isActive, error)
+    }
+
+    // The toggle's on position. Creates the controller and source view now; the window itself only opens when
+    // the app goes to the background.
+    func arm() -> Bool {
+        if armed, controller != nil { return true }
+        armed = false
         teardown()
         guard AVPictureInPictureController.isPictureInPictureSupported() else {
             log("[PIP] not supported on this device")
-            stateChanged?(false, "This device does not support Picture in Picture.")
+            notifyState(error: "This device does not support Picture in Picture.")
             return false
         }
         guard let window = keyWindow() else {
             log("[PIP] no window to host the source view")
-            stateChanged?(false, "Couldn't open Picture in Picture.")
+            notifyState(error: "Couldn't open Picture in Picture.")
             return false
         }
 
@@ -157,7 +192,7 @@ final class PipController: NSObject, AVPictureInPictureControllerDelegate {
         contentVC.view.addSubview(image)
 
         // Transparent source view over the Player's cover (no visible box). iOS uses it as the anchor for the
-        // PiP window and needs it in the window hierarchy before startPictureInPicture() can succeed.
+        // PiP window and needs it in the window hierarchy before PiP can open.
         let cover = max(40, coverPoints)
         let safe = window.safeAreaInsets
         let winW = window.bounds.width
@@ -179,83 +214,143 @@ final class PipController: NSObject, AVPictureInPictureControllerDelegate {
                                                                 contentViewController: contentVC)
         let pip = AVPictureInPictureController(contentSource: source)
         pip.delegate = self
-        pip.canStartPictureInPictureAutomaticallyFromInline = false
+        // Kept armed in the foreground: iOS starts the window itself when the app leaves the screen.
+        pip.canStartPictureInPictureAutomaticallyFromInline = true
 
         controller = pip
         videoCallVC = contentVC
         imageView = image
         sourceView = src
+        armed = true
 
         lastFrameKey = ""
         lastPlaying = nil
         lastNow = nil
-        startAttempts = 0
-        startRequested = false
-        startedAt = Date()
+        willStartSeen = false
+        awaitingStart = false
+        stoppingForForeground = false
+        restoreRequested = false
         tick()
-        startTimer()
-        scheduleOpenTimeout()
         let session = AVAudioSession.sharedInstance()
-        log("[PIP] start requested mode=\(mode.rawValue) effect=\(coverUnderEffect) cover=\(Int(cover)) category=\(session.category.rawValue) options=\(session.categoryOptions.rawValue) supported=\(AVPictureInPictureController.isPictureInPictureSupported())")
+        log("[PIP] armed: mode=\(mode.rawValue) effect=\(coverUnderEffect) cover=\(Int(cover)) category=\(session.category.rawValue) options=\(session.categoryOptions.rawValue) supported=\(AVPictureInPictureController.isPictureInPictureSupported())")
         log("[PIP] controller created: possible=\(pip.isPictureInPicturePossible) active=\(pip.isPictureInPictureActive) sourceFrame=\(src.frame) preferred=\(contentVC.preferredContentSize)")
-        tryStart()
+        notifyState()
+        if UIApplication.shared.applicationState == .background { beginBackgroundAttempts() }
         return true
     }
 
-    func stop() {
-        if isActive {
-            controller?.stopPictureInPicture()
-        } else {
-            controller?.stopPictureInPicture()
-            teardown()
-            stateChanged?(false, nil)
-        }
+    // The toggle's off position: closes an open window and disarms.
+    func disarm() {
+        let wasOn = armed || isActive
+        armed = false
+        cancelBackgroundAttempts()
+        teardown()
+        if wasOn { notifyState() }
     }
 
-    private func scheduleOpenTimeout() {
-        openTimeout?.cancel()
-        let work = DispatchWorkItem { [weak self] in
-            guard let self = self, let pip = self.controller else { return }
-            if pip.isPictureInPictureActive { return }
-            let session = AVAudioSession.sharedInstance()
-            let why = "possible=\(pip.isPictureInPicturePossible) active=\(pip.isPictureInPictureActive) attempts=\(self.startAttempts) requested=\(self.startRequested) category=\(session.category.rawValue) options=\(session.categoryOptions.rawValue)"
-            self.log("[PIP] did not open within 3 s: \(why)")
-            self.teardown()
-            self.stateChanged?(false, "Couldn't open Picture in Picture within 3 seconds. Play a song, then try again.")
-        }
-        openTimeout = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + 3.0, execute: work)
+    @objc private func appDidEnterBackground() {
+        guard armed, controller != nil else { return }
+        startTimer(interval: 0.0333)
+        tick()
+        beginBackgroundAttempts()
     }
 
-    private func tryStart() {
-        guard let pip = controller, !pip.isPictureInPictureActive else { return }
-        if startRequested { return }
-        if Date().timeIntervalSince(startedAt) >= 3.0 { return }
-        startAttempts += 1
-        let session = AVAudioSession.sharedInstance()
-        let possible = pip.isPictureInPicturePossible
-        log("[PIP] tryStart \(startAttempts): possible=\(possible) active=\(pip.isPictureInPictureActive) category=\(session.category.rawValue) options=\(session.categoryOptions.rawValue)")
-        // After about 2 s of "not possible" it is called anyway, once: either it opens, or iOS answers
-        // with an error that says why.
-        if possible || startAttempts >= 10 {
-            startRequested = true
-            log("[PIP] calling startPictureInPicture() possible=\(possible)")
-            pip.startPictureInPicture()
+    @objc private func appDidBecomeActive() {
+        cancelBackgroundAttempts()
+        // Keeps JS in step if an event sent while it was suspended was missed (for example, the close button).
+        if lastArmedNotified != nil { notifyState() }
+        guard armed, let pip = controller else { return }
+        if restoreRequested {
+            log("[PIP] app active after the restore button")
             return
         }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { [weak self, weak pip] in
-            guard let self = self, let current = self.controller, current === pip else { return }
-            self.tryStart()
+        if pip.isPictureInPictureActive || willStartSeen || awaitingStart {
+            stoppingForForeground = true
+            log("[PIP] app active: closing the PiP window, toggle stays on (active=\(pip.isPictureInPictureActive) willStart=\(willStartSeen) awaiting=\(awaitingStart))")
+            pip.stopPictureInPicture()
         }
+        // Always: a start that iOS dropped silently never sends "closed", which left the timer running.
+        stopTimer()
+    }
+
+    private func cancelBackgroundAttempts() {
+        backgroundRetry?.cancel()
+        backgroundRetry = nil
+        backgroundCheck?.cancel()
+        backgroundCheck = nil
+        backgroundAttempts = 0
+    }
+
+    // Leaving the app opens the window. Automatic PiP is asked for too, but a video call content source can
+    // ignore that, so call startPictureInPicture() ourselves a few times (an early call can be dropped silently).
+    private func beginBackgroundAttempts() {
+        guard armed, let pip = controller, UIApplication.shared.applicationState == .background else { return }
+        backgroundRetry?.cancel()
+        backgroundRetry = nil
+        backgroundCheck?.cancel()
+        backgroundAttempts = 0
+        let session = AVAudioSession.sharedInstance()
+        log("[PIP] app backgrounded: active=\(pip.isPictureInPictureActive) possible=\(pip.isPictureInPicturePossible) willStart=\(willStartSeen) sourceInWindow=\(sourceView?.window != nil) category=\(session.category.rawValue) options=\(session.categoryOptions.rawValue)")
+        scheduleBackgroundStart(after: 1.0)
+        let work = DispatchWorkItem { [weak self] in
+            guard let self = self, self.armed, let pip = self.controller else { return }
+            guard UIApplication.shared.applicationState == .background else { return }
+            if pip.isPictureInPictureActive || self.willStartSeen { return }
+            let session = AVAudioSession.sharedInstance()
+            self.log("[PIP] did not open after leaving the app: possible=\(pip.isPictureInPicturePossible) active=\(pip.isPictureInPictureActive) willStart=\(self.willStartSeen) awaiting=\(self.awaitingStart) attempts=\(self.backgroundAttempts) sourceInWindow=\(self.sourceView?.window != nil) category=\(session.category.rawValue) options=\(session.categoryOptions.rawValue)")
+            self.cancelBackgroundAttempts()
+            self.armed = false
+            self.teardown()
+            self.notifyState(error: "Couldn't open Picture in Picture. Play a song, then try again.")
+        }
+        backgroundCheck = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 3.8, execute: work)
+    }
+
+    private func scheduleBackgroundStart(after delay: Double) {
+        backgroundRetry?.cancel()
+        let work = DispatchWorkItem { [weak self] in self?.backgroundStartAttempt() }
+        backgroundRetry = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
+    }
+
+    private func backgroundStartAttempt() {
+        backgroundRetry = nil
+        guard armed, let pip = controller, UIApplication.shared.applicationState == .background else { return }
+        if pip.isPictureInPictureActive || willStartSeen { return }
+        guard backgroundAttempts < backgroundAttemptLimit else { return }
+        backgroundAttempts += 1
+        let attempt = backgroundAttempts
+        let possible = pip.isPictureInPicturePossible
+        awaitingStart = true
+        log("[PIP] background start call #\(attempt): possible=\(possible)")
+        pip.startPictureInPicture()
+        if attempt < backgroundAttemptLimit, armed, backgroundRetry == nil {
+            scheduleBackgroundStart(after: 0.4)
+        }
+    }
+
+    private func stopTimer() {
+        timer?.cancel()
+        timer = nil
+        timerInterval = 0
     }
 
     private func teardown() {
-        timer?.cancel()
-        timer = nil
-        openTimeout?.cancel()
-        openTimeout = nil
-        controller?.delegate = nil
+        stopTimer()
+        cancelBackgroundAttempts()
+        // Stop a start that is still pending, not just a window that is already open, otherwise iOS can
+        // finish opening it after this controller has let go.
+        let pip = controller
         controller = nil
+        pip?.delegate = nil
+        if awaitingStart || (pip?.isPictureInPictureActive ?? false) {
+            pip?.stopPictureInPicture()
+        }
+        awaitingStart = false
+        willStartSeen = false
+        stoppingForForeground = false
+        restoreRequested = false
         imageView?.removeFromSuperview()
         imageView = nil
         videoCallVC = nil
@@ -268,17 +363,22 @@ final class PipController: NSObject, AVPictureInPictureControllerDelegate {
         rowsKey = ""
         glideStart = nil
         lastFrameKey = ""
-        startRequested = false
         lastNow = nil
         lastPlaying = nil
     }
 
-    private func startTimer() {
+    private func startTimer(interval: Double) {
+        if timer != nil, abs(timerInterval - interval) < 0.001 { return }
+        timer?.cancel()
+        let ms = max(1, Int(interval * 1000))
         let source = DispatchSource.makeTimerSource(queue: .main)
-        source.schedule(deadline: .now() + 0.05, repeating: .milliseconds(33), leeway: .milliseconds(8))
+        source.schedule(deadline: .now() + (interval > 0.2 ? interval : 0.05),
+                        repeating: .milliseconds(ms),
+                        leeway: .milliseconds(interval > 0.2 ? 100 : 8))
         source.setEventHandler { [weak self] in self?.tick() }
         source.resume()
         timer = source
+        timerInterval = interval
     }
 
     // MARK: - Frames
@@ -617,31 +717,87 @@ final class PipController: NSObject, AVPictureInPictureControllerDelegate {
     // MARK: - AVPictureInPictureControllerDelegate
 
     func pictureInPictureControllerWillStartPictureInPicture(_ pictureInPictureController: AVPictureInPictureController) {
+        awaitingStart = true
+        willStartSeen = true
+        stoppingForForeground = false
+        backgroundRetry?.cancel()
+        backgroundRetry = nil
         log("[PIP] will start")
     }
 
     func pictureInPictureControllerDidStartPictureInPicture(_ pictureInPictureController: AVPictureInPictureController) {
-        openTimeout?.cancel()
-        openTimeout = nil
+        awaitingStart = false
+        willStartSeen = false
+        cancelBackgroundAttempts()
         log("[PIP] open")
-        stateChanged?(true, nil)
+        notifyState()
+        // Only when really back in the app: "inactive" is also the moment of leaving it.
+        if UIApplication.shared.applicationState == .active {
+            stoppingForForeground = true
+            log("[PIP] open while app active: closing the window, toggle stays on")
+            controller?.stopPictureInPicture()
+        } else {
+            stoppingForForeground = false
+            startTimer(interval: 0.0333)
+        }
     }
 
     func pictureInPictureController(_ pictureInPictureController: AVPictureInPictureController, failedToStartPictureInPictureWithError error: Error) {
         let e = error as NSError
         let session = AVAudioSession.sharedInstance()
-        log("[PIP] failed to start: \(e.localizedDescription) (\(e.domain) \(e.code)) possible=\(pictureInPictureController.isPictureInPicturePossible) category=\(session.category.rawValue) options=\(session.categoryOptions.rawValue)")
+        log("[PIP] failed to start: \(e.localizedDescription) (\(e.domain) \(e.code)) possible=\(pictureInPictureController.isPictureInPicturePossible) category=\(session.category.rawValue) options=\(session.categoryOptions.rawValue) appState=\(UIApplication.shared.applicationState.rawValue) attempts=\(backgroundAttempts)")
+        awaitingStart = false
+        willStartSeen = false
+        stoppingForForeground = false
+        // A quick swipe out and back can cancel a start in progress; do not turn the toggle off or complain.
+        if UIApplication.shared.applicationState != .background {
+            cancelBackgroundAttempts()
+            log("[PIP] start failed while app active: keeping toggle on")
+            notifyState()
+            return
+        }
+        // While away, try the remaining starts before giving up on the toggle.
+        if armed, backgroundAttempts < backgroundAttemptLimit {
+            log("[PIP] failed while away; trying again")
+            if backgroundRetry == nil { scheduleBackgroundStart(after: 0.4) }
+            return
+        }
+        cancelBackgroundAttempts()
+        armed = false
         teardown()
-        stateChanged?(false, "Couldn't open Picture in Picture. Play a song, then try again.")
+        notifyState(error: "Couldn't open Picture in Picture. Play a song, then try again.")
     }
 
     func pictureInPictureControllerDidStopPictureInPicture(_ pictureInPictureController: AVPictureInPictureController) {
-        log("[PIP] closed")
+        awaitingStart = false
+        willStartSeen = false
+        cancelBackgroundAttempts()
+        let stoppedForForeground = stoppingForForeground
+        let wasRestore = restoreRequested
+        stoppingForForeground = false
+        restoreRequested = false
+        log("[PIP] closed (armed=\(armed) appState=\(UIApplication.shared.applicationState.rawValue) foregroundStop=\(stoppedForForeground) restore=\(wasRestore))")
+        if !armed {
+            teardown()
+            notifyState()
+            return
+        }
+        if stoppedForForeground || wasRestore || UIApplication.shared.applicationState != .background {
+            log("[PIP] closed on return to the app; toggle stays on")
+            stopTimer()
+            notifyState()
+            return
+        }
+        // The system's close button while the app is away turns the toggle off.
+        log("[PIP] closed while app is away; toggling off")
+        armed = false
         teardown()
-        stateChanged?(false, nil)
+        notifyState()
     }
 
     func pictureInPictureController(_ pictureInPictureController: AVPictureInPictureController, restoreUserInterfaceForPictureInPictureStopWithCompletionHandler completionHandler: @escaping (Bool) -> Void) {
+        restoreRequested = true
+        log("[PIP] restore button tapped")
         completionHandler(true)
     }
 }

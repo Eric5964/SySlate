@@ -1,11 +1,12 @@
 import React, { useEffect, useState } from 'react';
-import { Text, TouchableOpacity, StyleSheet, ScrollView, View, Alert } from 'react-native';
+import { Text, StyleSheet, ScrollView, View, Alert } from 'react-native';
 import { usePlayback } from '../context/PlaybackContext';
 import { useTheme } from '../context/ThemeContext';
 import { BUILT_IN_PRESETS, sortByOrder } from '../utils/eq';
 import { getCustomPresets, getHiddenPresets, getPresetOrder, toStablePath } from '../utils/storage';
 import BottomSheet, { useSheetGuard, useSheetBottomPad } from './BottomSheet';
 import { useCorners } from '../utils/corners';
+import { TouchableOpacity } from './Touchable';
 
 // Picking a preset changes your CURRENT EQ (the one that plays unless a song or playlist has its own).
 // With "EQ per playlist and song" on, the footer also lets you give a preset to this playlist or to songs;

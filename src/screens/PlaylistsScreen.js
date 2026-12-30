@@ -1,7 +1,7 @@
 import React, { useContext, useState, useEffect, useLayoutEffect, useCallback, useMemo, memo, useRef } from 'react';
 import { markCoversShown } from '../utils/launchSignals';
 import {
-    View, Text, ScrollView, TouchableOpacity, Pressable, StyleSheet, Image, Alert, Dimensions, Animated, PanResponder, Easing, AppState,
+    View, Text, ScrollView, Pressable, StyleSheet, Image, Alert, Dimensions, Animated, PanResponder, Easing, AppState,
 } from 'react-native';
 import * as ImagePicker from 'expo-image-picker';
 import { pickImage } from '../utils/pickImage';
@@ -22,6 +22,8 @@ import {
 } from '../utils/storage';
 import { COVER_SHADOW } from '../utils/shadow';
 import ScreenBackground from '../components/ScreenBackground';
+import { TouchableOpacity } from '../components/Touchable';
+import { haptic } from '../utils/haptics';
 
 const SCREEN_W = Dimensions.get('window').width;
 const GRID_PADDING = 8;
@@ -151,7 +153,7 @@ const PlaylistRow = memo(function PlaylistRow({ item, index, format, numCols, co
     const minus = (editing && cover && onRemoveCover) ? (
         <Pressable
             onPressIn={() => onRemoveCover(item, true)}
-            onPress={() => onRemoveCover(item, false)}
+            onPress={() => { haptic.tap(); onRemoveCover(item, false); }}
             hitSlop={8}
             style={[s.minus, { backgroundColor: base.surface, borderColor: base.border }]}
         >
@@ -200,6 +202,7 @@ const PlaylistRow = memo(function PlaylistRow({ item, index, format, numCols, co
         <Animated.View style={wrapStyle} onLayout={(e) => onItemLayout(index, e.nativeEvent.layout)}>
             <DimPressable
                 fade={!cardOn}
+                haptics={false}
                 disabledDim={isActive}
                 style={[s.row, { backgroundColor: cardOn ? base.surface : 'transparent', borderRadius: rowRadius }, pillPad(format === 'list_art'), format === 'list_art' && { paddingRight: 12 }, cardOn && shadowOn && COVER_SHADOW]}
                 {...handlers}
@@ -440,6 +443,7 @@ export default function PlaylistsScreen() {
     const scrolledSincePress = () => scrollingRef.current || Math.abs(scrollY.current - pressScrollY.current) > 3;
     const coverReady = (index) => {
         if (scrolledSincePress()) return;
+        if (!flags.current.lifted) haptic.hold();
         flags.current.lifted = true;
         setActiveIndex(index);
         Animated.spring(lift, { toValue: 1.05, friction: 8, tension: 170, useNativeDriver: true }).start();
@@ -482,6 +486,7 @@ export default function PlaylistsScreen() {
         const list = playlistsRef.current;
         const from = d.from, target = d.target;
         const moved = target !== from;
+        if (moved) haptic.tap();
         const dragged = getAnim(list[from].path);
         const toValue = moved
             ? { x: d.slots[target].cx - d.slots[from].cx, y: d.slots[target].cy - d.slots[from].cy }
@@ -555,6 +560,7 @@ export default function PlaylistsScreen() {
             latest.current.changeCover(item);
             return;
         }
+        haptic.tap();
         if (editRef.current) { latest.current.changeCover(item); return; }   // edit mode: a tap picks a cover
         openPlaylistRef.current(item);
     }, []);
@@ -704,7 +710,7 @@ export default function PlaylistsScreen() {
                             // A touch on a playlist is handled by the playlist itself; this
                             // only fires when the finger is on empty space.
                             eh.timer = setTimeout(() => {
-                                if (!pressingRef.current && !drag.current.active && !flags.current.lifted) enterEdit();
+                                if (!pressingRef.current && !drag.current.active && !flags.current.lifted) { haptic.hold(); enterEdit(); }
                             }, EMPTY_HOLD_MS);
                         }}
                         onTouchMove={(e) => {

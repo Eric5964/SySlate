@@ -19,6 +19,7 @@ import { DRAG_HOLD_MS } from '../utils/holdTiming';
 import { scrollEnd } from '../utils/playheadRules';
 import ArtistText from './ArtistText';
 import { getPlayCounts, playCountKey, playCountKeyN, subscribePlayCount } from '../utils/storage';
+import { haptic } from '../utils/haptics';
 
 // Fixed estimate of a row's rendered height (thumb + padding + margins) —
 // used instead of measuring each row via onLayout, which would need an
@@ -304,7 +305,7 @@ const QueueRow = React.memo(function QueueRow({ row, isNew, added, removing, art
                     dimColor={base.border}
                     radius={rowRadius}
                 >
-                    <DimPressable disabledDim={dragging} style={[s.qRow, { backgroundColor: base.border, borderRadius: rowRadius }, pillPad(showSongCovers), songPillShadow && COVER_SHADOW]} onPress={() => actions.jump(realIndex)} onPressIn={(e) => actions.pressIn(stableKey, e && e.nativeEvent ? e.nativeEvent : null)} onPressOut={() => actions.pressOut()}>
+                    <DimPressable haptics={false} disabledDim={dragging} style={[s.qRow, { backgroundColor: base.border, borderRadius: rowRadius }, pillPad(showSongCovers), songPillShadow && COVER_SHADOW]} onPress={() => actions.jump(realIndex)} onPressIn={(e) => actions.pressIn(stableKey, e && e.nativeEvent ? e.nativeEvent : null)} onPressOut={() => actions.pressOut()}>
                         {showSongCovers && (
                             <View style={[s.thumb, { backgroundColor: base.surface, borderRadius: squircle(PILL_COVER, coverShape) }]}>
                                 {art
@@ -964,6 +965,7 @@ export default function QueueModal({ visible, onClose }) {
     const arm = useCallback((key) => {
         const idx = rowsRef.current.findIndex(r => r.stableKey === key);
         if (idx < 0) return;
+        haptic.hold();
         armedKey.current = key;
         suppressPress.current = true;        // letting go after the hold must not play the song
         startIdx.current = idx; toIdx.current = idx;
@@ -1007,6 +1009,7 @@ export default function QueueModal({ visible, onClose }) {
         stopAutoScroll();
         if (!dragging.current) return;
         dragging.current = false;
+        haptic.tap();
         const list = rowsRef.current;
         const heldKey = armedKey.current;
         const heldIdx = list.findIndex(r => r.stableKey === heldKey);
@@ -1207,6 +1210,7 @@ export default function QueueModal({ visible, onClose }) {
 
     const jump = async (realIndex) => {
         if (suppressPress.current || editRef.current) return;
+        haptic.tap();
         await jumpToQueueIndex(realIndex); await refresh();
     };
     const remove = async (realIndex, stableKey, qid) => {

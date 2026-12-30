@@ -1,6 +1,6 @@
 import React, { useContext, useState, useMemo, useRef, useEffect, useCallback } from 'react';
 import {
-    View, Text, FlatList, TouchableOpacity, Image,
+    View, Text, FlatList, Image,
     TextInput, StyleSheet, Keyboard, TouchableWithoutFeedback,
 } from 'react-native';
 import { useNavigation, useScrollToTop, useIsFocused } from '@react-navigation/native';
@@ -31,6 +31,7 @@ import ScreenBackground from '../components/ScreenBackground';
 import { titleKey, compareKeys, compareTrackNos } from '../utils/sortKey';
 import { ALL_SONGS_KEY, registerSortedOrder } from '../utils/sortedOrder';
 import { resolveSearchQueue, isSongByArtist } from '../utils/searchQueue';
+import { TouchableOpacity } from '../components/Touchable';
 
 // Reuses the exact same 4 sorts as the playlist screen, for the same reason
 // they're offered there — this list is functionally "the All Songs

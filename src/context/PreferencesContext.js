@@ -31,6 +31,7 @@ import {
     getLyricsOverCover, setLyricsOverCover as persistLyricsOverCover,
     getCoverUnderEffect, setCoverUnderEffect as persistCoverUnderEffect,
     getKeepScreenAwake, setKeepScreenAwake as persistKeepScreenAwake,
+    getHapticsEnabled, setHapticsEnabled as persistHapticsEnabled,
     getSiriSettings, setSiriSetting as persistSiriSetting, SIRI_DEFAULTS,
     getStatusBar, setStatusBar as persistStatusBar,
     getCoverShape,
@@ -58,6 +59,7 @@ import {
     getPlaylistArrow, setPlaylistArrow as persistPlaylistArrow,
     getUiToggle, setUiToggle, UI_TOGGLE_NAMES,
 } from '../utils/storage';
+import { setHapticsEnabled as applyHaptics } from '../utils/haptics';
 
 // Previously each screen (Settings, All Songs, Playlist Detail, Queue) kept
 // its own local copy of these, loaded once on mount (or on focus). Toggling
@@ -106,6 +108,7 @@ const Ctx = createContext({
     lyricsOverCover: false, setLyricsOverCover: () => { },
     coverUnderEffect: 'dim', setCoverUnderEffect: () => { },
     keepScreenAwake: false, setKeepScreenAwake: () => { },
+    hapticsEnabled: true, setHapticsEnabled: () => { },
     siri: SIRI_DEFAULTS, setSiri: () => { },
     statusBar: 'show', setStatusBar: () => { },
     coverShape: 'rounded',
@@ -191,6 +194,8 @@ export function PreferencesProvider({ children }) {
     const [lyricsOverCover, setLyricsOverCoverState] = useState(false);
     const [coverUnderEffect, setCoverUnderEffectState] = useState('dim');
     const [keepScreenAwake, setKeepScreenAwakeState] = useState(false);
+    const [hapticsEnabled, setHapticsState] = useState(true);
+    useEffect(() => { applyHaptics(hapticsEnabled); }, [hapticsEnabled]);
     const [siri, setSiriState] = useState(SIRI_DEFAULTS);
     const siriRef = useRef(SIRI_DEFAULTS);
     const [statusBar, setStatusBarState] = useState('show');
@@ -272,6 +277,7 @@ export function PreferencesProvider({ children }) {
         getLyricsOverCover().then(setLyricsOverCoverState);
         getCoverUnderEffect().then(setCoverUnderEffectState);
         getKeepScreenAwake().then(setKeepScreenAwakeState);
+        getHapticsEnabled().then(setHapticsState);
         // Mirrored to the native side only once the real values are known (not the defaults while loading).
         getSiriSettings().then((v) => {
             siriRef.current = v;
@@ -437,6 +443,10 @@ export function PreferencesProvider({ children }) {
         persistSiriSetting(key, !!v);
         syncSiriSettings(next);
     }, []);
+    const setHaptics = useCallback((v) => {
+        setHapticsState(v);
+        persistHapticsEnabled(v);
+    }, []);
     const setKeepScreenAwake = useCallback((v) => {
         setKeepScreenAwakeState(v);
         persistKeepScreenAwake(v);
@@ -544,6 +554,7 @@ export function PreferencesProvider({ children }) {
         lyricsOverCover, setLyricsOverCover,
         coverUnderEffect, setCoverUnderEffect,
         keepScreenAwake, setKeepScreenAwake,
+        hapticsEnabled, setHapticsEnabled: setHaptics,
         siri, setSiri,
         statusBar, setStatusBar,
         coverShape,
@@ -573,7 +584,7 @@ export function PreferencesProvider({ children }) {
         ui, setUiShown,
     }), [
         showPlayCount, showSongCovers, artistSeparator, lyricsMode, lyricsOn, djDisc, autoShow, playerRotation, vizMode, playerVizCover, playerVizBehind, djDiscTouch, discSpinOn, autoShowLyrics, autoShowDisc, miniPlayerShadow, useVolumeTags, djDiscType, djDiscAssist, djDiscRpm, playerOutline, detailOutline, songPillShadow, playerBtns, pipContent,
-        lyricsResyncSec, lyricsOffsetSec, lyricsGapSec, lyricsSize, lyricsArrows, lyricsOverCover, coverUnderEffect, keepScreenAwake, siri, statusBar, coverShape, corners, showPlayerCover, coverShadow,
+        lyricsResyncSec, lyricsOffsetSec, lyricsGapSec, lyricsSize, lyricsArrows, lyricsOverCover, coverUnderEffect, keepScreenAwake, hapticsEnabled, siri, statusBar, coverShape, corners, showPlayerCover, coverShadow,
         backgroundImageEnabled, backgroundImageUri,
         crossfadeEnabled, crossfadeDuration, crossfadeDurationEndOfTrack, withinTrackNorm, preAmp, spatialWidth, spatialBalance, monoAudio, betweenTrackNorm, silenceTrim,
         showPlaylistTrackCount, showPlaylistTitles, lyricsScrollLocked, artistDisplayJoin,

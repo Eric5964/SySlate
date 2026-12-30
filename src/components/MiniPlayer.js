@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef, useMemo } from 'react';
-import { View, Text, TouchableOpacity, Pressable, StyleSheet, Animated, AppState, Easing } from 'react-native';
+import { View, Text, Pressable, StyleSheet, Animated, AppState, Easing } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { markMiniPlayerPainted } from '../utils/launchSignals';
 import { getLyrics, peekLyrics } from '../utils/lyrics';
@@ -25,6 +25,8 @@ import useBarTiming from '../hooks/useBarTiming';
 import { getDeviceOrientation, isLandscapeOrientation } from '../native/deviceOrientation';
 import { useCorners } from '../utils/corners';
 import { samePlayheadSong } from '../utils/playhead';
+import { TouchableOpacity } from './Touchable';
+import { haptic } from '../utils/haptics';
 
 const qidOf = (s) => (s && s.qid !== undefined && s.qid !== null && s.qid !== ''
     ? s.qid : (s && s._qid !== undefined && s._qid !== null && s._qid !== '' ? s._qid : undefined));
@@ -309,7 +311,7 @@ export default function MiniPlayer({ withTabBar = true }) {
             is above every list row and receives the touch first. */}
         <Pressable
             style={{ position: 'absolute', left: 0, right: 0, height: 6, bottom: bottom - 6 }}
-            onPress={openPlayer}
+            onPress={() => { haptic.tap(); openPlayer(); }}
             accessibilityRole="button"
             accessibilityLabel="Open player"
         />

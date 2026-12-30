@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { View, Text, TouchableOpacity, ScrollView, TextInput, Alert, Share, KeyboardAvoidingView, Platform, StyleSheet } from 'react-native';
+import { View, Text, ScrollView, TextInput, Alert, Share, KeyboardAvoidingView, Platform, StyleSheet } from 'react-native';
 import BottomSheet from './BottomSheet';
 import EQGraph from './EQGraph';
 import PureSlider from './PureSlider';
@@ -16,6 +16,7 @@ import {
     snapFreq, snapQ, snapGain, parseFreqInput, parseGainInput, parseQInput,
     exportGraphicEQ, exportParametricEQ, exportResponseCSV, exportTenBandGains, exportSySlateEQ, parseEQText, PRE_MIN, PRE_MAX, clampPre,
 } from '../utils/customEQ';
+import { TouchableOpacity } from './Touchable';
 
 // Advanced EQ: a preset with 10 bands that each have their own frequency, gain, Q and filter type.
 // It is saved into the same preset list as every other preset (so it shows up in the EQ picker, can be

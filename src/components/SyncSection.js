@@ -1,10 +1,12 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
-    View, Text, StyleSheet, Switch, TouchableOpacity, TextInput,
+    View, Text, StyleSheet, Switch, TextInput,
     Alert, Modal, Image, KeyboardAvoidingView, Platform, ActivityIndicator,
 } from 'react-native';
 import { useTheme } from '../context/ThemeContext';
 import { useSync } from '../sync/SyncProvider';
+import { TouchableOpacity } from './Touchable';
+import { haptic } from '../utils/haptics';
 
 function relativeTime(ms) {
     if (!ms) return 'Never';
@@ -221,7 +223,7 @@ export default function SyncSection() {
             </View>
             <Switch
                 value={!!value}
-                onValueChange={onChange}
+                onValueChange={(v) => { haptic.select(); onChange(v); }}
                 trackColor={{ false: '#222', true: theme.accent }}
                 thumbColor="#fff"
             />

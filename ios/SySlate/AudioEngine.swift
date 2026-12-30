@@ -321,6 +321,9 @@ class AudioEngine: RCTEventEmitter {
 
     // Made the first time Picture in Picture is asked for.
     private var pipController: PipController?
+    // True while PiP itself took the session from the launch mixable category and activated it, so the
+    // session can go back to mixing with other apps if PiP closes without playback ever taking over.
+    private var pipSessionOwned = false
 
     // Seconds into the file where the CURRENTLY scheduled segment begins —
     // 0 for a normal track start, non-zero after a seek. AVAudioPlayerNode's
@@ -875,6 +878,7 @@ class AudioEngine: RCTEventEmitter {
                 try? session.setPreferredIOBufferDuration(0.043)
             }
             try session.setActive(true)
+            pipSessionOwned = false   // playback owns the session now, not PiP
         } catch {
             NSLog("AudioEngine: failed to activate session: \(error)")
             // Said in the Debug Log too: a session that would not activate (another app still
@@ -885,11 +889,32 @@ class AudioEngine: RCTEventEmitter {
                 guard let self = self, self.state == .playing else { return }
                 do {
                     try AVAudioSession.sharedInstance().setActive(true)
+                    self.pipSessionOwned = false
                     self.debugLog("[SESSION] second activation worked")
                 } catch {
                     self.debugLog("[SESSION] second activation failed too: \(error.localizedDescription)")
                 }
             }
+        }
+    }
+
+    // PiP takes the session from the launch mixable category so the video call window can open. If it
+    // fails, is cancelled or closes before playback has taken over, put the launch state back.
+    private func restorePipSessionIfOwned() {
+        guard pipSessionOwned else { return }
+        pipSessionOwned = false
+        guard state != .playing else { return }
+        let session = AVAudioSession.sharedInstance()
+        do {
+            try session.setActive(false, options: .notifyOthersOnDeactivation)
+        } catch let deactivateError {
+            debugLog("[SESSION] PiP close: deactivate failed: \(deactivateError.localizedDescription)")
+        }
+        do {
+            try session.setCategory(.playback, mode: .default, options: [.mixWithOthers])
+            debugLog("[SESSION] PiP closed: back to mixing with other apps")
+        } catch let categoryError {
+            debugLog("[SESSION] PiP close: category restore failed: \(categoryError.localizedDescription)")
         }
     }
 
@@ -7309,8 +7334,9 @@ extension AudioEngine {
         let made = PipController { [weak self] message in self?.debugLog(message) }
         made.now = { [weak self] in self?.pipNow() }
         made.setPlaying = { [weak self] play in self?.handleRemotePlayPause(wantsPlay: play) }
-        made.stateChanged = { [weak self] active, error in
-            self?.sendEvent(withName: "PipState", body: ["active": active, "error": error ?? ""])
+        made.stateChanged = { [weak self] armed, active, error in
+            if !armed { self?.restorePipSessionIfOwned() }
+            self?.sendEvent(withName: "PipState", body: ["armed": armed, "active": active, "error": error ?? ""])
         }
         pipController = made
         return made
@@ -7335,23 +7361,39 @@ extension AudioEngine {
             // Picture in Picture needs an active, non-mixable playback session. At launch the session was set to
             // mix with other apps until a song starts, so make it exclusive here too (even before the first Play).
             let session = AVAudioSession.sharedInstance()
+            let changedCategory = session.category != .playback || session.categoryOptions.contains(.mixWithOthers)
             do {
-                if session.category != .playback || session.categoryOptions.contains(.mixWithOthers) {
+                if changedCategory {
                     try session.setCategory(.playback, mode: .default, options: [])
                     self.debugLog("[SESSION] PiP: taking the sound from other apps now")
                 }
                 try session.setActive(true)
+                if changedCategory { self.pipSessionOwned = true }
                 self.debugLog("[PIP] audio session ready category=\(session.category.rawValue) options=\(session.categoryOptions.rawValue)")
             } catch {
                 self.debugLog("[PIP] audio session setup failed: \(error.localizedDescription)")
+                if changedCategory {
+                    do {
+                        try session.setCategory(.playback, mode: .default, options: [.mixWithOthers])
+                        self.debugLog("[SESSION] PiP setup failed: back to mixing with other apps")
+                    } catch let restoreError {
+                        self.debugLog("[SESSION] PiP setup failed and category restore failed: \(restoreError.localizedDescription)")
+                    }
+                }
             }
-            resolve(self.pip().start())
+            let ok = self.pip().arm()
+            if !ok { self.restorePipSessionIfOwned() }
+            resolve(ok)
         }
     }
 
     @objc(pipStop:rejecter:)
     func pipStop(_ resolve: @escaping RCTPromiseResolveBlock, rejecter reject: @escaping RCTPromiseRejectBlock) {
-        DispatchQueue.main.async { self.pipController?.stop(); resolve(true) }
+        DispatchQueue.main.async {
+            self.pipController?.disarm()
+            self.restorePipSessionIfOwned()
+            resolve(true)
+        }
     }
 
     @objc(pipSetOptions:resolver:rejecter:)

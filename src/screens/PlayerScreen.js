@@ -1,5 +1,5 @@
 import React, { useEffect, useLayoutEffect, useState, useRef, useCallback, useMemo, startTransition } from 'react';
-import { View, Text, TouchableOpacity, StyleSheet, Animated, Easing, AppState, useWindowDimensions, PanResponder, StatusBar, PixelRatio } from 'react-native';
+import { View, Text, StyleSheet, Animated, Easing, AppState, useWindowDimensions, PanResponder, StatusBar, PixelRatio } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { playerArtUri, getCachedArtFast, subscribeArtReady } from '../utils/embeddedArt';
 import StableArt from '../components/StableArt';
@@ -18,7 +18,7 @@ import { steadyPosition, lyricsStartAtTop } from '../utils/playheadRules';
 import { lyricMetrics } from '../utils/lyricSize';
 import { isNeutralColor } from '../utils/color';
 import { withGapRows } from '../utils/pipData';
-import { togglePip, subscribePip, isPipActive, pipSupported } from '../services/pip';
+import { togglePip, subscribePip, isPipArmed, pipSupported } from '../services/pip';
 import { lyricsLayoutKey, getCachedLyricsLayout, saveLyricsRowLayout, lyricsRowTarget } from '../utils/lyricsLayout';
 import { useTheme } from '../context/ThemeContext';
 import { skipWithRamp, playWithRamp, pauseWithRamp, isTransitionLocked } from '../services/PlaybackService';
@@ -45,6 +45,8 @@ import { PlayerFrameContext } from '../context/PlayerFrameContext';
 import { logWake, msSinceActive } from '../utils/wakeWindow';
 import useBarTiming from '../hooks/useBarTiming';
 import { samePlayheadSong } from '../utils/playhead';
+import { TouchableOpacity } from '../components/Touchable';
+import { haptic } from '../utils/haptics';
 
 const qidOf = (s) => (s && s.qid !== undefined && s.qid !== null && s.qid !== ''
     ? s.qid : (s && s._qid !== undefined && s._qid !== null && s._qid !== '' ? s._qid : undefined));
@@ -129,8 +131,8 @@ export default function PlayerScreen() {
     // Lyric geometry for the chosen size. Lyric text also follows the phone's Text Size setting; the rows are fixed
     // height, so the font and row height are scaled together here instead of letting each Text scale on its own.
     const { lyricsSize } = usePreferences();
-    const [pipOpen, setPipOpen] = useState(isPipActive);
-    useEffect(() => { setPipOpen(isPipActive()); return subscribePip(setPipOpen); }, []);
+    const [pipOn, setPipOn] = useState(isPipArmed);
+    useEffect(() => { setPipOn(isPipArmed()); return subscribePip(setPipOn); }, []);
     const {
         fs: LYR_FS, lh: LYR_LH, half: LYR_HALF, margin: LYR_MARGIN, halfRow: LYR_HALF_ROW,
         arrowFs: LYR_ARROW_FS, arrowLh: LYR_ARROW_LH,
@@ -877,6 +879,7 @@ export default function PlayerScreen() {
             // Natural scrubbing drifts up and down a little: anything up to about 55 degrees off horizontal still counts.
             if (tx < 8 || ty >= tx * 1.5) return;
         }
+        if (!realDragMovedRef.current) haptic.select();
         realDragMovedRef.current = true;
         // The safety timer may already have committed a seek while the finger rested on the bar (a hold). If the
         // finger then moves on, the release must still commit its own, final spot: before, it was ignored as
@@ -965,6 +968,7 @@ export default function PlayerScreen() {
             // inheriting whatever the last drag left behind.
             committedRef.current = false;
             gestureTrackIdRef.current = nowTrackIdRef.current;
+            haptic.select();
             onScrubRef.current(e.nativeEvent.absoluteX, e.nativeEvent.absoluteY, true, 'tap');
         }
     }).current;
@@ -2256,20 +2260,17 @@ export default function PlayerScreen() {
     }, [showingLyrics, lyricsPlaced]);
     // One placement from the current line target. A short time after returning, the first placement
     // does not travel (the lyrics were already there while the app was away); after that normal
-    // gliding applies. If a line changed less than 300 ms before the return, native scrollTo cannot
-    // resume halfway, so place on the previous line and start the one normal glide from there.
-    const placeLyrics = ({ target, skipAnimation, measured = true, mark = true, lineAgeAtWake = null, prevLineTarget = null }) => {
+    // gliding applies. If a line changed less than 300 ms before the return and the list has not been
+    // moved to it yet, glide from where it is. The list is never scrolled BACK first: a placement made
+    // in the background is already on screen, and replaying it showed as a one-frame flash.
+    const placeLyrics = ({ target, skipAnimation, measured = true, mark = true, lineAgeAtWake = null }) => {
         const last = lyricsLastScrollRef.current;
         const trackId = nowTrackIdRef.current;
         if (lyricsWakeSnapRef.current && lyricsPlacedRef.current && !lyricsManualScroll
             && lineAgeAtWake !== null && lineAgeAtWake < 0.3) {
-            // Normally the last scroll is the spot the lyrics were at before the line changed.
-            // A placement made while the app was in the background already points at the NEW line
-            // (it overwrote last.to), so the visible row before the active one is the start instead.
-            const lastTo = (last && typeof last.to === 'number' && last.songId === trackId && Math.abs(last.to - target) > 0.5)
+            const startTarget = (last && typeof last.to === 'number' && last.songId === trackId && Math.abs(last.to - target) > 0.5)
                 ? last.to : null;
-            const startTarget = lastTo !== null ? lastTo : prevLineTarget;
-            if (startTarget !== null && typeof startTarget === 'number' && Math.abs(startTarget - target) > 0.5) {
+            if (startTarget !== null) {
                 lyricsWakeSnapRef.current = false;
                 lyricsSwapSnapRef.current = false;
                 lyricsJustJumpedRef.current = false;
@@ -2286,7 +2287,11 @@ export default function PlayerScreen() {
                 return;
             }
         }
-        scrollLyrics(target, lyricsGlide(target, skipAnimation, measured));
+        const move = Math.round(Math.abs(target - lyricsOffsetRef.current));
+        const animated = lyricsGlide(target, skipAnimation, measured);
+        const sinceWake = Date.now() - lyricsWakeAtRef.current;
+        if (sinceWake < 5000) console.log(`[LYRICS] after return +${sinceWake}ms: ${move < 1 ? 'already there' : animated ? 'glide' : 'snap'} move=${move}pt`);
+        scrollLyrics(target, animated);
         lyricsSwapSnapRef.current = false;
         lyricsWakeSnapRef.current = false;
         if (mark) {
@@ -2392,7 +2397,10 @@ export default function PlayerScreen() {
             placeLyrics({ target: preRollY, skipAnimation, measured: firstY !== undefined, mark: isRealPosition });
             return;
         }
-        if (lyricsManualScroll) return;
+        if (lyricsManualScroll) {
+            if (Date.now() - lyricsWakeAtRef.current < 5000) console.log('[LYRICS] after return: not moved, lyrics are being scrolled by hand');
+            return;
+        }
         const y = lyricsRowYRef.current.get(activeLine);
         // Real gap found here too: this used to bail out on an unmeasured
         // row WITHOUT the guard above — meaning by the time
@@ -2418,22 +2426,13 @@ export default function PlayerScreen() {
         // matching how the cover fills that box symmetrically, which is the
         // actual ask ("symmetrical around the song cover").
         const lineY = Math.max(0, y + LYR_HALF - (COVER) * 0.5);
-        // The previous visible row (text or gap), used as the glide start when a background
-        // placement already moved the list to this new line before the app woke.
-        let prevLineTarget = null;
-        for (let p = activeLine - 1; p >= 0; p--) {
-            if (!lyricsData?.[p]?.text && !isGapLine(p)) continue;
-            const yPrev = lyricsRowYRef.current.get(p);
-            if (yPrev !== undefined) prevLineTarget = Math.max(0, yPrev + LYR_HALF - (COVER) * 0.5);
-            break;
-        }
         const lineTime = lyricsData?.[activeLine]?.time;
         const rate = playbackRate > 0 ? playbackRate : 1;
         const lineAgeAtWake = (lyricsWakeSnapRef.current && Number.isFinite(lineTime))
             ? (playheadPos + lyricsOffsetSec - lineTime) / rate - Math.max(0, Date.now() - lyricsWakeAtRef.current) / 1000
             : null;
         // A jump snaps because the right line could be anywhere; see lyricsGlide for when it glides anyway.
-        placeLyrics({ target: lineY, skipAnimation, measured: true, lineAgeAtWake, prevLineTarget });
+        placeLyrics({ target: lineY, skipAnimation, measured: true, lineAgeAtWake });
     }, [activeLine, rawActiveLine, showingLyrics, lyricsManualScroll, lyricsLayoutVersion]);
 
     // Re-sync only when needed: on mount, on play/pause toggling, on a track
@@ -2691,7 +2690,7 @@ export default function PlayerScreen() {
                         <Text style={[s.eqTag, { color: Math.abs(playbackRate - 1) > 0.001 ? theme.accent : offColor }]}>{formatSpeed(playbackRate)}</Text>
                     </TouchableOpacity>}
                     {playerBtns.pip && pipSupported() && <TouchableOpacity {...HOLD} onPress={togglePip} hitSlop={CELL_HIT} style={s.topCell} accessibilityLabel="Picture in Picture">
-                        <PipIcon size={22} color={pipOpen ? theme.accent : offColor} />
+                        <PipIcon size={22} color={pipOn ? theme.accent : offColor} />
                     </TouchableOpacity>}
                     {playerBtns.eq && <TouchableOpacity {...HOLD} onPress={() => setShowEQ(true)} hitSlop={CELL_HIT} style={s.topCell}>
                         <Text style={[s.eqTag, { color: theme.accent }]}>EQ</Text>

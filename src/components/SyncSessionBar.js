@@ -1,10 +1,11 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { View, Text, StyleSheet, TouchableOpacity, Pressable, Platform } from 'react-native';
+import { View, Text, StyleSheet, Pressable, Platform } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useTheme } from '../context/ThemeContext';
 import { useSync } from '../sync/SyncProvider';
 import clock from '../sync/clock';
 import { activeLyricIndex } from '../utils/lyrics';
+import { TouchableOpacity } from './Touchable';
 
 function formatTime(sec) {
     const s = Math.max(0, Math.floor(Number(sec) || 0));

@@ -41,7 +41,7 @@ export default function PipBridge() {
     }, [pipContent, base.bg, base.surface, lit, dim, lyricsOverCover, coverUnderEffect, showPlayerCover, coverShape, COVER, topPad,
         m.fs, m.lh, m.margin, lyricsMode, lyricsGapSec, lyricsOffsetSec, artistSeparator, artistDisplayJoin]);
 
-    // Turning the button off closes the window: there would be no way left to close it from the app.
+    // Turning the button off disarms PiP and closes the window if it is open.
     useEffect(() => { if (!playerBtns.pip) stopPip(); }, [playerBtns.pip]);
 
     return null;

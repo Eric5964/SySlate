@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useRef, useMemo, useContext, startTransition } from 'react';
 import {
     View, Text, StyleSheet, ScrollView, Switch,
-    TouchableOpacity, TextInput,
+    TextInput,
     Share, Alert, KeyboardAvoidingView, Platform, Dimensions, Animated, Keyboard, TouchableWithoutFeedback,
 } from 'react-native';
 import * as FileSystem from 'expo-file-system';
@@ -93,6 +93,8 @@ import { importSongs } from '../utils/importMusic';
 import { planMirror, applyMirror } from '../utils/mirrorSync';
 import * as ImagePicker from 'expo-image-picker';
 import { pickImage } from '../utils/pickImage';
+import { TouchableOpacity } from '../components/Touchable';
+import { haptic } from '../utils/haptics';
 
 // Numeric frequencies for the basic editor's graph, index-matched to BAND_HZ.
 // The stored preset format stays a plain 10-value gain array; this is only the
@@ -165,7 +167,7 @@ function LiveSwitch({ value, onValueChange, ...rest }) {
         const id = setTimeout(() => setLocal(value), 3000);
         return () => clearTimeout(id);
     }, [local, value]);
-    return <Switch {...rest} value={local} onValueChange={(v) => { setLocal(v); applyLater(() => onValueChange && onValueChange(v)); }} />;
+    return <Switch {...rest} value={local} onValueChange={(v) => { haptic.select(); setLocal(v); applyLater(() => onValueChange && onValueChange(v)); }} />;
 }
 
 const CHIP_H = 44;
@@ -225,6 +227,7 @@ function EQChipGrid({ presets, onReorder, scrollRef, base, renderChip }) {
             const idx = row * 2 + col;
             if (col < 0 || col > 1 || row < 0 || idx < 0 || idx >= orderRef.current.length) return;
             const id = orderRef.current[idx];
+            haptic.hold();
             d.current.id = id;
             d.current.slot0 = slotOf(idx);
             vals.current[id]?.stopAnimation();
@@ -264,6 +267,7 @@ function EQChipGrid({ presets, onReorder, scrollRef, base, renderChip }) {
         d.current.ignoreUntil = Date.now() + 400;   // the release must not also count as a tap on the chip
         setScroll(true);
         setDragId(null);
+        haptic.tap();
         onReorder(orderRef.current);
     };
     const guard = (fn) => () => { if (Date.now() > d.current.ignoreUntil) fn(); };
@@ -373,7 +377,7 @@ export default function SettingsScreen() {
             setImportFile({ name: a.name || 'settings file', text });
         } catch (e) { Alert.alert('Could not read the file', String(e?.message ?? e)); }
     };
-    const { showPlayCount, setShowPlayCount, showSongCovers, setShowSongCovers, artistSeparator, setArtistSeparator, lyricsOn, setLyricsOn, djDisc, setDjDisc, autoShow, setAutoShow, playerRotation, setPlayerRotation, vizMode, setVizMode, playerVizCover, setPlayerVizCover, playerVizBehind, setPlayerVizBehind, djDiscTouch, setDjDiscTouch, setMiniPlayerShadow, useVolumeTags, setUseVolumeTags, shadowsRaw, djDiscRpm, setDjDiscRpm, djDiscType, setDjDiscType, djDiscAssist, setDjDiscAssist, playerOutline, setPlayerOutline, detailOutline, setDetailOutline, setSongPillShadow, playerBtns, setPlayerBtnShown, pipContent, setPipContent, lyricsResyncSec, setLyricsResyncSec, lyricsOffsetSec, setLyricsOffsetSec, lyricsGapSec, setLyricsGapSec, lyricsSize, setLyricsSize, lyricsArrows, setLyricsArrows, lyricsOverCover, setLyricsOverCover, coverUnderEffect, setCoverUnderEffect, keepScreenAwake, setKeepScreenAwake, siri, setSiri, statusBar, setStatusBar, corners, setCorners, showPlayerCover, setShowPlayerCover, setCoverShadow, backgroundImageEnabled, setBackgroundImageEnabled, backgroundImageUri, setBackgroundImageUri, crossfadeEnabled, setCrossfadeEnabled, crossfadeDuration, setCrossfadeDuration, crossfadeDurationEndOfTrack, setCrossfadeDurationEndOfTrack, withinTrackNorm, setWithinTrackNorm, betweenTrackNorm, setBetweenTrackNorm, silenceTrim, setSilenceTrim, preAmp, spatialWidth, setSpatialWidth, spatialBalance, setSpatialBalance, monoAudio, setMonoAudio, showPlaylistTrackCount, setShowPlaylistTrackCount, showPlaylistTitles, setShowPlaylistTitles, lyricsScrollLocked, setLyricsScrollLocked, artistDisplayJoin, setArtistDisplayJoin, topBarColor, setTopBarColor, bottomBarColor, setBottomBarColor, setPlaylistCoverShadow, playlistCards, setPlaylistCards, playlistArrow, setPlaylistArrow, ui, setUiShown } = usePreferences();
+    const { showPlayCount, setShowPlayCount, showSongCovers, setShowSongCovers, artistSeparator, setArtistSeparator, lyricsOn, setLyricsOn, djDisc, setDjDisc, autoShow, setAutoShow, playerRotation, setPlayerRotation, vizMode, setVizMode, playerVizCover, setPlayerVizCover, playerVizBehind, setPlayerVizBehind, djDiscTouch, setDjDiscTouch, setMiniPlayerShadow, useVolumeTags, setUseVolumeTags, shadowsRaw, djDiscRpm, setDjDiscRpm, djDiscType, setDjDiscType, djDiscAssist, setDjDiscAssist, playerOutline, setPlayerOutline, detailOutline, setDetailOutline, setSongPillShadow, playerBtns, setPlayerBtnShown, pipContent, setPipContent, lyricsResyncSec, setLyricsResyncSec, lyricsOffsetSec, setLyricsOffsetSec, lyricsGapSec, setLyricsGapSec, lyricsSize, setLyricsSize, lyricsArrows, setLyricsArrows, lyricsOverCover, setLyricsOverCover, coverUnderEffect, setCoverUnderEffect, keepScreenAwake, setKeepScreenAwake, hapticsEnabled, setHapticsEnabled, siri, setSiri, statusBar, setStatusBar, corners, setCorners, showPlayerCover, setShowPlayerCover, setCoverShadow, backgroundImageEnabled, setBackgroundImageEnabled, backgroundImageUri, setBackgroundImageUri, crossfadeEnabled, setCrossfadeEnabled, crossfadeDuration, setCrossfadeDuration, crossfadeDurationEndOfTrack, setCrossfadeDurationEndOfTrack, withinTrackNorm, setWithinTrackNorm, betweenTrackNorm, setBetweenTrackNorm, silenceTrim, setSilenceTrim, preAmp, spatialWidth, setSpatialWidth, spatialBalance, setSpatialBalance, monoAudio, setMonoAudio, showPlaylistTrackCount, setShowPlaylistTrackCount, showPlaylistTitles, setShowPlaylistTitles, lyricsScrollLocked, setLyricsScrollLocked, artistDisplayJoin, setArtistDisplayJoin, topBarColor, setTopBarColor, bottomBarColor, setBottomBarColor, setPlaylistCoverShadow, playlistCards, setPlaylistCards, playlistArrow, setPlaylistArrow, ui, setUiShown } = usePreferences();
     const topPad = useTopPad();
     const [hdrH, onHdrLayout] = useMeasuredHeight(topPad + 48 + TOP_FADE);
 
@@ -1084,7 +1088,7 @@ export default function SettingsScreen() {
             setLyricsGapLocal(0); setLyricsGapSec(0); setLyricsArrows(false); setLyricsOverCover(false); setCoverUnderEffect('dim');
             setLyricsScrollLocked(false);
         },
-        screen: () => { setTopBarColor(true); setBottomBarColor(true); setKeepScreenAwake(false); setStatusBar('show'); },
+        screen: () => { setTopBarColor(true); setBottomBarColor(true); setKeepScreenAwake(false); setHapticsEnabled(true); setStatusBar('show'); },
         covers: () => { setCorners('default'); setPlaylistCoverShadow(true); },
         artists: () => { setArtistSeparator([';']); setArtistDisplayJoin('comma'); },
         album: () => { setAlbumFromFolderState(false); setAlbumFromFolder(false); },
@@ -1106,7 +1110,7 @@ export default function SettingsScreen() {
         playback: 'Volume leveling, shuffle, crossfade and fades, queue and the Previous button go back to their defaults.',
         screens: 'Every switch and option for the Song Lists, Playlists, All Songs and Playlist screens goes back to its default.',
         player: 'Every switch and option for the Player screen goes back to its default.',
-        appearance: 'Shape, style, colored top and bottom bars and keep-screen-awake go back to their defaults. Accent color, base color and the custom background are not touched.',
+        appearance: 'Shape, style, colored top and bottom bars, keep-screen-awake and haptics go back to their defaults. Accent color, base color and the custom background are not touched.',
         library: 'Artist separators, how artists are shown and Album From Folder Name go back to their defaults. Your music and its location are not touched.',
     };
     const askGroupReset = (key, title) => Alert.alert(
@@ -1862,6 +1866,14 @@ export default function SettingsScreen() {
                         <LiveSwitch value={keepScreenAwake} onValueChange={held(setKeepScreenAwake)}
                             trackColor={{ false: '#222', true: theme.accent }} thumbColor="#fff" />
                     </View>
+                    <View style={[s.toggleRow, { borderTopWidth: 1, borderTopColor: base.border }]}>
+                        <View style={{ flex: 1 }}>
+                            <Text style={s.toggleLabel}>Haptics</Text>
+                            <Text style={s.toggleSub}>Small taps on touch</Text>
+                        </View>
+                        <LiveSwitch value={hapticsEnabled} onValueChange={held(setHapticsEnabled)}
+                            trackColor={{ false: '#222', true: theme.accent }} thumbColor="#fff" />
+                    </View>
                     </SubGroup>
                 </Section>
 
@@ -2429,7 +2441,7 @@ const SECTION_KW = {
     'Player': 'player buttons speed sleep timer eq queue shuffle loop cover lyrics disc vinyl cd dj scratch rpm auto show opens spin touch',
     'Previous Button': 'previous back restart threshold window rewind',
     'Spatial': 'spatial width wide stereo mono balance left right pan skew',
-    'Look': 'shadow outline border looks style cover pill mini player minimal soft outlined bold shape corners sharp default round status bar pictures screen awake top bar bottom bar tab color transparent',
+    'Look': 'shadow outline border looks style cover pill mini player minimal soft outlined bold shape corners sharp default round status bar pictures screen awake haptics vibration feedback top bar bottom bar tab color transparent',
     'Accent Color': 'accent color theme',
     'Base Color': 'base color dark light theme',
     'App Icon': 'app icon home screen',

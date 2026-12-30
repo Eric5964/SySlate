@@ -1,6 +1,6 @@
 import React, { useContext, useEffect, useMemo, useState } from 'react';
 import ArtistText from '../components/ArtistText';
-import { View, Text, StyleSheet, ScrollView, TouchableOpacity, Image } from 'react-native';
+import { View, Text, StyleSheet, ScrollView, Image } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useTheme } from '../context/ThemeContext';
 import { LibraryContext } from '../context/LibraryContext';
@@ -10,6 +10,7 @@ import { usePreferences } from '../context/PreferencesContext';
 import { useListArt } from '../hooks/useListArt';
 import { squircle } from '../utils/squircle';
 import { useCorners } from '../utils/corners';
+import { TouchableOpacity } from '../components/Touchable';
 
 // Hoisted out of the screen body: a component defined inside a component is a
 // brand new type on every render, so React tore this row down and remounted it

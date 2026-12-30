@@ -5,6 +5,7 @@ import AudioEngine from '../native/AudioEngine';
 import { subscribeTransportRamp, subscribeSkipPress } from '../utils/transportRamp';
 import { COVER_SHADOW } from '../utils/shadow';
 import { holdBackground } from '../utils/memoryPressure';
+import { haptic } from '../utils/haptics';
 
 // A vinyl record with the song's cover as its label. It spins while the song
 // plays. Dragging it scratches: the song plays at the speed and direction of
@@ -725,6 +726,7 @@ export default function DJDisc({ size, artwork, accent, shadow = false, outline 
         },
         onPanResponderGrant: (e) => {
             const au = autoRef.current;
+            haptic.select();
             draggingRef.current = true;
             grantAt.current = Date.now();
             console.log('[DISC] touch down' + (au ? ' (during ' + au.kind + ' ease)' : ''));

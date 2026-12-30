@@ -2,6 +2,7 @@ import React, { useRef, useEffect } from 'react';
 import { View, PanResponder, StyleSheet } from 'react-native';
 import { isScrolling } from '../utils/scrollGuard';
 import { usePlayerFrame } from '../context/PlayerFrameContext';
+import { haptic } from '../utils/haptics';
 
 export default function PureSlider({
     minimumValue = 0, maximumValue = 1, step = 0.5, value = 0,
@@ -133,6 +134,7 @@ export default function PureSlider({
         onPanResponderTerminationRequest: () => !engaged.current,
         onPanResponderGrant: (e) => {
             if (propsRef.current.disabled) return;
+            haptic.select();
             measure();
             engaged.current = false;
             clearHold();

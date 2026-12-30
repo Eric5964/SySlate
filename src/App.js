@@ -1,7 +1,7 @@
 import 'react-native-gesture-handler';
 import React, { useEffect, useState, useCallback, useMemo, useRef } from 'react';
 import * as FileSystem from 'expo-file-system';
-import { View, Text, Dimensions, Image, AppState, Animated, Easing, Alert, TouchableOpacity, useWindowDimensions, StatusBar, PixelRatio, Platform } from 'react-native';
+import { View, Text, Dimensions, Image, AppState, Animated, Easing, Alert, useWindowDimensions, StatusBar, PixelRatio, Platform } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { autoBackupIfDue, listAutoBackups, restoreAutoBackup } from './utils/storage';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
@@ -75,6 +75,8 @@ import { fillSongDurations } from './utils/durations';
 import { BACK_GESTURE_VELOCITY_IMPACT } from './utils/layout';
 import { sidewaysTransitionSpec } from './utils/landscapeSpring';
 import { inWakeWindow } from './utils/wakeWindow';
+import { TouchableOpacity } from './components/Touchable';
+import { haptic } from './utils/haptics';
 
 // Real cause of "background is a mixture of all screens" (torn/overlapping
 // content from two different tabs painting at once, e.g. Playlists' grid
@@ -217,6 +219,7 @@ function Tabs() {
     const { bottomBarColor } = usePreferences();
     return (
         <Tab.Navigator
+            screenListeners={{ tabPress: () => haptic.select() }}
             initialRouteName="Playlists"
             screenOptions={{
                 headerShown: false,

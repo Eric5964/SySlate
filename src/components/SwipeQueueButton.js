@@ -1,12 +1,16 @@
 import React, { useRef } from 'react';
 import { Animated, StyleSheet, Text } from 'react-native';
 import { PanGestureHandler, State } from 'react-native-gesture-handler';
+import { haptic } from '../utils/haptics';
 
 // Same swipe feel as SwipeableRow (the song rows): the same activation and
 // give-up thresholds, the same small dead zone before anything moves, the
 // same commit distance, and the same quick "Added" fade.
 const COMMIT_DISTANCE = 52;
 const REVEAL_DEADZONE = 10;
+// About 40 degrees or flatter, same as the song rows.
+const COMMIT_RATIO = 1.2;   // tan(40)
+const FAIL_Y = 4;
 
 // Wraps a button so that swiping it to the right (instead of tapping it) calls
 // `onSwipe`. Taps still reach the button inside as normal; a mostly vertical
@@ -42,11 +46,13 @@ export default function SwipeQueueButton({ onSwipe, edgeExclude = 0, badgeColor 
         ]).start();
     };
     const onStateChange = useRef((e) => {
-        const { state, oldState, translationX, velocityX } = e.nativeEvent;
+        const { state, oldState, translationX, translationY, velocityX } = e.nativeEvent;
         if (state === State.BEGAN) { fired.current = false; return; }
         if (oldState !== State.ACTIVE) return;
-        if (!fired.current && state === State.END && (translationX > COMMIT_DISTANCE || (translationX > 28 && velocityX > 500))) {   // a cancelled gesture must not count as a swipe
+        const flat = translationX > COMMIT_RATIO * Math.abs(translationY || 0);
+        if (!fired.current && state === State.END && flat && (translationX > COMMIT_DISTANCE || (translationX > 28 && velocityX > 500))) {   // a cancelled gesture must not count as a swipe
             fired.current = true;
+            haptic.commit();
             swipeRef.current && swipeRef.current();
             showAdded();
         }
@@ -56,8 +62,8 @@ export default function SwipeQueueButton({ onSwipe, edgeExclude = 0, badgeColor 
         <PanGestureHandler
             onGestureEvent={onGestureEvent}
             onHandlerStateChange={onStateChange}
-            activeOffsetX={[-20, 4]}
-            failOffsetY={[-10, 10]}
+            activeOffsetX={[-9999, 4]}
+            failOffsetY={[-FAIL_Y, FAIL_Y]}
             hitSlop={edgeExclude ? { left: -edgeExclude } : undefined}
         >
             <Animated.View style={{ transform: [{ translateX: shift }], zIndex: raise ? 2 : 0 }}>

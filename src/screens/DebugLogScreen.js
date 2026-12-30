@@ -1,12 +1,13 @@
 import React, { useEffect, useMemo, useState, useRef, useCallback } from 'react';
-import { View, Text, StyleSheet, FlatList, TouchableOpacity, Share, ScrollView, Alert } from 'react-native';
+import { View, Text, StyleSheet, FlatList, Share, ScrollView, Alert } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useTheme } from '../context/ThemeContext';
 import ScreenBackground from '../components/ScreenBackground';
 import { getDebugLogLines, clearDebugLog, subscribeDebugLog, getPreviousSession } from '../utils/debugLog';
 import { compactEntries, entryText, fmtClock } from '../utils/debugLogFormat';
 import { useCorners } from '../utils/corners';
-import AudioEngine from '../native/AudioEngine';
+import { startPip, stopPip } from '../services/pip';
+import { TouchableOpacity } from '../components/Touchable';
 
 // Only the newest entries are mounted (the whole buffer is still shared).
 const MAX_RENDER = 400;
@@ -163,11 +164,11 @@ export default function DebugLogScreen({ navigation }) {
 
             {/* Temporary PiP proof of concept for update 35, step 2. Remove in step 9. */}
             <View style={[s.shareRow, { marginTop: 8 }]}>
-                <TouchableOpacity style={[s.shareBtn, s.shareBtnOutline, { borderRadius: corner('button', 14), borderColor: theme.accent }]} onPress={() => { AudioEngine.pipStart().then(r => console.log('[PIP] start state', r)).catch(e => console.log('[PIP] start failed', e?.message || String(e))); }} activeOpacity={0.8}>
-                    <Text style={[s.shareBtnText, { color: theme.accent }]}>Start PiP</Text>
+                <TouchableOpacity style={[s.shareBtn, s.shareBtnOutline, { borderRadius: corner('button', 14), borderColor: theme.accent }]} onPress={() => { startPip(); }} activeOpacity={0.8}>
+                    <Text style={[s.shareBtnText, { color: theme.accent }]}>Arm PiP</Text>
                 </TouchableOpacity>
-                <TouchableOpacity style={[s.shareBtn, s.shareBtnOutline, { borderRadius: corner('button', 14), borderColor: theme.accent }]} onPress={() => { AudioEngine.pipStop().then(r => console.log('[PIP] stop state', r)).catch(e => console.log('[PIP] stop failed', e?.message || String(e))); }} activeOpacity={0.8}>
-                    <Text style={[s.shareBtnText, { color: theme.accent }]}>Stop PiP</Text>
+                <TouchableOpacity style={[s.shareBtn, s.shareBtnOutline, { borderRadius: corner('button', 14), borderColor: theme.accent }]} onPress={() => { stopPip(); }} activeOpacity={0.8}>
+                    <Text style={[s.shareBtnText, { color: theme.accent }]}>Disarm PiP</Text>
                 </TouchableOpacity>
             </View>
             <View style={[s.shareRow, { marginBottom: insets.bottom + 12 }]}>

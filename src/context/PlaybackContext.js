@@ -119,7 +119,10 @@ let qidCounter = 0;
 // therefore be handed an id a restored song already had, and the two rows
 // acted as one (deleting one removed both). A per-launch prefix keeps them apart.
 const QID_PREFIX = Date.now().toString(36);
-const stampQid = (track) => ({ ...track, _qid: `q${QID_PREFIX}_${++qidCounter}` });
+const newQid = () => `q${QID_PREFIX}_${++qidCounter}`;
+// A song added to the queue keeps its own id, so a shuffle change can tell that copy from the same song
+// elsewhere in the queue (the native queue drops the `_appended` mark but keeps `_qid`).
+const stampQid = (track) => ({ ...track, _qid: (track._appended && track._qid) || newQid() });
 // Exported so SettingsScreen can re-apply immediately after editing whatever
 // preset is currently active, instead of the change only taking effect the
 // next time a preset gets selected.
@@ -1069,7 +1072,7 @@ export function PlaybackProvider({ children, engineReady = true, onRestored, onR
                 const currentIndex = await AudioEngine.getCurrentTrack();
                 if (currentIndex === null || currentIndex === undefined) return priorityRef.current;
                 // Marked so a reassess or a shuffle change never replaces it.
-                const added = { ...song, _appended: true };
+                const added = { ...song, _appended: true, _qid: newQid() };
                 logicalQueueRef.current = [...logicalQueueRef.current, added];
                 const pl = playlistRef.current;
                 if (pl) {
@@ -1699,6 +1702,13 @@ export function PlaybackProvider({ children, engineReady = true, onRestored, onR
         // queue is in place, so an add landing now would go into the wrong queue.
         if (queueRebuildRef.current > 0) { console.log('[QUEUE] fill skipped: queue rebuild in progress'); return; }
         try {
+            // This fill loads up to 15 songs at once, so a round starting anywhere in that group must be
+            // reassessed before any of it goes into the native queue (the lookahead has to cover the fill).
+            const room = Math.max(0, Math.min(QUEUE_WINDOW_SIZE - QUEUE_INITIAL_BATCH,
+                logicalQueueRef.current.length - loadedThroughRef.current));
+            if (room > 0) await maybeReassessUpcoming(room);
+            // A rebuild can have started while the play counts were read.
+            if (queueRebuildRef.current > 0) return;
             const rest = stampQids(logicalQueueRef.current.slice(loadedThroughRef.current, loadedThroughRef.current + (QUEUE_WINDOW_SIZE - QUEUE_INITIAL_BATCH)));
             if (rest.length) {
                 await withTimeout(AudioEngine.add(rest), 6000);
@@ -1777,13 +1787,13 @@ export function PlaybackProvider({ children, engineReady = true, onRestored, onR
     // loaded yet every quarter playlist; Shuffle order rebuilds each round just
     // before its first song loads. Nothing before loadedThroughRef (the native
     // queue, so everything visible, and the priority songs) is ever touched.
-    const maybeReassessUpcoming = async () => {
+    const maybeReassessUpcoming = async (lookahead = QUEUE_TOPUP_BATCH) => {
         if (pendingNextPlaylistRef.current) return;
         const mode = shuffleOnRef.current ? shuffleModeRef.current : 'off';
         if (!modeNeedsCounts(mode)) return;
         const pl = playlistRef.current;
         if (!pl?.songs?.length) return;
-        const before = logicalQueueRef.current;
+        let before = logicalQueueRef.current;
         const plan = reassessPlan({
             mode,
             queueLength: before.length,
@@ -1791,7 +1801,7 @@ export function PlaybackProvider({ children, engineReady = true, onRestored, onR
             playlistLength: pl.songs.length,
             randomBase: randomBaseRef.current,
             rounds: queueRoundsRef.current,
-            lookahead: QUEUE_TOPUP_BATCH,
+            lookahead,
         });
         randomBaseRef.current = plan.randomBase;
         if (!plan.kind) return;
@@ -1805,6 +1815,9 @@ export function PlaybackProvider({ children, engineReady = true, onRestored, onR
             if (reassessGenRef.current !== gen) return;
             // Read again: appendToQueue adds to the end without this lock.
             const current = logicalQueueRef.current;
+            // primeNativeQueue puts the new queue in place before it bumps the generation, so
+            // also check that this is still the same queue (only added to at the end).
+            if (current.length < before.length || before.some((t, i) => current[i] !== t)) return;
             const nextQueue = reassessQueue({
                 kind: plan.kind,
                 queue: current,
@@ -1819,6 +1832,7 @@ export function PlaybackProvider({ children, engineReady = true, onRestored, onR
             });
             if (nextQueue.length === current.length && nextQueue.every((t, i) => t === current[i])) continue;
             logicalQueueRef.current = nextQueue;
+            before = nextQueue;
             const plNow = playlistRef.current;
             if (plNow) {
                 playlistRef.current = { ...plNow, queue: nextQueue };
@@ -2633,10 +2647,10 @@ export function PlaybackProvider({ children, engineReady = true, onRestored, onR
             // function before it's done. Priority-queued tracks get removed
             // by the bulk call too, so they're re-added right after.
             // Songs somebody added to the queue (see appendToQueue) stay queued, after the new order. Ones
-            // already loaded are matched by id, because the native queue does not keep the mark.
-            const loadedIds = new Set(queue.slice(keepEnd).map(t => t.id));
+            // already loaded are matched by their own queue id, because the native queue does not keep the mark.
+            const loadedQids = new Set(queue.slice(keepEnd).map(t => t._qid));
             const added = logicalQueueRef.current.filter((t, i) =>
-                t?._appended && (i >= loadedThroughRef.current || loadedIds.has(t.id)));
+                t?._appended && (i >= loadedThroughRef.current || loadedQids.has(t._qid)));
 
             await withTimeout(AudioEngine.removeUpcomingTracks(), 4000);
             if (priorityTracks.length) await withTimeout(AudioEngine.add(priorityTracks), 4000);
@@ -2917,10 +2931,30 @@ export function PlaybackProvider({ children, engineReady = true, onRestored, onR
         } catch (e) { console.error('dropSongsFromPlayback:', e); }
         // Songs not loaded into the player yet are simply left out of what is still to come.
         const keepT = (t) => !(t && gone.has(t.id) && t.id !== playing);
+        const beforeQueue = logicalQueueRef.current;
         const done = Math.max(0, loadedThroughRef.current || 0);
-        logicalQueueRef.current = [...logicalQueueRef.current.slice(0, done), ...logicalQueueRef.current.slice(done).filter(keepT)];
-        resetReassess([]);
+        logicalQueueRef.current = [...beforeQueue.slice(0, done), ...beforeQueue.slice(done).filter(keepT)];
+        // Keep the round intervals for Shuffle reassessment, shifted by the songs removed from the unloaded
+        // tail and with the removed songs dropped from each round's source list.
+        const tailStart = Math.min(done, beforeQueue.length);
+        const removedBefore = (idx) => {
+            const end = Math.min(Math.max(idx, tailStart), beforeQueue.length);
+            let n = 0;
+            for (let i = tailStart; i < end; i++) if (!keepT(beforeQueue[i])) n++;
+            return n;
+        };
+        queueRoundsRef.current = queueRoundsRef.current
+            .map(r => ({
+                ...r,
+                start: r.start <= done ? r.start : r.start - removedBefore(r.start),
+                end: r.end <= done ? r.end : r.end - removedBefore(r.end),
+                songs: Array.isArray(r.songs) ? r.songs.filter(keepT) : r.songs,
+            }))
+            .filter(r => r.end > r.start && (!Array.isArray(r.songs) || r.songs.length > 0));
+        reassessGenRef.current += 1;
         const prune = (pl) => (pl && Array.isArray(pl.songs)) ? { ...pl, songs: pl.songs.filter(keepT) } : pl;
+        const prunedRef = prune(playlistRef.current);
+        if (prunedRef) playlistRef.current = prunedRef;
         setCurrentPlaylist(prev => prune(prev));
         const pend = pendingNextPlaylistRef.current;
         if (pend) pendingNextPlaylistRef.current = { ...pend, queue: Array.isArray(pend.queue) ? pend.queue.filter(keepT) : pend.queue, playlist: prune(pend.playlist) };
@@ -2938,7 +2972,13 @@ export function PlaybackProvider({ children, engineReady = true, onRestored, onR
         catch (e) { console.error('replaceSongsInPlayback (native):', e); }
         const swap = (t) => (t && byOld.has(t.id)) ? { ...t, ...byOld.get(t.id) } : t;
         logicalQueueRef.current = logicalQueueRef.current.map(swap);
-        resetReassess([]);
+        // Positions did not change, so keep the rounds and swap their source songs too; clearing the rounds
+        // stopped Shuffle reassessment until another round happened to be appended.
+        queueRoundsRef.current = queueRoundsRef.current.map(r => ({
+            ...r,
+            songs: Array.isArray(r.songs) ? r.songs.map(swap) : r.songs,
+        }));
+        reassessGenRef.current += 1;
         const pri = priorityRef.current.map(id => byOld.has(id) ? byOld.get(id).id : id);
         priorityRef.current = pri;
         setPriorityQueue(pri);
@@ -2949,6 +2989,8 @@ export function PlaybackProvider({ children, engineReady = true, onRestored, onR
             }
         }
         const swapPlaylist = (pl) => (pl && Array.isArray(pl.songs)) ? { ...pl, songs: pl.songs.map(swap) } : pl;
+        const swappedRef = swapPlaylist(playlistRef.current);
+        if (swappedRef) playlistRef.current = swappedRef;
         setCurrentPlaylist(prev => swapPlaylist(prev));
         const pend = pendingNextPlaylistRef.current;
         if (pend) {
