@@ -1,13 +1,12 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { View, Image, Animated, Easing, StyleSheet, useWindowDimensions } from 'react-native';
 import AudioEngine from '../native/AudioEngine';
+import { LinearGradient } from 'expo-linear-gradient';
 import { getAppIconColors } from '../utils/appIcons';
-import { mixHex } from '../utils/color';
 import { TURN_MS, FADE_OUT_MS, easeTurn, fadeDelayMs, ORBIT } from '../utils/splashMotion';
 import STARS, { ART_SIZE } from '../utils/starsImage';
 
 const LAUNCH_BG = '#0a0a0a';
-const BANDS = 32;
 
 // Full-screen launch cover: plain native-launch black first, then the chosen
 // icon's top-to-bottom colors and stars fade in, and the stars turn while the app
@@ -33,10 +32,6 @@ function LaunchSplash({ visible }) {
     }, []);
 
     const colors = useMemo(() => getAppIconColors(iconName || ''), [iconName]);
-    const bands = useMemo(
-        () => Array.from({ length: BANDS }, (_, i) => mixHex(colors.top, colors.bottom, i / (BANDS - 1))),
-        [colors]
-    );
 
     useEffect(() => {
         if (iconName === null || revealed.current) return undefined;
@@ -96,7 +91,7 @@ function LaunchSplash({ visible }) {
         const delay = fadeDelayMs(elapsed);
         console.log(`[SPLASH] fade start delay=${delay} elapsed=${elapsed}`);
         anim = Animated.timing(fade, { toValue: 0, duration: FADE_OUT_MS, delay, easing: Easing.out(Easing.quad), useNativeDriver: true });
-        anim.start(({ finished }) => { if (finished) setMounted(false); });
+        anim.start(({ finished }) => { if (finished && !cancelled) setMounted(false); });
         return () => { cancelled = true; clearTimeout(giveUp); if (anim) anim.stop(); };
     }, [visible, fade, spin]);
 
@@ -114,9 +109,8 @@ function LaunchSplash({ visible }) {
             style={[s.root, { opacity: fade }]}
         >
             <Animated.View pointerEvents="none" style={[StyleSheet.absoluteFill, { opacity: colorsOpacity }]}>
-                {bands.map((color, i) => (
-                    <View key={i} style={{ flex: 1, backgroundColor: color }} />
-                ))}
+                {/* One native gradient layer: stacked Views showed as visible steps. */}
+                <LinearGradient colors={[colors.top, colors.bottom]} style={StyleSheet.absoluteFill} />
             </Animated.View>
             <View pointerEvents="none" style={s.center}>
                 <Animated.View style={{ width: starsSize, height: starsSize, opacity: starsOpacity, transform: [{ rotate }] }}>

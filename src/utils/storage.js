@@ -703,8 +703,8 @@ export const getPlayerBtn = (name) => (name === 'pip'
 export const setPlayerBtn = (name, v) => safe(() => AsyncStorage.setItem(`player_btn_${name}`, v ? '1' : '0'), null);
 // What the Picture in Picture window shows.
 export const PIP_CONTENTS = ['lyrics', 'cover'];
-export const getPipContent = () => safe(() => AsyncStorage.getItem('pip_content').then(v => (v === 'cover' ? 'cover' : 'lyrics')), 'lyrics');
-export const setPipContent = (v) => safe(() => AsyncStorage.setItem('pip_content', v === 'cover' ? 'cover' : 'lyrics'), null);
+export const getPipContent = () => safe(() => AsyncStorage.getItem('pip_content').then(v => (v === 'cover' || v === 'simple' ? v : 'lyrics')), 'lyrics');
+export const setPipContent = (v) => safe(() => AsyncStorage.setItem('pip_content', v === 'cover' || v === 'simple' ? v : 'lyrics'), null);
 
 // Colored top bars on the three main screens (Playlists, All Songs, Settings).
 export const getTopBarColor = () => safe(() => AsyncStorage.getItem('top_bar_color').then(v => v !== 'false'), true);
@@ -1023,7 +1023,7 @@ export const playCountKey = (song) => {
 // an older spelling), and its count was filed under whichever spelling was playing. Every
 // spelling of one song now reaches the same `pcx:` count.
 const alnum = (x) => String(x ?? '').toLowerCase().normalize('NFKC').replace(/[^\p{L}\p{N}]+/gu, '');
-const ARTIST_SPLIT = /\s*(?:[;,&\/|+\u00d7]|\s(?:x|feat\.?|ft\.?|featuring|and)\s)\s*/i;
+const ARTIST_SPLIT = /\s*(?:[;,&/|+\u00d7]|\s(?:x|feat\.?|ft\.?|featuring|and)\s)\s*/i;
 const normKey = (title, artist, album) => {
     const t = alnum(title) || String(title ?? '').trim().toLowerCase();
     const a = String(artist ?? '').split(ARTIST_SPLIT).map(alnum).filter(Boolean).sort().join('|');
@@ -1524,7 +1524,7 @@ export const getSongsTotalLength = async (songs) => {
     const list = songs || [];
     if (!list.length) return { seconds: 0, estimated: false };
     const keys = list.map(sg => 'pdur:' + playCountKey(sg).slice(4));
-    let seconds = 0, known = 0, knownSec = 0;
+    let seconds, known = 0, knownSec = 0;
     try {
         const rows = await AsyncStorage.multiGet(keys);
         list.forEach((sg, i) => {

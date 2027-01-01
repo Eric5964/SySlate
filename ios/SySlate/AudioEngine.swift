@@ -441,6 +441,7 @@ class AudioEngine: RCTEventEmitter {
             "OutputRouteChanged",
             "PlaybackProgressUpdated",
             "EndFadeStarted",
+            "SleepAtEndFired",
             "ImportProgress",
             "VizLevels",
             "SiriCommand",
@@ -859,7 +860,7 @@ class AudioEngine: RCTEventEmitter {
         if !wasRunning {
             // A stopped engine drops the visualizer's tap; put it back at once instead of waiting for JS to notice that
             // no readings are coming (the visualizer started late after every new playlist).
-            if vizOn { DispatchQueue.main.async { [weak self] in if let self = self, self.vizOn { self.installVizTap() } } }
+            if vizOn || pipVizOn { DispatchQueue.main.async { [weak self] in if let self = self, self.vizOn || self.pipVizOn { self.installVizTap() } } }
             debugLog(String(format: "[POP] engine started after a stop, effect units cleared (mixerVol=%.2f nodeVol=%.3f muteHeld=%@)", engine.mainMixerNode.outputVolume, activeNode.volume, coldMuteHeld ? "true" : "false"))
         }
     }
@@ -2876,6 +2877,24 @@ class AudioEngine: RCTEventEmitter {
         resolve(ProcessInfo.processInfo.isLowPowerModeEnabled)
     }
 
+    // Sleep timer, "End of current track": the song plays to its own end and the next one is only cued, paused.
+    // While armed no crossfade into the next song is started (it would be heard before the pause).
+    private var stopAtTrackEnd = false
+
+    @objc(setStopAtTrackEnd:)
+    func setStopAtTrackEnd(_ on: NSNumber) {
+        DispatchQueue.main.async { [weak self] in
+            guard let self = self, on.boolValue != self.stopAtTrackEnd else { return }
+            self.stopAtTrackEnd = on.boolValue
+            if self.stopAtTrackEnd {
+                self.crossfadeLeadTimer?.invalidate()
+                self.crossfadeLeadTimer = nil
+            } else if self.state == .playing, !self.isCrossfading {
+                self.scheduleCrossfadeLeadIn()
+            }
+        }
+    }
+
     @objc(setEndFade:resolver:rejecter:)
     func setEndFade(_ seconds: NSNumber, resolver resolve: RCTPromiseResolveBlock, rejecter reject: RCTPromiseRejectBlock) {
         let v = max(0, min(30, seconds.doubleValue))
@@ -2949,7 +2968,7 @@ class AudioEngine: RCTEventEmitter {
         leadDeferCount = 0
         crossfadeLeadTimer?.invalidate()
         crossfadeLeadTimer = nil
-        guard crossfadeEnabled, crossfadeDurationEndOfTrackSeconds > 0.05 else { return }
+        guard !stopAtTrackEnd, crossfadeEnabled, crossfadeDurationEndOfTrackSeconds > 0.05 else { return }
         // Matches handlePlaybackCompleted's own carve-out — a single-track
         // repeat never goes through advance()/crossfade today (it
         // reschedules the same file silently instead), so this
@@ -2998,7 +3017,7 @@ class AudioEngine: RCTEventEmitter {
         // settings toggled off, another crossfade already running from
         // some other path) — re-check everything rather than trusting the
         // state from when it was scheduled.
-        guard state == .playing, !isCrossfading, crossfadeEnabled, crossfadeDurationEndOfTrackSeconds > 0.05 else { leadDeferCount = 0; return }
+        guard state == .playing, !isCrossfading, !stopAtTrackEnd, crossfadeEnabled, crossfadeDurationEndOfTrackSeconds > 0.05 else { leadDeferCount = 0; return }
         guard let idx = currentIndex else { return }
         // A pause is fading out right now (JS marks the display as paused
         // when the pause ramp starts, the real pause comes at its end). Do NOT
@@ -3022,26 +3041,18 @@ class AudioEngine: RCTEventEmitter {
             scheduleCrossfadeLeadIn()
             return
         }
-        // B1: a Play/resume ramp-in that is still under way when the crossfade
-        // window arrives must not be taken over by the crossfade's own curve.
-        // Advance as a plain track change instead, so JS's normal ramp-in
-        // fades the next song in over the configured Audio Ramp duration.
+        // B1: a Play/resume ramp-in that is still under way must not be taken over by the crossfade's own
+        // curve. Wait for it, then crossfade over whatever is left. Moving to the next song right here made it
+        // come in already part way up the ramp (a sudden start) and cut this one off. With almost nothing
+        // left, do nothing: the song ends on its own and advance() handles it.
         if rampInProgressInCrossfadeWindow() {
             let left = max(0, currentDurationSeconds() - currentPositionSeconds())
-            debugLog(String(format: "[RAMP] resume landed in the crossfade window (left %.2fs): crossfade skipped, plain advance with ramp", left))
-            crossfadeSelfLoop = false
-            if repeatMode == .track {
-                loadAndScheduleCurrentTrack(autoPlay: true, announceChange: false)
-                return
+            guard left > 0.6 else { return }
+            let timer = Timer.scheduledTimer(withTimeInterval: 0.2, repeats: false) { [weak self] _ in
+                self?.fireCrossfadeLeadIn()
             }
-            var nextIndex = idx + 1
-            if nextIndex >= queue.count {
-                guard repeatMode == .queue else { return }
-                nextIndex = 0
-            }
-            guard nextIndex >= 0, nextIndex < queue.count else { return }
-            currentIndex = nextIndex
-            loadAndScheduleCurrentTrack(autoPlay: true)
+            RunLoop.main.add(timer, forMode: .common)
+            crossfadeLeadTimer = timer
             return
         }
         if repeatMode == .track {
@@ -3109,6 +3120,19 @@ class AudioEngine: RCTEventEmitter {
         let endPos = currentPositionSeconds()
         let endAudible = currentFile.map { Double($0.length) / currentFileSampleRate - max(0, currentTrailingCutSeconds) } ?? currentDurationSeconds()
         debugLog(String(format: "[FADE] natural song end: volume=%.3f endFadeRampActive=%@ pos=%.3fs audibleEnd=%.3fs diff=%.3fs", volume, endFadeRampActive ? "true" : "false", endPos, endAudible, endAudible - endPos))
+        if stopAtTrackEnd {
+            stopAtTrackEnd = false
+            debugLog("[SLEEP] end of track: pausing, next song cued")
+            pauseInternal()
+            sendEvent(withName: "SleepAtEndFired", body: nil)
+            if repeatMode == .track {
+                loadAndScheduleCurrentTrack(startAtSeconds: 0, autoPlay: false, announceChange: false)
+            } else {
+                advance(direction: 1, wrap: repeatMode == .queue, autoPlay: false, isManualSkip: false)
+            }
+            return
+        }
+
         if repeatMode == .track {
             // RNTP doesn't fire PlaybackTrackChanged for a same-track
             // repeat — PlaybackService.js's natural-end-of-track ramp
@@ -6515,6 +6539,10 @@ class AudioEngine: RCTEventEmitter {
     // times a second for the song-list visualizer. It is a small tap on the main mixer and
     // exists only while the visualizer is switched on (JS turns it on and off).
     private var vizOn = false
+    // Picture in Picture draws the same readings itself, so the tap stays while either one wants it.
+    private var pipVizOn = false
+    private var vizLatest: [Double] = []
+    private var vizLatestAt: TimeInterval = 0
     private var vizLastSent: TimeInterval = 0
     // About 3 GB of memory or less: the older phones this app still runs on. Fewer visualizer updates there (25 a second
     // instead of 50) so the JS side has less to chew on while the audio is playing.
@@ -6538,7 +6566,7 @@ class AudioEngine: RCTEventEmitter {
             guard let self = self else { return }
             let want = on.boolValue
             self.vizOn = want
-            if !want { self.engine.mainMixerNode.removeTap(onBus: 0); return }
+            if !want { if !self.pipVizOn { self.engine.mainMixerNode.removeTap(onBus: 0) }; return }
             self.installVizTap()   // removes the old tap first, so a repeated "on" is safe: the tap is put in fresh
         }
     }
@@ -6559,6 +6587,13 @@ class AudioEngine: RCTEventEmitter {
             }
             resolve(self.lastStableDeviceOrientation)
         }
+    }
+
+    private func setPipVisualizer(_ on: Bool) {
+        if on == pipVizOn { return }
+        pipVizOn = on
+        if vizOn { return }   // the app's own visualizer already has the tap in
+        if on { installVizTap() } else { engine.mainMixerNode.removeTap(onBus: 0) }
     }
 
     private func installVizTap() {
@@ -6612,8 +6647,10 @@ class AudioEngine: RCTEventEmitter {
         }
         vizLastSent = now
         DispatchQueue.main.async { [weak self] in
-            guard let self = self, self.vizOn else { return }
-            self.sendEvent(withName: "VizLevels", body: ["l": levels])
+            guard let self = self, self.vizOn || self.pipVizOn else { return }
+            self.vizLatest = levels
+            self.vizLatestAt = ProcessInfo.processInfo.systemUptime
+            if self.vizOn { self.sendEvent(withName: "VizLevels", body: ["l": levels]) }
         }
     }
 
@@ -7333,6 +7370,11 @@ extension AudioEngine {
         if let existing = pipController { return existing }
         let made = PipController { [weak self] message in self?.debugLog(message) }
         made.now = { [weak self] in self?.pipNow() }
+        made.wantsLevels = { [weak self] on in self?.setPipVisualizer(on) }
+        made.levels = { [weak self] in
+            guard let self = self, ProcessInfo.processInfo.systemUptime - self.vizLatestAt < 0.25 else { return [] }
+            return self.vizLatest
+        }
         made.setPlaying = { [weak self] play in self?.handleRemotePlayPause(wantsPlay: play) }
         made.stateChanged = { [weak self] armed, active, error in
             if !armed { self?.restorePipSessionIfOwned() }

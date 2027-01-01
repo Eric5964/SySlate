@@ -5,6 +5,10 @@ on:
     branches: [ main, master ]
     paths-ignore:
       - '**.md'
+  pull_request:
+    branches: [ main, master ]
+    paths-ignore:
+      - '**.md'
   workflow_dispatch:
 
 concurrency:
@@ -12,7 +16,50 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # Fast Linux gate before the expensive macOS build. Catches JS syntax,
+  # lint, unit-test and bundle regressions in under a minute.
+  checks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci --legacy-peer-deps --ignore-scripts --no-audit --no-fund
+
+      - name: Lint JavaScript
+        run: npm run lint
+
+      - name: Run unit tests
+        run: npm test
+
+      - name: Verify iOS JS bundle builds
+        run: |
+          OUT="$RUNNER_TEMP/js-check"
+          mkdir -p "$OUT"
+          if ! NODE_ENV=production node node_modules/.bin/react-native bundle \
+            --platform ios \
+            --dev false \
+            --entry-file index.js \
+            --bundle-output "$OUT/main.jsbundle" \
+            --assets-dest "$OUT/assets" > "$OUT/bundle.log" 2>&1; then
+            echo "=== JS bundle failed ==="
+            tail -n 100 "$OUT/bundle.log"
+            exit 1
+          fi
+          tail -n 10 "$OUT/bundle.log"
+
   build:
+    needs: checks
     runs-on: macos-latest
     timeout-minutes: 45
     permissions:
@@ -90,7 +137,8 @@ jobs:
             --dev false \
             --entry-file index.js \
             --bundle-output ios/SySlate/main.jsbundle \
-            --assets-dest $RUNNER_TEMP/rn-assets > $RUNNER_TEMP/bundle.log 2>&1 &
+            --assets-dest $RUNNER_TEMP/rn-assets \
+            --sourcemap-output $RUNNER_TEMP/main.jsbundle.packager.map > $RUNNER_TEMP/bundle.log 2>&1 &
           BUNDLE_PID=$!
 
           if ! (cd ios && pod install); then
@@ -113,14 +161,22 @@ jobs:
 
       # Hermes runs precompiled bytecode. Xcode's bundling phase is skipped (SKIP_BUNDLING), so compile it here,
       # after the text patch above (which cannot edit bytecode). Warnings are only shown if it fails.
+      # The Hermes source map is composed with Metro's so release stack traces map back to src/.
       - name: Compile bundle to Hermes bytecode
         run: |
           HERMESC=ios/Pods/hermes-engine/destroot/bin/hermesc
           [ -x "$HERMESC" ] || HERMESC=node_modules/react-native/sdks/hermesc/osx-bin/hermesc
-          if ! "$HERMESC" -emit-binary -O -max-diagnostic-width=80 -out ios/SySlate/main.hbc ios/SySlate/main.jsbundle 2> $RUNNER_TEMP/hermesc.log; then
+          if ! "$HERMESC" -emit-binary -O -max-diagnostic-width=80 -output-source-map -out ios/SySlate/main.hbc ios/SySlate/main.jsbundle 2> $RUNNER_TEMP/hermesc.log; then
             head -c 4000 $RUNNER_TEMP/hermesc.log
             exit 1
           fi
+          [ -f ios/SySlate/main.hbc.map ] || { echo "Hermes did not produce a source map"; exit 1; }
+          [ -f $RUNNER_TEMP/main.jsbundle.packager.map ] || { echo "Metro did not produce a source map"; exit 1; }
+          node node_modules/react-native/scripts/compose-source-maps.js \
+            $RUNNER_TEMP/main.jsbundle.packager.map \
+            ios/SySlate/main.hbc.map \
+            -o $RUNNER_TEMP/SySlate.main.jsbundle.map
+          rm ios/SySlate/main.hbc.map
           mv ios/SySlate/main.hbc ios/SySlate/main.jsbundle
 
       - name: Prepare Info.plist, icons and signing settings
@@ -168,9 +224,9 @@ jobs:
             PROVISIONING_PROFILE_SPECIFIER="" \
             GENERATE_INFOPLIST_FILE=NO \
             SKIP_BUNDLING=1 \
-            DEBUG_INFORMATION_FORMAT=dwarf \
+            DEBUG_INFORMATION_FORMAT=dwarf-with-dsym \
             COMPILER_INDEX_STORE_ENABLE=NO \
-            GCC_GENERATE_DEBUGGING_SYMBOLS=NO \
+            GCC_GENERATE_DEBUGGING_SYMBOLS=YES \
             CLANG_ENABLE_MODULE_DEBUGGING=NO \
             archive
 
@@ -203,6 +259,27 @@ jobs:
           path: ${{ runner.temp }}/SySlate.ipa
           compression-level: 0
           retention-days: 14
+
+      - name: Package dSYMs for crash symbolication
+        run: |
+          DSYM_DIR="$RUNNER_TEMP/SySlate.xcarchive/dSYMs"
+          if [ ! -d "$DSYM_DIR" ]; then
+            echo "No dSYMs directory was produced in the archive"
+            exit 1
+          fi
+          ditto -c -k --sequesterRsrc --keepParent "$DSYM_DIR" "$RUNNER_TEMP/SySlate.dSYMs.zip"
+          [ -f "$RUNNER_TEMP/SySlate.main.jsbundle.map" ] || { echo "JS source map is missing"; exit 1; }
+          ls -lh "$RUNNER_TEMP/SySlate.dSYMs.zip" "$RUNNER_TEMP/SySlate.main.jsbundle.map"
+
+      - name: Upload crash symbols as artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: SySlate-symbols
+          path: |
+            ${{ runner.temp }}/SySlate.dSYMs.zip
+            ${{ runner.temp }}/SySlate.main.jsbundle.map
+          compression-level: 0
+          retention-days: 30
 
       - name: Create Release
         # Only main releases: a hand-run build of another branch must not publish or push to main.

@@ -1712,9 +1712,9 @@ export default function SettingsScreen() {
                     {playerBtns.pip && (<>
                     <View style={s.settingHeader}>
                         <Text style={s.toggleLabel}>PiP shows</Text>
-                        <Text style={s.toggleSub}>The floating window opened by the PiP button</Text>
+                        <Text style={s.toggleSub}>The floating window opened by the PiP button. Simple is a small strip with just the current and next line</Text>
                     </View>
-                    {chipRow([{ id: 'lyrics', label: 'Lyrics' }, { id: 'cover', label: 'Cover' }], (id) => pipContent === id, setPipContent)}
+                    {chipRow([{ id: 'lyrics', label: 'Lyrics' }, { id: 'cover', label: 'Cover' }, { id: 'simple', label: 'Simple' }], (id) => pipContent === id, setPipContent)}
                     </>)}
                     <SubGroup title="Views">
                     <View style={s.settingHeader}>
@@ -1866,7 +1866,11 @@ export default function SettingsScreen() {
                         <LiveSwitch value={keepScreenAwake} onValueChange={held(setKeepScreenAwake)}
                             trackColor={{ false: '#222', true: theme.accent }} thumbColor="#fff" />
                     </View>
-                    <View style={[s.toggleRow, { borderTopWidth: 1, borderTopColor: base.border }]}>
+                    </SubGroup>
+                </Section>
+
+                <Section title="Haptics" simple>
+                    <View style={[s.toggleRow, { borderTopWidth: 0 }]}>
                         <View style={{ flex: 1 }}>
                             <Text style={s.toggleLabel}>Haptics</Text>
                             <Text style={s.toggleSub}>Small taps on touch</Text>
@@ -1874,7 +1878,6 @@ export default function SettingsScreen() {
                         <LiveSwitch value={hapticsEnabled} onValueChange={held(setHapticsEnabled)}
                             trackColor={{ false: '#222', true: theme.accent }} thumbColor="#fff" />
                     </View>
-                    </SubGroup>
                 </Section>
 
                 <Section title="Accent Color" simple>
@@ -2441,7 +2444,8 @@ const SECTION_KW = {
     'Player': 'player buttons speed sleep timer eq queue shuffle loop cover lyrics disc vinyl cd dj scratch rpm auto show opens spin touch',
     'Previous Button': 'previous back restart threshold window rewind',
     'Spatial': 'spatial width wide stereo mono balance left right pan skew',
-    'Look': 'shadow outline border looks style cover pill mini player minimal soft outlined bold shape corners sharp default round status bar pictures screen awake haptics vibration feedback top bar bottom bar tab color transparent',
+    'Look': 'shadow outline border looks style cover pill mini player minimal soft outlined bold shape corners sharp default round status bar pictures screen awake top bar bottom bar tab color transparent',
+    'Haptics': 'haptics vibration vibrate feedback buzz taps',
     'Accent Color': 'accent color theme',
     'Base Color': 'base color dark light theme',
     'App Icon': 'app icon home screen',

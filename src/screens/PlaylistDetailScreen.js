@@ -1,3 +1,4 @@
+import { holdForSwipe, releaseSwipe } from '../utils/swipeHold';
 import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react';
 import {
     View, Text, FlatList,
@@ -15,7 +16,7 @@ import { subscribeDurations } from '../utils/durations';
 import useLivePlayCounts from '../hooks/useLivePlayCounts';
 import { getCustomPresets, getEQOverrides, toStablePath, getSongsTotalLength, subscribePlayCount, getPlaylistCovers, setPlaylistCover, persistCoverImage, getPlaylistSort, setPlaylistSort } from '../utils/storage';
 import { resolveSearchQueue, isSongByArtist } from '../utils/searchQueue';
-import { squircle, cardRadius } from '../utils/squircle';
+import { squircle } from '../utils/squircle';
 import { useCorners } from '../utils/corners';
 import { DRAG_HOLD_MS } from '../utils/holdTiming';
 import { PlayIcon, ShuffleIcon, MenuBarsIcon } from '../components/Icons';
@@ -62,6 +63,14 @@ const NO_PLAYLIST = { path: '', name: '', songs: [] };
 
 export default function PlaylistDetailScreen() {
     const navigation = useNavigation();
+    useEffect(() => {
+        const subs = [
+            navigation.addListener('gestureStart', holdForSwipe),
+            navigation.addListener('gestureEnd', releaseSwipe),
+            navigation.addListener('gestureCancel', releaseSwipe),
+        ];
+        return () => subs.forEach(off => off());
+    }, [navigation]);
     const route = useRoute();
     const { playlist = NO_PLAYLIST, initialCover } = route.params ?? {};
     const {
@@ -286,8 +295,7 @@ export default function PlaylistDetailScreen() {
     const changeCover = async () => {
         const result = await pickImage('Allow Photos access in Settings to set a playlist cover.', {
             mediaTypes: ImagePicker.MediaTypeOptions.Images,
-            allowsEditing: true,
-            aspect: [1, 1],
+            // No crop step: it forces iOS's old picker, which takes seconds to appear. Covers are drawn center-cropped.
             // Was 0.8 — these are grid thumbnails (~150px), not full-screen
             // images, so there's no real visual cost to compressing harder,
             // and a smaller file is faster to read off disk and decode on
@@ -520,7 +528,7 @@ const SongRow = React.memo(function SongRow({ assigning, checked, onToggle, eqNa
     const corner = useCorners();
     const rowRadius = corner('row', 12);
     return (
-        <SwipeableRow onSwipeRight={() => onQueue(item)} rightColor={theme.accent} edgeExclude={EDGE_SWIPE_WIDTH} dimColor={base.surface} radius={rowRadius}>
+        <SwipeableRow onSwipeRight={() => onQueue(item)} rightColor={theme.accent} overBackSwipe edgeExclude={EDGE_SWIPE_WIDTH} dimColor={base.surface} radius={rowRadius}>
             <DimPressable style={[s.row, { backgroundColor: base.surface, borderRadius: rowRadius }, pillPad(showSongCovers), songPillShadow && COVER_SHADOW, checked && { borderWidth: 1.5, borderColor: theme.accent }]} onPress={() => (assigning ? onToggle(item) : onPlay(item))}>
                 {viz === 'pill' ? <View pointerEvents="none" style={{ position: 'absolute', left: 0, right: 0, top: 0, bottom: 0, borderRadius: rowRadius, overflow: 'hidden' }}><SongVisualizer color={theme.accent} mode="pill" radius={rowRadius} /></View> : null}
                 {showSongCovers && (

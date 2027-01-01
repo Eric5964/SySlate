@@ -127,7 +127,6 @@ test('Shuffle round reassess keeps the loaded part and has no duplicate song ins
     // 1 tapped song before the round, then 3 songs of the round already loaded,
     // then the rest of the round unseen, then an appended song after it.
     const loadedInRound = first.slice(0, 3);
-    const unseenInRound = first.slice(3);
     const appended = song('appended');
     const queue = [song('tapped'), ...first, appended];
     const unseenStart = 1 + 3;

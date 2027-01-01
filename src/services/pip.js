@@ -17,7 +17,7 @@ const REFRESH_MS = 2000;       // picks up queue changes and covers read late
 let options = {
     mode: 'lyrics', bg: '#000000', surface: '#0f0f0f', lit: '#ffffff', dim: '#8c8c8c', coverUnderEffect: 'dim',
     showCover: true, coverShape: 'rounded', cover: 372, topPad: 50, lyricsFs: 24, lyricsLh: 34, lyricsMargin: 7, lyricsPadH: 6,
-    lyricsOn: true, gapSec: 0, offsetSec: 0, separator: undefined, join: undefined,
+    lyricsOn: true, viz: false, gapSec: 0, offsetSec: 0, separator: undefined, join: undefined,
 };
 let armed = false;     // toggle on: native controller armed, ready to open on leaving the app
 let active = false;    // the PiP window is open right now
@@ -63,7 +63,7 @@ const nativeOptions = () => ({
     mode: options.mode, bg: options.bg, surface: options.surface, lit: options.lit, dim: options.dim,
     coverUnderEffect: options.coverUnderEffect, showCover: options.showCover, coverShape: options.coverShape,
     cover: options.cover, topPad: options.topPad, lyricsFs: options.lyricsFs, lyricsLh: options.lyricsLh,
-    lyricsMargin: options.lyricsMargin, lyricsPadH: options.lyricsPadH,
+    lyricsMargin: options.lyricsMargin, lyricsPadH: options.lyricsPadH, viz: options.viz,
 });
 
 async function songData(track) {

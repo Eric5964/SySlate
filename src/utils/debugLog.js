@@ -15,10 +15,10 @@
 //      separate Xcode-only stream.
 // DebugLogScreen.js is the viewer — Settings has a way in.
 //
-// Deliberately NOT persisted to disk — this is meant for "reproduce it,
-// then immediately copy the log out," not a long-term history. Session-only
-// keeps this simple and keeps AsyncStorage out of a debug tool that's
-// itself trying to stay low-risk to add.
+// The live buffer is in memory. A rolling copy of the latest lines is also
+// saved to disk every few seconds and whenever the app backgrounds or gets a
+// memory warning, so the next launch can show the previous session (including
+// logs written just before a crash) in the Debug Log screen.
 
 import { NativeEventEmitter, NativeModules, AppState } from 'react-native';
 import * as FileSystem from 'expo-file-system';
@@ -75,8 +75,11 @@ const loadPrevious = async () => {
     try {
         let last = null;
         try { last = JSON.parse(await FileSystem.readAsStringAsync(LAST_PATH)); } catch { }
-        if (last && Array.isArray(last.lines) && last.lines.length >= 40) {
-            // A real session: it becomes the previous one.
+        const hasCrash = !!last && Array.isArray(last.lines)
+            && last.lines.some(l => typeof l?.line === 'string' && l.line.includes('[CRASH]'));
+        if (last && Array.isArray(last.lines) && (last.lines.length >= 40 || hasCrash)) {
+            // A real session (or any short session that logged a crash): it
+            // becomes the previous one, even if it ended before 40 lines.
             await FileSystem.writeAsStringAsync(PREV_PATH, JSON.stringify(last)).catch(() => { });
             previousSession = last;
         } else {
@@ -176,6 +179,18 @@ export function clearDebugLog() {
     lines = [];
     if (notifyTimer) { clearTimeout(notifyTimer); notifyTimer = null; }
     notify();
+}
+
+// Adds a line to the same buffer as console/native output. Crash handlers use
+// this directly so they do not depend on the console wrapper being installed.
+export function logDebug(line) {
+    push(String(line));
+}
+
+// Writes the pending buffer immediately instead of waiting for the 8 s timer.
+// Best-effort: a fatal process exit may not wait for the async file write.
+export function flushDebugLog() {
+    if (saveDirty) saveNow();
 }
 
 export function subscribeDebugLog(fn) {

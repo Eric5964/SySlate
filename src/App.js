@@ -1,7 +1,7 @@
 import 'react-native-gesture-handler';
 import React, { useEffect, useState, useCallback, useMemo, useRef } from 'react';
 import * as FileSystem from 'expo-file-system';
-import { View, Text, Dimensions, Image, AppState, Animated, Easing, Alert, useWindowDimensions, StatusBar, PixelRatio, Platform } from 'react-native';
+import { View, Text, Dimensions, Image, AppState, Animated, Alert, useWindowDimensions, StatusBar, PixelRatio, Platform } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { autoBackupIfDue, listAutoBackups, restoreAutoBackup } from './utils/storage';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';

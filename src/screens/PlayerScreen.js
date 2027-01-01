@@ -1,3 +1,4 @@
+import { holdForSwipe, releaseSwipe } from '../utils/swipeHold';
 import React, { useEffect, useLayoutEffect, useState, useRef, useCallback, useMemo, startTransition } from 'react';
 import { View, Text, StyleSheet, Animated, Easing, AppState, useWindowDimensions, PanResponder, StatusBar, PixelRatio } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -36,7 +37,7 @@ import SongVisualizer from '../components/SongVisualizer';
 import { mixHex } from '../utils/color';
 import { getPlayCounts, peekPlayCount, playCountKey, playCountKeyN, subscribePlayCount } from '../utils/storage';
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { TOP_PAD, BACK_GESTURE_VELOCITY_IMPACT, useTopPad } from '../utils/layout';
+import { BACK_GESTURE_VELOCITY_IMPACT, useTopPad } from '../utils/layout';
 import { sidewaysSpringConfig, sidewaysTransitionSpec } from '../utils/landscapeSpring';
 import useDeviceOrientation from '../hooks/useDeviceOrientation';
 import { isLandscapeOrientation } from '../native/deviceOrientation';
@@ -401,7 +402,6 @@ export default function PlayerScreen() {
     // to it gives logical (unrotated) coordinates for the progress bar and
     // the controls row, which is what the sideways layout needs.
     const frameRef = useRef(null);
-    const controlsTopLogicalRef = useRef(0);
     const progressLayout = useRef({ x: 28, y: 0, width: CONTENT_W - 56, height: 0 });
     const [dragRatio, setDragRatio] = useState(null);
     const [barW, setBarW] = useState(CONTENT_W - 56);
@@ -1420,17 +1420,20 @@ export default function PlayerScreen() {
         // having lost the touch, never reports that the drag ended, so the mode stayed on and the list stopped following the
         // lit line. The list's drag is over the moment this pan owns the touch.
         onPanResponderGrant: () => {
+            holdForSwipe();
             landscapeDismiss.stopAnimation();
             if (lyricsResyncTimer.current) { clearTimeout(lyricsResyncTimer.current); lyricsResyncTimer.current = null; }
             setLyricsManualScroll(false);
         },
         onPanResponderMove: (_e, g) => {
             if (!frameRotatedRef.current || landscapeClosingRef.current) return;
+            holdForSwipe();   // a long, slow drag stays held
             const l = mapLogicalDelta(g.dx || 0, g.dy || 0);
             landscapeDismiss.setValue(Math.max(0, l.y) * exitSign());
         },
         onPanResponderTerminationRequest: () => false,
         onPanResponderRelease: (_e, g) => {
+            releaseSwipe();
             const l = mapLogicalDelta(g.dx || 0, g.dy || 0);
             const v = mapLogicalDelta(g.vx || 0, g.vy || 0);
             // Same thresholds as before; a flick back up cancels.
@@ -1439,7 +1442,7 @@ export default function PlayerScreen() {
             if (close) finishLandscapeCloseRef.current(Math.max(0, l.y), Math.max(0, v.y));
             else settleLandscapeBackRef.current(v.y);
         },
-        onPanResponderTerminate: () => settleLandscapeBackRef.current(0),
+        onPanResponderTerminate: () => { releaseSwipe(); settleLandscapeBackRef.current(0); },
     })).current;
     const applyDismissZone = useCallback(() => {
         const d = controlsYRef.current;   // swipe-down works from anywhere above the controls (the disc box excepted, see DJDisc)
@@ -1462,7 +1465,10 @@ export default function PlayerScreen() {
         return () => { u1(); u2(); clearTimeout(t); };
     }, [navigation, applyDismissZone, measureDiscArea]);
     useEffect(() => {
-        const make = (name) => () => console.log(`[GESTURE] ${name} (active ${msSinceActive()}ms ago)`);
+        const make = (name) => () => {
+            if (name === 'gestureStart') holdForSwipe(); else releaseSwipe();
+            console.log(`[GESTURE] ${name} (active ${msSinceActive()}ms ago)`);
+        };
         const u1 = navigation.addListener('gestureStart', make('gestureStart'));
         const u2 = navigation.addListener('gestureEnd', make('gestureEnd'));
         const u3 = navigation.addListener('gestureCancel', make('gestureCancel'));

@@ -1,0 +1,96 @@
+name: Bug report
+description: Report a crash, audio/playback glitch, sync problem, or UI issue in SySlate.
+title: "[Bug] "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        SySlate is sideloaded from GitHub Actions builds, so the **build number** and a **Debug Log** are usually the fastest way to diagnose an issue. Builds are `v<N>` (SideStore/AltStore shows the build number; the release page shows the tag).
+  - type: input
+    id: build
+    attributes:
+      label: Build number
+      description: Release tag or build number (for example v264 / Build 264). Do not put just "latest" — builds change often.
+      placeholder: "v264"
+    validations:
+      required: true
+  - type: input
+    id: device
+    attributes:
+      label: Device and iOS version
+      description: iPhone model and iOS version.
+      placeholder: "iPhone 15, iOS 19.1"
+    validations:
+      required: true
+  - type: dropdown
+    id: route
+    attributes:
+      label: Audio output when it happened
+      options:
+        - Phone speaker
+        - Wired headphones / Lightning or USB-C adapter
+        - AirPods / Bluetooth headphones
+        - Car / Bluetooth speaker
+        - AirPlay
+        - Not audio-related
+        - Other / not sure
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: What did you do right before the issue? Include the song/playlist type, queue length, and whether it was the first launch after an update if relevant.
+      placeholder: |
+        1. Open ...
+        2. Tap ...
+        3. ...
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: What happened
+      description: Include exact error text or what the UI/audio did. Note whether it is reproducible every time.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What you expected
+    validations:
+      required: true
+  - type: textarea
+    id: log
+    attributes:
+      label: Debug Log
+      description: |
+        In the app: Settings → Debug → Debug Log. Reproduce the issue, then tap **Share Log** (or **Last 2 min** for an audio glitch). If the app crashed, open Debug Log after relaunching and share the **Previous** session. Review the log for personal file names before posting.
+      render: text
+    validations:
+      required: false
+  - type: dropdown
+    id: settings
+    attributes:
+      label: Features enabled when it happened
+      description: Select any that are relevant (choose "Not sure" if unknown).
+      multiple: true
+      options:
+        - Crossfade enabled
+        - Custom / assigned EQ
+        - Sync enabled (local network)
+        - Siri / Shortcuts enabled
+        - Picture in Picture enabled
+        - Shuffle mode (Smart / Dumb / random)
+        - None of these / not sure
+    validations:
+      required: false
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Before submitting
+      options:
+        - label: I relaunched the app and tried to reproduce it on the latest build.
+          required: false
+        - label: I included a Debug Log (or can share one if asked).
+          required: false

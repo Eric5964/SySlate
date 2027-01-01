@@ -32,7 +32,7 @@ final class PipController: NSObject, AVPictureInPictureControllerDelegate {
     var stateChanged: ((Bool, Bool, String?) -> Void)?
     private let log: (String) -> Void
 
-    private enum Mode: String { case lyrics, cover, both }
+    private enum Mode: String { case lyrics, cover, both, simple }
     private struct Line { let time: Double; let text: String; let isRow: Bool }
     private struct Song { let cover: String?; let offset: Double; let lines: [Line] }
     private struct Row { let index: Int; let text: String; let top: CGFloat; let height: CGFloat }
@@ -55,10 +55,18 @@ final class PipController: NSObject, AVPictureInPictureControllerDelegate {
     private var lyricPadH: CGFloat = 6
     private var optionsVersion = 0
 
+    // Visualizer bars. The engine's tap runs only while frames are being drawn (see startTimer / stopTimer).
+    var wantsLevels: ((Bool) -> Void)?
+    var levels: (() -> [Double])?
+    private var showViz = false
+    private var vizShown = [CGFloat](repeating: 0, count: 8)
+    private var lastVizAt = Date.distantPast
+
     private var armed = false
     private var controller: AVPictureInPictureController?
     private var videoCallVC: AVPictureInPictureVideoCallViewController?
-    private var imageView: UIImageView?
+    private var imageView: UIImageView?   // the still background: color and cover, or the Simplified text
+    private var stage: PipStage?          // lays the background, bars and lyric rows out in the window
     private var sourceView: UIView?
     private var timer: DispatchSourceTimer?
     private var timerInterval: Double = 0
@@ -94,6 +102,7 @@ final class PipController: NSObject, AVPictureInPictureControllerDelegate {
         self.log = log
         super.init()
         let center = NotificationCenter.default
+        center.addObserver(self, selector: #selector(appWillResignActive), name: UIApplication.willResignActiveNotification, object: nil)
         center.addObserver(self, selector: #selector(appDidEnterBackground), name: UIApplication.didEnterBackgroundNotification, object: nil)
         center.addObserver(self, selector: #selector(appDidBecomeActive), name: UIApplication.didBecomeActiveNotification, object: nil)
     }
@@ -122,11 +131,14 @@ final class PipController: NSObject, AVPictureInPictureControllerDelegate {
         if let v = options["lyricsLh"] as? NSNumber, v.doubleValue > 4 { lyricLineHeight = CGFloat(v.doubleValue) }
         if let v = options["lyricsMargin"] as? NSNumber { lyricMargin = CGFloat(v.doubleValue) }
         if let v = options["lyricsPadH"] as? NSNumber { lyricPadH = max(0, CGFloat(v.doubleValue)) }
+        if let v = options["viz"] as? NSNumber { showViz = v.boolValue }
         optionsVersion += 1
         lastFrameKey = ""
+        applyShape()
+        if timer != nil { wantsLevels?(showViz) }
         // The controller stays alive while armed, so keep its backing colors in step with a theme change.
         videoCallVC?.view.backgroundColor = bgColor
-        imageView?.backgroundColor = bgColor
+        stage?.backgroundColor = bgColor
         tick()
     }
 
@@ -151,6 +163,13 @@ final class PipController: NSObject, AVPictureInPictureControllerDelegate {
         missingCovers = [:]
         lastFrameKey = ""
         tick()
+    }
+
+    // Simplified is a wide, short window (3:1); everything else is square.
+    private func applyShape() {
+        let simple = mode == .simple
+        videoCallVC?.preferredContentSize = CGSize(width: 600, height: simple ? 200 : 600)
+        stage?.setCanvas(CGSize(width: outputSide, height: simple ? outputSide / 3 : outputSide), fill: !simple)
     }
 
     // MARK: - Arm and disarm
@@ -181,15 +200,14 @@ final class PipController: NSObject, AVPictureInPictureControllerDelegate {
 
         // Square video call window; the image view fills it with what the Player draws.
         let contentVC = AVPictureInPictureVideoCallViewController()
-        contentVC.preferredContentSize = CGSize(width: 600, height: 600)
+        contentVC.preferredContentSize = CGSize(width: 600, height: mode == .simple ? 200 : 600)
         contentVC.view.frame = CGRect(x: 0, y: 0, width: 600, height: 600)
         contentVC.view.backgroundColor = bgColor
-        let image = UIImageView(frame: contentVC.view.bounds)
-        image.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-        image.contentMode = .scaleAspectFill
-        image.clipsToBounds = true
-        image.backgroundColor = bgColor
-        contentVC.view.addSubview(image)
+        let stage = PipStage(frame: contentVC.view.bounds)
+        stage.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        stage.backgroundColor = bgColor
+        contentVC.view.addSubview(stage)
+        let image = stage.picture
 
         // Transparent source view over the Player's cover (no visible box). iOS uses it as the anchor for the
         // PiP window and needs it in the window hierarchy before PiP can open.
@@ -220,8 +238,10 @@ final class PipController: NSObject, AVPictureInPictureControllerDelegate {
         controller = pip
         videoCallVC = contentVC
         imageView = image
+        self.stage = stage
         sourceView = src
         armed = true
+        applyShape()
 
         lastFrameKey = ""
         lastPlaying = nil
@@ -248,9 +268,25 @@ final class PipController: NSObject, AVPictureInPictureControllerDelegate {
         if wasOn { notifyState() }
     }
 
+    // Nothing is drawn while armed in the foreground, so the last frame is old. Draw the current one as the app
+    // starts to leave, before iOS shows the window; otherwise it opened on an earlier lyric line.
+    @objc private func appWillResignActive() {
+        guard armed, controller != nil else { return }
+        redrawNow()
+        startTimer(interval: 1.0 / 60)
+    }
+
+    // A fresh frame with the lyrics already in place (no glide from where they were last drawn).
+    private func redrawNow() {
+        rowsKey = ""
+        glideStart = nil
+        lastFrameKey = ""
+        tick()
+    }
+
     @objc private func appDidEnterBackground() {
         guard armed, controller != nil else { return }
-        startTimer(interval: 0.0333)
+        startTimer(interval: 1.0 / 60)
         tick()
         beginBackgroundAttempts()
     }
@@ -331,6 +367,7 @@ final class PipController: NSObject, AVPictureInPictureControllerDelegate {
     }
 
     private func stopTimer() {
+        wantsLevels?(false)
         timer?.cancel()
         timer = nil
         timerInterval = 0
@@ -351,7 +388,8 @@ final class PipController: NSObject, AVPictureInPictureControllerDelegate {
         willStartSeen = false
         stoppingForForeground = false
         restoreRequested = false
-        imageView?.removeFromSuperview()
+        stage?.removeFromSuperview()
+        stage = nil
         imageView = nil
         videoCallVC = nil
         sourceView?.removeFromSuperview()
@@ -368,13 +406,14 @@ final class PipController: NSObject, AVPictureInPictureControllerDelegate {
     }
 
     private func startTimer(interval: Double) {
+        wantsLevels?(showViz)
         if timer != nil, abs(timerInterval - interval) < 0.001 { return }
         timer?.cancel()
-        let ms = max(1, Int(interval * 1000))
+        let step = max(1_000_000, Int(interval * 1_000_000_000))
         let source = DispatchSource.makeTimerSource(queue: .main)
         source.schedule(deadline: .now() + (interval > 0.2 ? interval : 0.05),
-                        repeating: .milliseconds(ms),
-                        leeway: .milliseconds(interval > 0.2 ? 100 : 8))
+                        repeating: .nanoseconds(step),
+                        leeway: .milliseconds(interval > 0.2 ? 100 : 1))
         source.setEventHandler { [weak self] in self?.tick() }
         source.resume()
         timer = source
@@ -385,6 +424,10 @@ final class PipController: NSObject, AVPictureInPictureControllerDelegate {
 
     private func tick() {
         guard imageView != nil else { return }
+        // Layer moves must land at once: Core Animation's own easing on top of the glide would smear it.
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        defer { CATransaction.commit() }
         // While a song is loading the engine names none: the last frame's song stays up.
         guard let n = now?() ?? lastNow else {
             if lastFrameKey.isEmpty { renderEmpty(); lastFrameKey = "empty" }
@@ -395,11 +438,21 @@ final class PipController: NSObject, AVPictureInPictureControllerDelegate {
 
         let side = outputSide
         let song = songs[n.id]
+        if mode == .simple {
+            let text = simpleText(n, song)
+            let key = "simple|\(optionsVersion)|\(text.main)|\(text.next)"
+            if key == lastFrameKey && Date().timeIntervalSince(lastFrameAt) < 1 { return }
+            lastFrameKey = key
+            lastFrameAt = Date()
+            stage?.clearRows()
+            stage?.setBars([], color: litColor)
+            imageView?.image = renderSimple(text)
+            return
+        }
         let hasLyrics = mode != .cover && (song?.lines.contains { !$0.text.isEmpty } ?? false)
         let coverURI = song?.cover ?? n.artwork
 
         var activeLine = -1
-        var gliding = false
         if hasLyrics, let song = song {
             let at = n.position + song.offset
             var raw = -1
@@ -413,6 +466,7 @@ final class PipController: NSObject, AVPictureInPictureControllerDelegate {
                 let sameSong = rowsKey.hasPrefix("\(n.id)|")
                 rowsKey = key
                 buildRows(song.lines, side: side)
+                stage?.clearRows()
                 let target = scrollTarget(for: activeLine, raw: raw, side: side)
                 if !sameSong { glideStart = nil; scroll = target }
                 glideTo = target
@@ -432,12 +486,12 @@ final class PipController: NSObject, AVPictureInPictureControllerDelegate {
         } else {
             rowsKey = ""
             glideStart = nil
+            stage?.clearRows()
         }
         if let start = glideStart {
             let t = min(1, max(0, CGFloat(Date().timeIntervalSince(start) / glideSeconds)))
             let eased = t * t * (3 - 2 * t)
             scroll = glideFrom + (glideTo - glideFrom) * eased
-            gliding = true
             if t >= 1 { glideStart = nil; scroll = glideTo }
         }
 
@@ -455,17 +509,103 @@ final class PipController: NSObject, AVPictureInPictureControllerDelegate {
             coverImage = baseCover
         }
 
-        let key = "\(n.id)|\(songsVersion)|\(optionsVersion)|\(activeLine)|\(drawCover)|\(coverImage != nil)|\(lyrics)|\(Int(side))"
-        // Redrawn on a change, while a line is moving, and once a second so the window never goes stale.
-        if key == lastFrameKey && !gliding && Date().timeIntervalSince(lastFrameAt) < 1 { return }
+        if showViz {
+            stepViz()
+            stage?.setBars(vizShown, color: litColor)
+        } else {
+            stage?.setBars([], color: litColor)
+        }
+        if lyrics {
+            showRows(side: side, activeLine: activeLine)
+        }
+
+        // The background is only redrawn when it changes; once a second otherwise, but never in the middle of a glide.
+        let key = "\(n.id)|\(songsVersion)|\(optionsVersion)|\(drawCover)|\(coverImage != nil)|\(underLyrics && useDim)|\(Int(side))|\(coverURI ?? "")"
+        if key == lastFrameKey && (glideStart != nil || Date().timeIntervalSince(lastFrameAt) < 1) { return }
         lastFrameKey = key
         lastFrameAt = Date()
-        let image = render(side: side, cover: coverImage, drawCover: drawCover, underLyrics: underLyrics, useDim: useDim,
-                           lyrics: lyrics, activeLine: activeLine, scroll: scroll)
-        imageView?.image = image
+        imageView?.image = render(side: side, cover: coverImage, drawCover: drawCover, dim: underLyrics && useDim)
+    }
+
+    // Eases the bars toward the engine's readings (quick up, slower down), the same speeds as in the app.
+    private func stepViz() {
+        let now = Date()
+        let dt = min(0.1, max(0.001, now.timeIntervalSince(lastVizAt)))
+        lastVizAt = now
+        let up = CGFloat(1 - exp(-dt / 0.03)), down = CGFloat(1 - exp(-dt / 0.16))
+        let bands = (lastPlaying ?? false) ? (levels?() ?? []) : []
+        for i in 0..<vizShown.count {
+            var want: CGFloat = 0
+            if bands.count > 1 {
+                let pos = Double(i) / Double(vizShown.count - 1) * Double(bands.count - 1)
+                let a = Int(pos), b = min(bands.count - 1, a + 1)
+                let f = pos - Double(a)
+                want = CGFloat(bands[a] * (1 - f) + bands[b] * f)
+            }
+            vizShown[i] += (want - vizShown[i]) * (want > vizShown[i] ? up : down)
+        }
+    }
+
+    // Simplified: the current line large, the next one small underneath. Title and artist when there are no lyrics.
+    private func simpleText(_ n: PipNow, _ song: Song?) -> (main: String, next: String) {
+        guard let song = song, song.lines.contains(where: { !$0.text.isEmpty }) else { return (n.title, n.artist) }
+        let at = n.position + song.offset
+        var raw = -1
+        for (i, line) in song.lines.enumerated() {
+            if line.time <= at { raw = i } else { break }
+        }
+        let next = song.lines.dropFirst(raw + 1).first(where: { !$0.text.isEmpty })?.text ?? ""
+        if raw < 0 { return ("\u{266a}", next) }
+        let line = song.lines[raw]
+        if !line.text.isEmpty { return (line.text, next) }
+        if line.isRow { return ("\u{266a}", next) }
+        // A short breath between lines: the last line stays up.
+        return (song.lines.prefix(raw).last(where: { !$0.text.isEmpty })?.text ?? "\u{266a}", next)
+    }
+
+    private func renderSimple(_ text: (main: String, next: String)) -> UIImage {
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        format.opaque = true
+        let size = CGSize(width: outputSide, height: outputSide / 3)
+        let width = size.width - 40
+        return UIGraphicsImageRenderer(size: size, format: format).image { rctx in
+            rctx.cgContext.setFillColor(bgColor.cgColor)
+            rctx.cgContext.fill(CGRect(origin: .zero, size: size))
+            let paragraph = NSMutableParagraphStyle()
+            paragraph.alignment = .center
+            paragraph.lineBreakMode = .byWordWrapping
+            let nextHeight: CGFloat = text.next.isEmpty ? 0 : 54
+            let gap: CGFloat = text.next.isEmpty ? 0 : 14
+            let mainRoom: CGFloat = 276 - nextHeight - gap
+            var fontSize: CGFloat = 76
+            var attrs: [NSAttributedString.Key: Any] = [:]
+            var height: CGFloat = 0
+            repeat {
+                attrs = [.font: UIFont.systemFont(ofSize: fontSize, weight: .heavy), .foregroundColor: litColor, .paragraphStyle: paragraph]
+                height = (text.main as NSString).boundingRect(with: CGSize(width: width, height: 10000),
+                                                              options: [.usesLineFragmentOrigin], attributes: attrs, context: nil).height
+                fontSize -= 4
+            } while height > mainRoom && fontSize >= 36
+            let drawn = min(ceil(height), mainRoom)
+            // The middle of the whole block (current and next line) sits in the middle of the strip.
+            let top = (size.height - drawn - gap - nextHeight) / 2
+            (text.main as NSString).draw(with: CGRect(x: 20, y: top, width: width, height: drawn + 2),
+                                         options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine], attributes: attrs, context: nil)
+            if !text.next.isEmpty {
+                let one = NSMutableParagraphStyle()
+                one.alignment = .center
+                one.lineBreakMode = .byTruncatingTail
+                (text.next as NSString).draw(in: CGRect(x: 20, y: top + drawn + gap, width: width, height: nextHeight), withAttributes: [
+                    .font: UIFont.systemFont(ofSize: 42, weight: .semibold), .foregroundColor: dimColor, .paragraphStyle: one,
+                ])
+            }
+        }
     }
 
     private func renderEmpty() {
+        stage?.clearRows()
+        stage?.setBars([], color: litColor)
         let side = outputSide
         let format = UIGraphicsImageRendererFormat()
         format.scale = 1
@@ -532,8 +672,7 @@ final class PipController: NSObject, AVPictureInPictureControllerDelegate {
         return max(0, row.top + lh / 2 - middle)
     }
 
-    private func render(side: CGFloat, cover: UIImage?, drawCover: Bool, underLyrics: Bool, useDim: Bool,
-                        lyrics: Bool, activeLine: Int, scroll: CGFloat) -> UIImage {
+    private func render(side: CGFloat, cover: UIImage?, drawCover: Bool, dim: Bool) -> UIImage {
         let format = UIGraphicsImageRendererFormat()
         format.scale = 1
         format.opaque = true
@@ -544,91 +683,62 @@ final class PipController: NSObject, AVPictureInPictureControllerDelegate {
             ctx.setFillColor(bgColor.cgColor)
             ctx.fill(full)
             if drawCover {
-                ctx.saveGState()
-                let radius: CGFloat = coverShape == "square" ? 0 : (side * 0.22).rounded()
-                ctx.addPath(UIBezierPath(roundedRect: full, cornerRadius: radius).cgPath)
-                ctx.clip()
+                // Edge to edge: iOS already rounds the PiP window. The Player's cover shape on top of that left
+                // big dark corners.
                 ctx.setFillColor(surfaceColor.cgColor)
                 ctx.fill(full)
                 if let cover = cover {
                     drawAspectFill(cover, in: full)
                 }
-                if underLyrics && useDim {
+                if dim {
                     ctx.setFillColor(UIColor(white: 0, alpha: 0.5).cgColor)
                     ctx.fill(full)
                 }
-                ctx.restoreGState()
-            }
-            if lyrics {
-                let lyricImage = renderLyrics(side: side, activeLine: activeLine, scroll: scroll)
-                lyricImage.draw(in: full)
             }
         }
     }
 
-    private func renderLyrics(side: CGFloat, activeLine: Int, scroll: CGFloat) -> UIImage {
+    // Each lyric row is drawn once and then only moved, which keeps the glide smooth.
+    private func showRows(side: CGFloat, activeLine: Int) {
+        let scale = pixelScale(side)
+        let padH = lyricPadH * scale
+        let pad = ceil(8 * scale)
+        let textWidth = max(1, side - 2 * padH)
+        // Rows up to half a window away are drawn ahead, so none appears late.
+        let near = rows.filter { !$0.text.isEmpty && $0.top + $0.height - scroll > -side / 2 && $0.top - scroll < side * 1.5 }
+        let items = near.map { row in
+            (id: row.index,
+             frame: CGRect(x: padH - pad, y: row.top - pad, width: textWidth + 2 * pad, height: row.height + 4 + 2 * pad),
+             lit: row.index == activeLine)
+        }
+        // Same top / bottom fade as the Player: 160 px (at most 40% of the box) at each edge.
+        let fadePts = min(160, max(12, coverPoints * 0.4))
+        stage?.setRows(items, scroll: scroll, fade: min(0.5, fadePts / max(1, coverPoints))) { [weak self] id, lit, size in
+            guard let self = self, let row = self.rows.first(where: { $0.index == id }) else { return nil }
+            return self.renderRow(row.text, lit: lit, size: size, pad: pad, scale: scale)
+        }
+    }
+
+    private func renderRow(_ text: String, lit: Bool, size: CGSize, pad: CGFloat, scale: CGFloat) -> CGImage? {
+        let lh = lyricLineHeight * scale
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.alignment = .center
+        paragraph.minimumLineHeight = lh
+        paragraph.maximumLineHeight = lh
+        paragraph.lineBreakMode = .byWordWrapping
+        let attrs: [NSAttributedString.Key: Any] = [
+            .font: UIFont.systemFont(ofSize: lyricFontSize * scale, weight: .heavy),
+            .foregroundColor: lit ? litColor : dimColor,
+            .paragraphStyle: paragraph,
+        ]
         let format = UIGraphicsImageRendererFormat()
         format.scale = 1
         format.opaque = false
-        let renderer = UIGraphicsImageRenderer(size: CGSize(width: side, height: side), format: format)
-        return renderer.image { rctx in
-            let ctx = rctx.cgContext
-            let scale = pixelScale(side)
-            let fs = lyricFontSize * scale
-            let lh = lyricLineHeight * scale
-            let padH = lyricPadH * scale
-            let font = UIFont.systemFont(ofSize: fs, weight: .heavy)
-            let paragraph = NSMutableParagraphStyle()
-            paragraph.alignment = .center
-            paragraph.minimumLineHeight = lh
-            paragraph.maximumLineHeight = lh
-            paragraph.lineBreakMode = .byWordWrapping
-            let textWidth = max(1, side - 2 * padH)
-            for row in rows where !row.text.isEmpty {
-                let y = row.top - scroll
-                if y > side || y + row.height < 0 { continue }
-                let color = row.index == activeLine ? litColor : dimColor
-                let attrs: [NSAttributedString.Key: Any] = [
-                    .font: font,
-                    .foregroundColor: color,
-                    .paragraphStyle: paragraph,
-                ]
-                ctx.saveGState()
-                ctx.setShadow(offset: .zero, blur: 4 * scale, color: bgColor.cgColor)
-                (row.text as NSString).draw(with: CGRect(x: padH, y: y, width: textWidth, height: row.height + 4),
-                                            options: [.usesLineFragmentOrigin, .usesFontLeading],
-                                            attributes: attrs,
-                                            context: nil)
-                ctx.restoreGState()
-            }
-            // Same top / bottom fade as the Player's LyricsFadeMask: a smootherstep alpha gradient, 160 px (at most
-            // 40% of the box) at each edge, applied to the text only with a destination-in pass.
-            let fadePts = min(160, max(12, coverPoints * 0.4))
-            let f = min(0.5, fadePts / max(1, coverPoints))
-            var smooth: [CGFloat] = []
-            for i in 0...12 {
-                let t = CGFloat(i) / 12
-                smooth.append(t * t * t * (t * (6 * t - 15) + 10))
-            }
-            var locations: [CGFloat] = []
-            var alphas: [CGFloat] = []
-            for i in 0...12 {
-                locations.append(f * CGFloat(i) / 12)
-                alphas.append(smooth[i])
-            }
-            for i in 0...12 {
-                locations.append(1 - f + f * CGFloat(i) / 12)
-                alphas.append(smooth[12 - i])
-            }
-            let space = CGColorSpaceCreateDeviceRGB()
-            let colors: [CGColor] = alphas.compactMap { CGColor(colorSpace: space, components: [1, 1, 1, $0]) }
-            if colors.count == alphas.count, let gradient = CGGradient(colorsSpace: space, colors: colors as CFArray, locations: locations) {
-                ctx.saveGState()
-                ctx.setBlendMode(.destinationIn)
-                ctx.drawLinearGradient(gradient, start: CGPoint(x: 0, y: 0), end: CGPoint(x: 0, y: side), options: [])
-                ctx.restoreGState()
-            }
-        }
+        return UIGraphicsImageRenderer(size: size, format: format).image { rctx in
+            rctx.cgContext.setShadow(offset: .zero, blur: 4 * scale, color: bgColor.cgColor)
+            (text as NSString).draw(with: CGRect(x: pad, y: pad, width: size.width - 2 * pad, height: size.height - 2 * pad),
+                                    options: [.usesLineFragmentOrigin, .usesFontLeading], attributes: attrs, context: nil)
+        }.cgImage
     }
 
     private func drawAspectFill(_ image: UIImage, in rect: CGRect) {
@@ -738,7 +848,7 @@ final class PipController: NSObject, AVPictureInPictureControllerDelegate {
             controller?.stopPictureInPicture()
         } else {
             stoppingForForeground = false
-            startTimer(interval: 0.0333)
+            startTimer(interval: 1.0 / 60)
         }
     }
 
@@ -799,5 +909,108 @@ final class PipController: NSObject, AVPictureInPictureControllerDelegate {
         restoreRequested = true
         log("[PIP] restore button tapped")
         completionHandler(true)
+    }
+}
+
+// The window's contents, laid out on a fixed size canvas and scaled to whatever size iOS gives the window:
+// a still background, the visualizer bars, and the lyric rows under a soft top and bottom fade.
+final class PipStage: UIView {
+    let picture = UIImageView()
+    private let canvas = UIView()
+    private var fillsWindow = true
+    private let bars: [CALayer] = (0..<8).map { _ in CALayer() }
+    private let lyrics = CALayer()
+    private let host = CALayer()
+    private let fadeMask = CAGradientLayer()
+    private var rowLayers: [Int: (layer: CALayer, lit: Bool)] = [:]
+    private var fadeShare: CGFloat = -1
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        clipsToBounds = true
+        addSubview(canvas)
+        canvas.addSubview(picture)
+        for bar in bars {
+            bar.isHidden = true
+            canvas.layer.addSublayer(bar)
+        }
+        lyrics.addSublayer(host)
+        lyrics.mask = fadeMask
+        canvas.layer.addSublayer(lyrics)
+    }
+
+    required init?(coder: NSCoder) { fatalError("not used") }
+
+    func setCanvas(_ size: CGSize, fill: Bool) {
+        fillsWindow = fill
+        canvas.bounds = CGRect(origin: .zero, size: size)
+        picture.frame = canvas.bounds
+        lyrics.frame = canvas.bounds
+        fadeMask.frame = canvas.bounds
+        setNeedsLayout()
+        layoutIfNeeded()
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        let size = canvas.bounds.size
+        guard size.width > 0, size.height > 0 else { return }
+        let x = bounds.width / size.width, y = bounds.height / size.height
+        let s = fillsWindow ? max(x, y) : min(x, y)
+        canvas.transform = CGAffineTransform(scaleX: s, y: s)
+        canvas.center = CGPoint(x: bounds.midX, y: bounds.midY)
+    }
+
+    // Empty levels hide the bars.
+    func setBars(_ levels: [CGFloat], color: UIColor) {
+        let side = canvas.bounds.width
+        let gap = side / 180
+        let width = (side - gap * CGFloat(bars.count - 1)) / CGFloat(bars.count)
+        for (i, bar) in bars.enumerated() {
+            bar.isHidden = i >= levels.count
+            if bar.isHidden { continue }
+            let height = side * (0.06 + levels[i] * 0.84)
+            bar.backgroundColor = color.withAlphaComponent(0.37).cgColor
+            bar.frame = CGRect(x: CGFloat(i) * (width + gap), y: canvas.bounds.height - height, width: width, height: height)
+        }
+    }
+
+    func setRows(_ items: [(id: Int, frame: CGRect, lit: Bool)], scroll: CGFloat, fade: CGFloat,
+                 draw: (Int, Bool, CGSize) -> CGImage?) {
+        if fade != fadeShare {
+            fadeShare = fade
+            var locations: [NSNumber] = []
+            var colors: [CGColor] = []
+            func smooth(_ t: CGFloat) -> CGFloat { return t * t * t * (t * (6 * t - 15) + 10) }
+            for i in 0...12 {
+                locations.append(NSNumber(value: Double(fade * CGFloat(i) / 12)))
+                colors.append(UIColor(white: 0, alpha: smooth(CGFloat(i) / 12)).cgColor)
+            }
+            for i in 0...12 {
+                locations.append(NSNumber(value: Double(1 - fade + fade * CGFloat(i) / 12)))
+                colors.append(UIColor(white: 0, alpha: smooth(1 - CGFloat(i) / 12)).cgColor)
+            }
+            fadeMask.colors = colors
+            fadeMask.locations = locations
+        }
+        let keep = Set(items.map { $0.id })
+        for (id, entry) in rowLayers where !keep.contains(id) {
+            entry.layer.removeFromSuperlayer()
+            rowLayers[id] = nil
+        }
+        for item in items {
+            if let entry = rowLayers[item.id], entry.lit == item.lit { continue }
+            let layer = rowLayers[item.id]?.layer ?? CALayer()
+            layer.frame = item.frame
+            layer.contents = draw(item.id, item.lit, item.frame.size)
+            if layer.superlayer == nil { host.addSublayer(layer) }
+            rowLayers[item.id] = (layer, item.lit)
+        }
+        host.frame = CGRect(x: 0, y: -scroll, width: canvas.bounds.width, height: canvas.bounds.height)
+    }
+
+    func clearRows() {
+        for entry in rowLayers.values { entry.layer.removeFromSuperlayer() }
+        rowLayers = [:]
     }
 }

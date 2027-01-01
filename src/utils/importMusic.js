@@ -9,7 +9,8 @@ const extOf = (name) => { const i = name.lastIndexOf('.'); return i >= 0 ? name.
 const EXTRA_EXT = new Set(['lrc', 'jpg', 'jpeg', 'png', 'webp']);
 // Folder names the library scan ignores (see files.js): a playlist with one of these names would be invisible.
 const HIDDEN_FOLDERS = new Set(['Application Support', 'Caches', 'Cookies', 'Preferences', 'Saved Application State', 'SystemData', 'tmp', 'Library']);
-const cleanName = (n) => String(n || '').replace(/[\/\\:*?"<>|\u0000-\u001f]/g, '_').replace(/^\.+/, '').trim();
+// eslint-disable-next-line no-control-regex -- control characters are exactly what this sanitizer strips
+const cleanName = (n) => String(n || '').replace(/[/\\:*?"<>|\u0000-\u001f]/g, '_').replace(/^\.+/, '').trim();
 
 // folderName: playlist folder to put the songs in ('' = Documents itself, shows in All Songs only).
 // Resolves { copied, skipped, failed, added } or null if the picker was cancelled / unavailable.

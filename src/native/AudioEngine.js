@@ -1,15 +1,9 @@
 // Thin wrapper around the native AudioEngine module (see
-// ios/AudioEngine.swift), shaped to mirror react-native-track-player's
-// surface as closely as reasonable so PlaybackService.js/
-// PlaybackContext.js can eventually swap their `import TrackPlayer, {
-// Event, State, RepeatMode } from 'react-native-track-player'` for
-// `import AudioEngine, { Event, State, RepeatMode } from
-// '../native/AudioEngine'` with minimal call-site changes.
-//
-// Not wired into PlaybackService.js/PlaybackContext.js yet on purpose —
-// those files are shared with the other in-progress chat, per the
-// original handoff doc's boundary note. This file exists standalone
-// until you're ready to do that swap deliberately.
+// ios/SySlate/AudioEngine.swift), shaped to mirror react-native-track-player's
+// old surface so PlaybackService.js and PlaybackContext.js could move off it
+// without rewriting every call site. It is now the active playback engine, not
+// a standalone draft: keep method names, event payloads and enum values in
+// sync with AudioEngine.swift / AudioEngine.m.
 
 import { NativeModules, NativeEventEmitter, AppState } from 'react-native';
 import { useEffect, useState } from 'react';
@@ -52,6 +46,7 @@ export const Event = {
     DebugLog: 'DebugLog',
     // Eight loudness readings for the song-list visualizer, only sent while it is on.
     VizLevels: 'VizLevels',
+    SleepAtEndFired: 'SleepAtEndFired',
     // A Siri / Shortcuts command for the library (play a playlist, queue a song, ...) is waiting: ask takeSiriPending().
     SiriCommand: 'SiriCommand',
 };
@@ -173,6 +168,7 @@ const AudioEngine = {
     scratchResumePlay: () => { try { NativeAudioEngine.scratchResumePlay(); } catch (e) { } },
     // Stereo width (0 to 2, 1 = as recorded) and balance (-1 left to 1 right, 0 = centre).
     setSpatial: (width, balance) => { try { NativeAudioEngine.setSpatial(width, balance); } catch (e) { } },
+    setStopAtTrackEnd: (on) => { try { NativeAudioEngine.setStopAtTrackEnd(!!on); } catch (e) { } },
     setVisualizerEnabled: (on) => { try { NativeAudioEngine.setVisualizerEnabled(!!on); } catch (e) { } },
     scratchPrefetch: (on) => { try { NativeAudioEngine.scratchPrefetch(!!on); } catch (e) { } },
     scratchEnd: () => NativeAudioEngine.scratchEnd(),

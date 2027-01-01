@@ -179,7 +179,7 @@ export async function scanLibrary() {
     // (big) tag cache and the settings load while the folder is being read.
     const tagCacheReady = preloadTagCache().catch(() => { });
     const settingsReady = Promise.all([getAlbumFromFolder(), getArtistSeparator(), getPlaylistOrder()]);
-    let items = [];
+    let items;
     try {
         items = await FileSystem.readDirectoryAsync(base);
     } catch (e) {

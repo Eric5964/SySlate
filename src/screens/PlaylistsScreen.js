@@ -9,7 +9,7 @@ import { useNavigation, useFocusEffect, useScrollToTop } from '@react-navigation
 import { LibraryContext } from '../context/LibraryContext';
 import { useTheme } from '../context/ThemeContext';
 import { usePreferences } from '../context/PreferencesContext';
-import { squircle, cardRadius } from '../utils/squircle';
+import { squircle } from '../utils/squircle';
 import { useCorners } from '../utils/corners';
 import { DRAG_HOLD_MS } from '../utils/holdTiming';
 import DimPressable, { DIM_COLOR } from '../components/DimPressable';
@@ -631,8 +631,7 @@ export default function PlaylistsScreen() {
     const changeCover = async (item) => {
         const result = await pickImage('Allow Photos access in Settings to set a playlist cover.', {
             mediaTypes: ImagePicker.MediaTypeOptions.Images,
-            allowsEditing: true,
-            aspect: [1, 1],
+            // No crop step: it forces iOS's old picker, which takes seconds to appear. Covers are drawn center-cropped.
             // Same as PlaylistDetailScreen's own cover picker — see its
             // comment.
             quality: 0.4,

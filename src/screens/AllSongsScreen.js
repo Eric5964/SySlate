@@ -282,10 +282,8 @@ export default function AllSongsScreen() {
 
             {/* Search with Sort right beside it; the sort choices open
                 underneath the search bar. */}
-            {true && (
             <View style={[s.searchBlock, showSort && { paddingBottom: 0 }]}>
                 <View style={s.searchRow}>
-                    {true ? (
                     <View style={{ flex: 1, justifyContent: 'center' }}>
                         <TextInput
                             style={[s.searchBar, { borderRadius: corner('search', 10), backgroundColor: topBarColor ? base.bg : base.surface, color: base.text }]}
@@ -299,7 +297,6 @@ export default function AllSongsScreen() {
                             </TouchableOpacity>
                         )}
                     </View>
-                    ) : <View style={{ flex: 1 }} />}
                     <TouchableOpacity style={[s.sortBtn, { borderRadius: corner('button', 10) }, topBarColor && { backgroundColor: base.bg }]} onPress={() => setShowSort(v => !v)} hitSlop={SORT_HIT}>
                         <Text style={[s.sortBtnText, { color: theme.accent }]} numberOfLines={1}>{sortLabel}</Text>
                     </TouchableOpacity>
@@ -320,7 +317,6 @@ export default function AllSongsScreen() {
                     </View>
                 )}
             </View>
-            )}
             </View>
 
             {allSongs.length === 0 ? (

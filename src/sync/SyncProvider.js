@@ -5,7 +5,7 @@ import * as FileSystem from 'expo-file-system';
 import model from './model';
 import merge from './merge';
 import clock from './clock';
-import { STORAGE_KEYS, DEFAULTS } from './keys';
+import { DEFAULTS } from './keys';
 import { computeTransportConfig } from './gate';
 import {
     loadPrefs, setPref, ensureDeviceId, defaultDeviceName, loadPersisted,
@@ -13,7 +13,7 @@ import {
     clearSyncState, SYNC_PEER_SECRET_PREFIX,
 } from './store';
 import { SyncNative, isAvailable, subscribe, EVENTS } from './native';
-import { hashSong, hashLibrary } from './hash';
+import { hashSong } from './hash';
 import { getLocalPlayCount, applyTotalsToLocal, repairPlayCounts } from './playcounts';
 import { slog, serr } from './syncLog';
 import { setSyncPlaybackHooks } from './playbackHook';
@@ -932,7 +932,7 @@ export function SyncProvider({ children }) {
                     send(peerId, { t: 'lyricsResponse', trackHash: hash, entries: null, error: 'trackMissingLocally' });
                     return;
                 }
-                let entries = null;
+                let entries;
                 try { entries = await getLyrics(song); } catch { entries = null; }
                 send(peerId, { t: 'lyricsResponse', trackHash: hash, entries: entries || null });
                 return;
@@ -1125,7 +1125,7 @@ export function SyncProvider({ children }) {
                         ident.name = data.deviceName;
                     }
                 }
-                let msg = null;
+                let msg;
                 try {
                     msg = typeof data.json === 'string' ? JSON.parse(data.json) : data.json;
                 } catch { return; }
@@ -1590,7 +1590,7 @@ export function SyncProvider({ children }) {
         if (lyricsByHashRef.current[hash]) return;
         const song = hashToSongRef.current[hash];
         if (song) {
-            let entries = null;
+            let entries;
             try { entries = await getLyrics(song); } catch { entries = null; }
             if (entries && entries.length) {
                 const next = { ...lyricsByHashRef.current, [hash]: { entries, source: 'local' } };

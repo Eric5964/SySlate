@@ -73,7 +73,7 @@ export async function applyTotalsToLocal({ totals, hashToSong, lastAppliedTotal,
         if (!song) { pending++; continue; }
         let prev = lastAppliedTotal[hash];
         if (!Number.isFinite(prev)) {
-            let localCount = 0;
+            let localCount;
             try {
                 localCount = (await ensureBaseline(hash, song)) || 0;
             } catch { localCount = 0; }

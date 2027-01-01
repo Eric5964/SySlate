@@ -33,6 +33,7 @@ import { getLyrics } from '../utils/lyrics';
 import { getProgressSeed, setProgressSeed } from '../utils/progressSeed';
 import { setVizPending, clearVizPending } from '../utils/vizPending';
 import { logWake } from '../utils/wakeWindow';
+import { alignPriority } from '../utils/priorityAlign';
 
 const Ctx = createContext(null);
 
@@ -741,31 +742,26 @@ export function PlaybackProvider({ children, engineReady = true, onRestored, onR
     // sleepTimerEndAt is a real epoch timestamp (not "minutes remaining")
     // so the UI can compute a live countdown itself without this context
     // needing to tick every second.
-    // sleepAtTrackEndRef mirrors sleepAtTrackEnd for the track-change handler
-    // below (a listener registered once, so it can't read fresh state). It's
-    // written directly in the setters, not only by the effect: the effect runs
-    // after the render commits, and a song can genuinely end inside that window
-    // (the whole point of "pause at the end of this track" is that you arm it
-    // right as the track is finishing), which used to leave the handler reading
-    // a stale `false` and letting the next track play. The effect stays as a
-    // backstop so the two can't drift.
     const [sleepTimerEndAt, setSleepTimerEndAt] = useState(null);
     const [sleepAtTrackEnd, setSleepAtTrackEnd] = useState(false);
-    const sleepAtTrackEndRef = useRef(false);
-    useEffect(() => { sleepAtTrackEndRef.current = sleepAtTrackEnd; }, [sleepAtTrackEnd]);
+    // The engine does the stopping; this only takes the "on" mark off once it has.
+    useEffect(() => {
+        const sub = AudioEngine.addEventListener(Event.SleepAtEndFired, () => setSleepAtTrackEnd(false));
+        return () => sub.remove();
+    }, []);
     const sleepTimerTimeoutRef = useRef(null);
 
     const cancelSleepTimer = useCallback(() => {
         clearTimeout(sleepTimerTimeoutRef.current);
         sleepTimerTimeoutRef.current = null;
-        sleepAtTrackEndRef.current = false;
+        AudioEngine.setStopAtTrackEnd(false);
         setSleepTimerEndAt(null);
         setSleepAtTrackEnd(false);
     }, []);
 
     const setSleepTimer = useCallback((minutes) => {
         clearTimeout(sleepTimerTimeoutRef.current);
-        sleepAtTrackEndRef.current = false;
+        AudioEngine.setStopAtTrackEnd(false);
         setSleepAtTrackEnd(false);
         const endAt = Date.now() + minutes * 60000;
         setSleepTimerEndAt(endAt);
@@ -778,7 +774,7 @@ export function PlaybackProvider({ children, engineReady = true, onRestored, onR
     const setSleepTimerAtTrackEnd = useCallback(() => {
         clearTimeout(sleepTimerTimeoutRef.current);
         sleepTimerTimeoutRef.current = null;
-        sleepAtTrackEndRef.current = true;
+        AudioEngine.setStopAtTrackEnd(true);
         setSleepTimerEndAt(null);
         setSleepAtTrackEnd(true);
     }, []);
@@ -997,11 +993,6 @@ export function PlaybackProvider({ children, engineReady = true, onRestored, onR
                 // which is why closing the app resumed a stale song/queue.
                 saveSessionRef.current?.();
                 topUpQueueIfNeeded();
-                if (sleepAtTrackEndRef.current) {
-                    sleepAtTrackEndRef.current = false;
-                    setSleepAtTrackEnd(false);
-                    pauseWithRamp();
-                }
             } catch { }
         });
         return () => sub.remove();
@@ -1031,6 +1022,17 @@ export function PlaybackProvider({ children, engineReady = true, onRestored, onR
         addQueueLockRef.current = next;
         return next;
     };
+    // A leftover entry in the Priority list made it count one more song than was there, and new songs then landed in
+    // Up Next. The list is checked against the real queue before its length is used (not while a rebuild is running).
+    const syncPriority = async (currentIndex) => {
+        if (!priorityRef.current.length || queueRebuildRef.current) return;
+        const queue = await AudioEngine.getQueue();
+        const kept = alignPriority(priorityRef.current, queue, currentIndex);
+        if (kept.length === priorityRef.current.length) return;
+        console.log(`[QUEUE] dropped ${priorityRef.current.length - kept.length} leftover Priority entries`);
+        priorityRef.current = kept;
+        setPriorityQueue(kept);
+    };
     const addToQueue = useCallback((song, sourceName) => {
         if (sourceName && song?.id) queueSourceRef.current[song.id] = sourceName;
         const run = async () => {
@@ -1047,6 +1049,7 @@ export function PlaybackProvider({ children, engineReady = true, onRestored, onR
                 // an enclosing FlatList's scroll recognizer, which a queue
                 // list always is) — fixed there with a per-gesture latch
                 // instead.
+                await syncPriority(currentIndex);
                 let priority = priorityRef.current;
                 const insertAt = currentIndex + 1 + priority.length;
                 await AudioEngine.add(stampQid(song), insertAt);
@@ -1142,6 +1145,7 @@ export function PlaybackProvider({ children, engineReady = true, onRestored, onR
             // from under the surviving copy. Promoting something already in
             // Priority isn't a meaningful action, so this now no-ops
             // instead of duplicating.
+            await syncPriority(currentIndex);
             const priorityEnd = currentIndex + 1 + priorityRef.current.length;
             if (realIndex < priorityEnd) return { priority: priorityRef.current, insertedAt: null };
             const queue = await AudioEngine.getQueue();
@@ -1176,6 +1180,7 @@ export function PlaybackProvider({ children, engineReady = true, onRestored, onR
             }
             if (realIndex === null || realIndex === undefined || realIndex <= currentIndex) return priorityRef.current;
             await AudioEngine.remove(realIndex);
+            await syncPriority(currentIndex);
             const priorityCount = priorityRef.current.length;
             const priorityEnd = currentIndex + 1 + priorityCount;
             let next = priorityRef.current;
@@ -1223,6 +1228,7 @@ export function PlaybackProvider({ children, engineReady = true, onRestored, onR
             const queue = await AudioEngine.getQueue();
             const track = queue[fromReal];
             if (!track) return priorityRef.current;
+            await syncPriority(currentIndex);
             const pc = priorityRef.current.length;
             const pStart = currentIndex + 1;
             const wasPriority = fromReal < pStart + pc;

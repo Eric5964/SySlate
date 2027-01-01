@@ -1,3 +1,4 @@
+import { swipeHeld } from '../utils/swipeHold';
 import React, { useEffect, useRef, useState } from 'react';
 import { View, Animated, StyleSheet, AppState } from 'react-native';
 import AudioEngine, { Event, usePlaybackState, State } from '../native/AudioEngine';
@@ -110,6 +111,7 @@ export default function SongVisualizer({ color, backing = true, mode, radius = 0
         let lastT = Date.now();
         const loop = () => {
             const nowMs = Date.now();
+            if (swipeHeld()) { lastT = nowMs; raf = requestAnimationFrame(loop); return; }
             // Time based smoothing (it was a fixed amount per frame, so it looked different at 60 and 120 Hz and
             // jumped when a frame was late): quick to rise, slower to fall.
             const dt = Math.min(0.1, Math.max(0.001, (nowMs - lastT) / 1000));

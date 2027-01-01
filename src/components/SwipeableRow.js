@@ -1,4 +1,4 @@
-import React, { useRef, useEffect } from 'react';
+import React, { useRef, useEffect, useMemo } from 'react';
 import { Animated, Dimensions, Easing, StyleSheet, Text, View } from 'react-native';
 import { PanGestureHandler, State } from 'react-native-gesture-handler';
 import { AddQueueIcon, TrashIcon } from './Icons';
@@ -7,12 +7,26 @@ import { haptic } from '../utils/haptics';
 
 const COMMIT_DISTANCE = 72;
 const MAX_REVEAL = 108;
-// Commit only when the finished swipe is within about 40 degrees of level on the add side (and about 27 on
-// remove). FAIL_Y sets the angle at which the row takes a touch away from the list's scrolling: 4 across
-// before 4 down is up to about 45 degrees. A bigger value makes rows grab steeper scrolls (12 was about 72).
+// Add (right) and remove (left) each have their own recognizer, so their angles can differ. A recognizer takes a
+// touch from the list's scrolling when it travels START across before FAIL_Y up or down: about 45 degrees on both.
+// Add has to start at 4 to beat the screen's back swipe (5). Remove has no such rival, so it starts later and
+// forgives the wobble at the start of a thumb swipe. A finished add has to be within about 40 degrees of level,
+// a finished remove within 45, and a quick flick removes from half the distance.
 const RIGHT_COMMIT_RATIO = 1.2;   // tan(40)
-const LEFT_COMMIT_RATIO = 2.0;    // tan(26.6)
-const FAIL_Y = 4;
+const EASE_IN = 10;
+const STRETCH = 40;
+const REVEAL_FULL = 30;
+const LEFT_COMMIT_RATIO = 1.0;    // tan(45)
+const ADD_START = 4;
+const ADD_FAIL_Y = 4;
+// On a screen with a full width back swipe the row has to hold on as long as that swipe does (it gives up at 20
+// up or down). Letting go earlier did not scroll the list: it handed the touch to the back swipe, so a slightly
+// slanted or quick swipe to add left the playlist. A finished add still has to be within the angle above.
+const ADD_FAIL_Y_OVER_BACK = 20;
+const REMOVE_START = 12;
+const REMOVE_FAIL_Y = 12;
+const FLICK_DISTANCE = 36;
+const FLICK_VELOCITY = 600;
 
 // Strength of each strip of the soft fade behind the Added badge (smoothstep from 0 to 0.62).
 // Radial fade behind the Added badge: stacked ellipses, each a little bigger than the last, all centred on the badge,
@@ -44,6 +58,7 @@ export default function SwipeableRow({
     // default; PlaylistDetailScreen passes the same width as its navigator's
     // gestureResponseDistance.
     edgeExclude = 0,
+    overBackSwipe = false,
     // The row's own background color. While "Added" shows, a layer of this color is put over the text near the
     // badge (and to its right), so the badge stands out without the title having to be cut short all the time.
     dimColor,
@@ -111,6 +126,13 @@ export default function SwipeableRow({
             { useNativeDriver: true }
         )
     ).current;
+    // Each recognizer needs its own event object to drive the same value.
+    const onGestureEventLeft = useRef(
+        Animated.event(
+            [{ nativeEvent: { translationX: translateX } }],
+            { useNativeDriver: true }
+        )
+    ).current;
     // Rotated: the native event is screen-axis, so it is mapped by hand (JS
     // driven; there is no native mapping through a 90 degree transform).
     const onGestureEventRotated = useRef((e) => {
@@ -167,6 +189,9 @@ export default function SwipeableRow({
         const rawDy = e.nativeEvent.translationY || 0;
         const dx = mapLogicalX(rawDx, rawDy);
         const dy = mapLogicalY(rawDx, rawDy);
+        const vx = mapLogicalX(e.nativeEvent.velocityX || 0, e.nativeEvent.velocityY || 0);
+        // The spring back starts at the speed the finger left with, so letting go does not feel like a hand-off.
+        const velocity = Math.max(-1200, Math.min(1200, vx));
         if (dx > COMMIT_DISTANCE && dx > RIGHT_COMMIT_RATIO * Math.abs(dy) && onSwipeRightRef.current) {
             hasFiredRef.current = true;
             // Hide the underlay's icon/label in the same instant the action
@@ -179,10 +204,11 @@ export default function SwipeableRow({
             glowPulse(rightGlow);
             // A list that owns the flash (QueueModal passes onAdded) holds it by key; otherwise use the local one.
             if (onAddedRef.current) { addedTextOpacity.setValue(1); onAddedRef.current(); } else showAddedText();
-            Animated.spring(translateX, { toValue: 0, useNativeDriver: true, friction: 10, tension: 120 }).start();
+            Animated.spring(translateX, { toValue: 0, velocity, useNativeDriver: true, friction: 10, tension: 120 }).start();
             return;
         }
-        if (dx < -COMMIT_DISTANCE && -dx > LEFT_COMMIT_RATIO * Math.abs(dy) && onSwipeLeftRef.current) {
+        const farEnough = dx < -COMMIT_DISTANCE || (dx < -FLICK_DISTANCE && vx < -FLICK_VELOCITY);
+        if (farEnough && -dx > LEFT_COMMIT_RATIO * Math.abs(dy) && onSwipeLeftRef.current) {
             hasFiredRef.current = true;
             // Same clean hand-over on the remove side: the label disappears
             // the moment the row starts sliding away.
@@ -202,44 +228,32 @@ export default function SwipeableRow({
             Animated.timing(translateX, { toValue: -(rotatedRef.current ? (frameRef.current?.width || Dimensions.get('window').width) : Dimensions.get('window').width), duration: 190, easing: Easing.in(Easing.cubic), useNativeDriver: true }).start();
             return;
         }
-        Animated.spring(translateX, { toValue: 0, useNativeDriver: true, friction: 9, tension: 80 }).start();
+        Animated.spring(translateX, { toValue: 0, velocity, useNativeDriver: true, friction: 9, tension: 80 }).start();
     }).current;
 
-    // A small dead zone before ANY visible reaction (position OR underlay)
-    // — natural touch jitter at the very start of a swipe (a few px in the
-    // "wrong" direction before the real direction settles) was enough to
-    // move the row and/or flash the other side's underlay. Both now derive
-    // from ONE adjusted value instead of two separately-thresholded ones —
-    // that mismatch (row already moving while the underlay was still hidden
-    // behind its own threshold, then suddenly appearing) is what read as a
-    // "bump" rather than a clean reveal.
-    const REVEAL_DEADZONE = 10;
-    const REVEAL_FULL = 30;
-    const adjustedX = translateX.interpolate({
-        inputRange: [-1000, -REVEAL_DEADZONE, REVEAL_DEADZONE, 1000],
-        outputRange: [-1000 + REVEAL_DEADZONE, 0, 0, 1000 - REVEAL_DEADZONE],
-    });
-
-    // Clamp/rubber-band via interpolation (native thread).
-    const displayX = adjustedX.interpolate({
-        inputRange: [-300, -MAX_REVEAL, 0, MAX_REVEAL, 300],
-        outputRange: [
-            onSwipeLeft ? -MAX_REVEAL - 40 : 0,
-            onSwipeLeft ? -MAX_REVEAL : 0,
-            0,
-            onSwipeRight ? MAX_REVEAL : 0,
-            onSwipeRight ? MAX_REVEAL + 40 : 0,
-        ],
-        extrapolate: 'clamp',
-    });
+    // Row travel for a given finger travel, one smooth curve: it eases in (no dead stop), follows the finger one to
+    // one, then eases into the rubber band (no wall). Sampled finely so no corner can be felt. Native thread.
+    const curve = useMemo(() => {
+        const travel = (d) => {
+            const s = d < 2 * EASE_IN ? (d * d) / (4 * EASE_IN) : d - EASE_IN;
+            return s <= MAX_REVEAL ? s : MAX_REVEAL + STRETCH * (1 - Math.exp(-(s - MAX_REVEAL) / STRETCH));
+        };
+        // Points only where it curves: the ease in, then the rubber band. The middle is a straight line.
+        const side = [];
+        for (let d = 0; d <= 2 * EASE_IN; d += 2) side.push(d);
+        for (let d = MAX_REVEAL + EASE_IN; d <= 320; d += 12) side.push(d);
+        const xs = [...side.slice(1).reverse().map(d => -d), ...side];
+        return { inputRange: xs, outputRange: xs.map(x => (x < 0 ? (onSwipeLeft ? -travel(-x) : 0) : (onSwipeRight ? travel(x) : 0))) };
+    }, [!!onSwipeLeft, !!onSwipeRight]); // eslint-disable-line react-hooks/exhaustive-deps
+    const displayX = translateX.interpolate({ ...curve, extrapolate: 'clamp' });
 
     // Both underlays are always mounted, with opacity interpolated DIRECTLY
-    // from adjustedX (native thread) instead of a JS state variable set
+    // from translateX (native thread) instead of a JS state variable set
     // from the gesture listener. The JS-state version lagged a frame or two
     // behind the actual native position, which is what showed the wrong
     // side's color for a moment when reversing direction mid-swipe.
-    const rightOpacity = adjustedX.interpolate({ inputRange: [0, REVEAL_FULL - REVEAL_DEADZONE], outputRange: [0, 1], extrapolate: 'clamp' });
-    const leftOpacity = adjustedX.interpolate({ inputRange: [-(REVEAL_FULL - REVEAL_DEADZONE), 0], outputRange: [1, 0], extrapolate: 'clamp' });
+    const rightOpacity = translateX.interpolate({ inputRange: [0, REVEAL_FULL], outputRange: [0, 1], extrapolate: 'clamp' });
+    const leftOpacity = translateX.interpolate({ inputRange: [-REVEAL_FULL, 0], outputRange: [1, 0], extrapolate: 'clamp' });
     const rightGlowOpacity = rightGlow.interpolate({ inputRange: [0, 1], outputRange: [0, 1] });
     const leftGlowOpacity = leftGlow.interpolate({ inputRange: [0, 1], outputRange: [0, 1] });
 
@@ -262,13 +276,17 @@ export default function SwipeableRow({
         top: insetY - GLOW_OUT, bottom: insetY - GLOW_OUT,
         borderRadius: radius + GLOW_OUT,
     };
-    // The logical sideways activation band, expressed on the screen's Y axis
-    // when the row is drawn inside the rotated Player frame.
-    // Right stays at 4 so it beats the screen's back swipe; left is 8, which against FAIL_Y is about 27 degrees,
-    // so a vertical scroll is not taken over by a small leftward drift.
-    const actLo = onSwipeLeft ? -8 : -9999;
-    const actHi = onSwipeRight ? 4 : 9999;
-    const rotatedActiveY = frame?.deg === '-90deg' ? [-actHi, -actLo] : [actLo, actHi];
+    // Logical (as drawn) offsets to screen offsets: inside the rotated Player frame a sideways swipe is vertical
+    // on the phone.
+    const offsets = (activeX, failX, failY) => {
+        if (!rotated) return { activeOffsetX: activeX, failOffsetX: failX, failOffsetY: [-failY, failY] };
+        const turn = ([lo, hi]) => (frame?.deg === '-90deg' ? [-hi, -lo] : [lo, hi]);
+        return { activeOffsetY: turn(activeX), failOffsetY: turn(failX), failOffsetX: [-failY, failY] };
+    };
+    const handlerProps = {
+        onHandlerStateChange,
+        hitSlop: edgeExclude ? { left: -edgeExclude } : undefined,
+    };
     return (
         <View style={styles.wrap}>
             {onSwipeRight && (
@@ -287,41 +305,47 @@ export default function SwipeableRow({
                     </Animated.View>
                 </Animated.View>
             )}
+            {/* Outer: remove. Inner: add. A side without an action gets offsets it can never reach. */}
             <PanGestureHandler
-                enabled={!disabled && (!!onSwipeRight || !!onSwipeLeft)}
-                onGestureEvent={rotated ? onGestureEventRotated : onGestureEvent}
-                onHandlerStateChange={onHandlerStateChange}
-                activeOffsetX={rotated ? undefined : [actLo, actHi]}
-                activeOffsetY={rotated ? rotatedActiveY : undefined}
-                failOffsetX={rotated ? [-FAIL_Y, FAIL_Y] : undefined}
-                failOffsetY={rotated ? undefined : [-FAIL_Y, FAIL_Y]}
-                hitSlop={edgeExclude ? { left: -edgeExclude } : undefined}
+                {...handlerProps}
+                enabled={!disabled && !!onSwipeLeft}
+                onGestureEvent={rotated ? onGestureEventRotated : onGestureEventLeft}
+                {...offsets([-REMOVE_START, 9999], [-9999, 6], REMOVE_FAIL_Y)}
             >
-                <Animated.View style={{ transform: [{ translateX: displayX }] }}>
-                    {children}
-                    {onSwipeRight && (
-                        <Animated.View pointerEvents="none" style={[styles.glow, glowBox, { borderColor: rightColor, shadowColor: rightColor, opacity: rightGlowOpacity }]} />
-                    )}
-                    {onSwipeLeft && (
-                        <Animated.View pointerEvents="none" style={[styles.glow, glowBox, { borderColor: leftColor, shadowColor: leftColor, opacity: leftGlowOpacity }]} />
-                    )}
-                    {onSwipeRight && dimColor ? (
-                        <Animated.View pointerEvents="none" style={[styles.addedDim, {
-                            right: 80 + insetX - 14 + BADGE_CENTER_FROM_BADGE_RIGHT - DIM_RADIUS_X, top: insetY, bottom: insetY, opacity: addedTextOpacity,
-                        }]}>
-                            {Array.from({ length: DIM_LAYERS }, (_, k) => {
-                                const f = (k + 1) / DIM_LAYERS;
-                                return <View key={k} style={{ position: 'absolute', width: 2 * DIM_RADIUS_X * f, height: `${Math.round(170 * f)}%`, borderRadius: 999, backgroundColor: dimColor, opacity: DIM_LAYER_ALPHA }} />;
-                            })}
+                <Animated.View>
+                    <PanGestureHandler
+                        {...handlerProps}
+                        enabled={!disabled && !!onSwipeRight}
+                        onGestureEvent={rotated ? onGestureEventRotated : onGestureEvent}
+                        {...offsets([-9999, ADD_START], [-6, 9999], overBackSwipe ? ADD_FAIL_Y_OVER_BACK : ADD_FAIL_Y)}
+                    >
+                        <Animated.View style={{ transform: [{ translateX: displayX }] }}>
+                            {children}
+                            {onSwipeRight && (
+                                <Animated.View pointerEvents="none" style={[styles.glow, glowBox, { borderColor: rightColor, shadowColor: rightColor, opacity: rightGlowOpacity }]} />
+                            )}
+                            {onSwipeLeft && (
+                                <Animated.View pointerEvents="none" style={[styles.glow, glowBox, { borderColor: leftColor, shadowColor: leftColor, opacity: leftGlowOpacity }]} />
+                            )}
+                            {onSwipeRight && dimColor ? (
+                                <Animated.View pointerEvents="none" style={[styles.addedDim, {
+                                    right: 80 + insetX - 14 + BADGE_CENTER_FROM_BADGE_RIGHT - DIM_RADIUS_X, top: insetY, bottom: insetY, opacity: addedTextOpacity,
+                                }]}>
+                                    {Array.from({ length: DIM_LAYERS }, (_, k) => {
+                                        const f = (k + 1) / DIM_LAYERS;
+                                        return <View key={k} style={{ position: 'absolute', width: 2 * DIM_RADIUS_X * f, height: `${Math.round(170 * f)}%`, borderRadius: 999, backgroundColor: dimColor, opacity: DIM_LAYER_ALPHA }} />;
+                                    })}
+                                </Animated.View>
+                            ) : null}
+                            {onSwipeRight && (
+                                <Animated.View pointerEvents="none" style={[styles.addedBadgeZone, { right: 80 + insetX - 14, opacity: addedTextOpacity }]}>
+                                    <View style={[styles.addedBadge, { backgroundColor: rightColor }]}>
+                                        <Text style={styles.addedText}>Added</Text>
+                                    </View>
+                                </Animated.View>
+                            )}
                         </Animated.View>
-                    ) : null}
-                    {onSwipeRight && (
-                        <Animated.View pointerEvents="none" style={[styles.addedBadgeZone, { right: 80 + insetX - 14, opacity: addedTextOpacity }]}>
-                            <View style={[styles.addedBadge, { backgroundColor: rightColor }]}>
-                                <Text style={styles.addedText}>Added</Text>
-                            </View>
-                        </Animated.View>
-                    )}
+                    </PanGestureHandler>
                 </Animated.View>
             </PanGestureHandler>
         </View>

@@ -10,7 +10,9 @@ const COMMIT_DISTANCE = 52;
 const REVEAL_DEADZONE = 10;
 // About 40 degrees or flatter, same as the song rows.
 const COMMIT_RATIO = 1.2;   // tan(40)
-const FAIL_Y = 4;
+// This button sits on a screen with a full width back swipe, so it holds on as long as that swipe does
+// (see ADD_FAIL_Y_OVER_BACK in SwipeableRow). The commit angle above is what keeps steep drags from adding.
+const FAIL_Y = 20;
 
 // Wraps a button so that swiping it to the right (instead of tapping it) calls
 // `onSwipe`. Taps still reach the button inside as normal; a mostly vertical

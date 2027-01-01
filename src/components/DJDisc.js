@@ -624,17 +624,22 @@ export default function DJDisc({ size, artwork, accent, shadow = false, outline 
         const au = autoRef.current;
         autoRef.current = null;
         stopTick();
-        // Finish on the curve, not on whatever value the native timing
-        // animation happens to have reached. A frame that lands just short of
-        // the ease's end used to cut the last part of a flick's angle; using
-        // the elapsed time (clamped to the ease's length) always applies the
-        // full angle the sound already travelled.
+        // The native animation starts a frame or two after the JS clock's t0, so
+        // setting the angle worked out from the clock jumped the disc forward as
+        // it reached normal speed. Heading for a stop, it is left to finish by
+        // itself. Carrying on, it is stopped where it really is (the idle turn
+        // below starts in the same frame) and that angle is read back.
         if (au && au.drive) {
             const uMax = 1 + AUTO_TAIL_MS / au.ms;
             const u = Math.max(0, Math.min(uMax, (Date.now() - au.t0) / au.ms));
-            userRot.stopAnimation();
-            userRotVal.current = au.startAngle + api.current.autoDeg(au, u);
-            userRot.setValue(userRotVal.current);
+            userRotVal.current = au.startAngle + api.current.autoDeg(au, au.to === 0 ? uMax : u);
+            if (au.to !== 0) {
+                userRot.stopAnimation((v) => {
+                    if (draggingRef.current || autoRef.current || !Number.isFinite(v)) return;
+                    userRotVal.current = v;
+                    userRot.setValue(v);
+                });
+            }
         }
         const was = scratchingRef.current;
         scratchingRef.current = false;

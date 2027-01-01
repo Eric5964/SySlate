@@ -13,6 +13,7 @@ export default function PipBridge() {
     const {
         pipContent, playerBtns, lyricsMode, lyricsGapSec, lyricsOffsetSec, artistSeparator, artistDisplayJoin,
         lyricsOverCover, coverUnderEffect, showPlayerCover, lyricsSize, coverShape,
+        vizMode, playerVizCover, playerVizBehind,
     } = usePreferences();
     const { theme, base } = useTheme();
     const neutral = isNeutralColor(theme.accent);
@@ -31,7 +32,9 @@ export default function PipBridge() {
 
     useEffect(() => {
         setPipOptions({
-            mode: pipContent === 'cover' ? 'cover' : (lyricsOverCover ? 'both' : 'lyrics'),
+            mode: pipContent === 'cover' || pipContent === 'simple' ? pipContent : (lyricsOverCover ? 'both' : 'lyrics'),
+            // Any visualizer switched on in the app (Player or song list) shows in PiP too.
+            viz: playerVizCover || playerVizBehind || vizMode !== 'off',
             bg: base.bg, surface: base.surface, lit, dim, coverUnderEffect,
             showCover: showPlayerCover, coverShape, cover: COVER, topPad,
             lyricsFs: m.fs, lyricsLh: m.lh, lyricsMargin: m.margin, lyricsPadH: 6,
@@ -39,7 +42,7 @@ export default function PipBridge() {
             separator: artistSeparator, join: artistDisplayJoin,
         });
     }, [pipContent, base.bg, base.surface, lit, dim, lyricsOverCover, coverUnderEffect, showPlayerCover, coverShape, COVER, topPad,
-        m.fs, m.lh, m.margin, lyricsMode, lyricsGapSec, lyricsOffsetSec, artistSeparator, artistDisplayJoin]);
+        m.fs, m.lh, m.margin, lyricsMode, lyricsGapSec, lyricsOffsetSec, artistSeparator, artistDisplayJoin, vizMode, playerVizCover, playerVizBehind]);
 
     // Turning the button off disarms PiP and closes the window if it is open.
     useEffect(() => { if (!playerBtns.pip) stopPip(); }, [playerBtns.pip]);
