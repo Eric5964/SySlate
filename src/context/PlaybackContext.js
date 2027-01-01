@@ -33,7 +33,7 @@ import { getLyrics } from '../utils/lyrics';
 import { getProgressSeed, setProgressSeed } from '../utils/progressSeed';
 import { setVizPending, clearVizPending } from '../utils/vizPending';
 import { logWake } from '../utils/wakeWindow';
-import { alignPriority } from '../utils/priorityAlign';
+import { alignPriority, priorityUsedUp } from '../utils/priorityAlign';
 
 const Ctx = createContext(null);
 
@@ -942,12 +942,7 @@ export function PlaybackProvider({ children, engineReady = true, onRestored, onR
                     }
                 }
                 if (!wentBack && !jumpHandled) {
-                    const pri = priorityRef.current;
-                    if (prevIdx != null && curIdx != null && curIdx > prevIdx) {
-                        const k = curIdx - prevIdx;
-                        if (k <= pri.length && pri[k - 1] === track.id) usedUp = k;
-                    }
-                    if (!usedUp && pri[0] === track.id) usedUp = 1;
+                    usedUp = priorityUsedUp(priorityRef.current, prevIdx, curIdx, track.id);
                 }
                 if (usedUp > 0) {
                     // Remember which slots were played from Priority (see the back-move above). The current song now; the ones
@@ -1935,7 +1930,8 @@ export function PlaybackProvider({ children, engineReady = true, onRestored, onR
             const currentIndex = await AudioEngine.getCurrentTrack();
             if (currentIndex === null || currentIndex === undefined) return [];
             const queue = await AudioEngine.getQueue();
-            return queue.slice(currentIndex + 1, currentIndex + 1 + priorityRef.current.length);
+            const kept = alignPriority(priorityRef.current, queue, currentIndex);
+            return queue.slice(currentIndex + 1, currentIndex + 1 + kept.length);
         } catch { return []; }
     };
 
@@ -1945,15 +1941,18 @@ export function PlaybackProvider({ children, engineReady = true, onRestored, onR
     // actually clearing priority when there's nothing to carry over, or the
     // setting is off.
     const restorePriorityTracks = async (carried) => {
+        let ids = [];
         if (carried.length) {
-            try { await AudioEngine.add(carried, 1); } catch { }
-            const ids = carried.map(t => t.id);
-            priorityRef.current = ids;
-            setPriorityQueue(ids);
-        } else {
-            priorityRef.current = [];
-            setPriorityQueue([]);
+            let added = false;
+            try { await AudioEngine.add(carried, 1); added = true; } catch { }
+            if (added) {
+                ids = carried.map(t => t.id);
+                // If the add only partly landed, do not keep tracking entries that are not in the queue.
+                try { ids = alignPriority(ids, await AudioEngine.getQueue(), 0); } catch { }
+            }
         }
+        priorityRef.current = ids;
+        setPriorityQueue(ids);
     };
 
     // Makes a queued playlist (see queuePlaylistNext) the current one: title,
@@ -2779,7 +2778,10 @@ export function PlaybackProvider({ children, engineReady = true, onRestored, onR
             ]);
             if (index !== null) {
                 const pos = progress?.position ?? 0;
-                const sig = `${pl.path}|${pl.searchOnly ? 'search' : 'full'}|${index}|${queue.length}|${queue[index]?.id ?? ''}|${queue[queue.length - 1]?.id ?? ''}|${shuffleOnRef.current}|${shuffleModeRef.current}|${priorityRef.current.length}`;
+                // Use what is really in the queue for this index: a track change during the awaits above or a stale
+                // entry must not make the saved priorityCount mark ordinary Up Next songs as Priority on restore.
+                const priorityCount = alignPriority(priorityRef.current, queue, index).length;
+                const sig = `${pl.path}|${pl.searchOnly ? 'search' : 'full'}|${index}|${queue.length}|${queue[index]?.id ?? ''}|${queue[queue.length - 1]?.id ?? ''}|${shuffleOnRef.current}|${shuffleModeRef.current}|${priorityCount}`;
                 const last = lastSavedRef.current;
                 // Skip the heavy write when nothing changed (full rewrite at most once a minute) and
                 // only rewrite the per-playlist copy when the song/queue changed.
@@ -2824,7 +2826,7 @@ export function PlaybackProvider({ children, engineReady = true, onRestored, onR
                 // there in the restored queue, just no longer TRACKED as
                 // priority, which is what "priority gets mushed together
                 // with up next after closing and reopening" was describing.
-                await setLastSession({ playlist: { ...pl, queue: savedQueue }, index, position: pos, priorityCount: priorityRef.current.length, queueSources: pickQueueSources(queue[index]?.id), shuffleOn: shuffleOnRef.current, shuffleMode: shuffleModeRef.current });
+                await setLastSession({ playlist: { ...pl, queue: savedQueue }, index, position: pos, priorityCount, queueSources: pickQueueSources(queue[index]?.id), shuffleOn: shuffleOnRef.current, shuffleMode: shuffleModeRef.current });
             }
         } catch { }
     }, []);

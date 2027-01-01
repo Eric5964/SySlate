@@ -11,3 +11,15 @@ export function alignPriority(priority, queue, currentIndex) {
     }
     return kept;
 }
+
+// How many leading Priority entries a forward track change used up. Fast skips can drop track-change events, so the
+// index jump can cover several slots and can land past the whole Priority block in Up Next.
+export function priorityUsedUp(priority, prevIndex, currentIndex, trackId) {
+    if (!priority.length) return 0;
+    if (prevIndex != null && currentIndex != null && currentIndex > prevIndex) {
+        const step = currentIndex - prevIndex;
+        if (step >= priority.length) return priority.length;
+        if (priority[step - 1] === trackId) return step;
+    }
+    return priority[0] === trackId ? 1 : 0;
+}
